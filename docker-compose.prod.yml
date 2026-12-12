@@ -38,7 +38,7 @@ services:
     container_name: folio-server
     # 入口 nginx（39.96.159.212）反代 https://folio.aimo.plus → 这里；server 同时托管 Web 静态资产
     ports:
-      - '13018:3026'
+      - '13019:3026'
     volumes:
       - /mnt/data/folio:/data/folio
     depends_on:

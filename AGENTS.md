@@ -32,5 +32,5 @@ Claude 的同文根指令在 `CLAUDE.md`。改全局规则、命令或子系统�
 ## 部署与运维约定
 
 - **生产镜像**：`Dockerfile` 为多阶段 `node:22-slim` 构建，包含 `argon2` 原生模块、`packages/source-engine/sources/builtin.json`、`apps/server/drizzle` 与 `apps/web/dist`，由 `.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
-- **生产编排**：`docker-compose.prod.yml` 在 `biz` 主机运行 `migrate`、`server`（`13018:3026`）与 `worker`（清空代理直连国内书源），持久化挂载 `/mnt/data/folio:/data/folio`。
+- **生产编排**：`docker-compose.prod.yml` 在 `biz` 主机运行 `migrate`、`server`（`13019:3026`）与 `worker`（清空代理直连国内书源），持久化挂载 `/mnt/data/folio:/data/folio`。
 - **入口反代**：`deploy/nginx/folio.aimo.plus.conf` 对齐 `home-server-deploy` 规范，启用 `client_max_body_size 110m;` 与 `proxy_buffering off;`。

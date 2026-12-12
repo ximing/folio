@@ -53,4 +53,4 @@ pnpm --filter @folio/server migrate
 ## 生产部署（`biz` + `/mnt/data/folio`）
 
 - Docker 镜像由 `Dockerfile`（多阶段 `node:22-slim`，含 `argon2` 原生依赖、`builtin.json`、`drizzle` 与 `apps/web/dist`）构建，`.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
-- `biz` 主机使用 `docker-compose.prod.yml` 与 `.env`（基于 `.env.production.example`，S3 桶为 `folio-prod`），持久化目录挂载 `/mnt/data/folio:/data/folio`，`server` 暴露 `13018:3026`，`worker` 清空代理变量直连国内书源。
+- `biz` 主机使用 `docker-compose.prod.yml` 与 `.env`（基于 `.env.production.example`，S3 桶为 `folio-prod`），持久化目录挂载 `/mnt/data/folio:/data/folio`，`server` 暴露 `13019:3026`，`worker` 清空代理变量直连国内书源。

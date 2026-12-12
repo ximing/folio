@@ -109,9 +109,9 @@ docker compose -f docker-compose.prod.yml run --rm migrate
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-- `folio-server`：监听宿主机 `13018 -> 3026`，挂载 `/mnt/data/folio:/data/folio`，托管 API 与 Web 静态资源，健康检查 `GET /health`。
+- `folio-server`：监听宿主机 `13019 -> 3026`，挂载 `/mnt/data/folio:/data/folio`，托管 API 与 Web 静态资源，健康检查 `GET /health`。
 - `folio-worker`：挂载 `/mnt/data/folio:/data/folio`，显式清空 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，确保国内书源直连抓取。
 
 ### 3. 入口 Nginx 反代
 
-参考 [deploy/nginx/folio.aimo.plus.conf](deploy/nginx/folio.aimo.plus.conf) 部署至入口机 `/root/apps/nginx/sites/aimo.plus/folio.aimo.plus.conf`，并在入口机本地新建不入库的 `folio.aimo.plus.upstream` 定义 `upstream folio_app { server <origin-ip>:13018; }`。模板已配置 `client_max_body_size 110m;` 与 `proxy_buffering off;` 以支持最大 100MB TXT 上传。
+参考 [deploy/nginx/folio.aimo.plus.conf](deploy/nginx/folio.aimo.plus.conf) 部署至入口机 `/root/apps/nginx/sites/aimo.plus/folio.aimo.plus.conf`，并在入口机本地新建不入库的 `folio.aimo.plus.upstream` 定义 `upstream folio_app { server <origin-ip>:13019; }`。模板已配置 `client_max_body_size 110m;` 与 `proxy_buffering off;` 以支持最大 100MB TXT 上传。
