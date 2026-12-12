@@ -298,7 +298,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       headers: { authorization: `Bearer ${token}` },
       payload: {
         sourceIds: ['bqg-info', 'biquge365'],
-        feedKeys: ['quanben', 'full'],
+        feedKeys: ['rank', 'sort-1'],
         maxTier: 2,
         autoEnqueue: true,
       },
@@ -345,7 +345,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
             serialStatus: 'completed',
           }),
         ],
-        nextPageUrl: 'https://www.biquge365.net/quanben/2.html',
+        nextPageUrl: 'https://www.biquge365.net/sort/1_2/',
       };
     };
 
@@ -379,13 +379,14 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
 
     const bqgCrawl = summary.feeds.find((f) => f.sourceId === 'bqg-info')!;
     const b365Crawl = summary.feeds.find((f) => f.sourceId === 'biquge365')!;
+    // bqg-info/rank has maxPages=1, so it completes cleanly after page 1
     expect(bqgCrawl.pagesCrawled).toBe(1);
-    expect(bqgCrawl.status).toBe('active');
-    expect(bqgCrawl.currentUrl).toBe('https://www.bqg.info/quanben/sort/2.html');
-    // biquge365/full has maxPages=1, so it completes cleanly after page 1
+    expect(bqgCrawl.status).toBe('completed');
+    expect(bqgCrawl.currentUrl).toBeNull();
+    // biquge365/sort-1 has maxPages=500, so it advances cursor to page 2
     expect(b365Crawl.pagesCrawled).toBe(1);
-    expect(b365Crawl.status).toBe('completed');
-    expect(b365Crawl.currentUrl).toBeNull();
+    expect(b365Crawl.status).toBe('active');
+    expect(b365Crawl.currentUrl).toBe('https://www.biquge365.net/sort/1_2/');
 
     const jobs = await iso.db
       .select()
@@ -397,14 +398,14 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
   it('fails over cleanly to Source B when Source A job fails and reconciles backup links on completion', async () => {
     const { token, userId } = await registerTestUser('cat-failover');
 
-    // Start crawls for bqg-info (rank, tier 1) and biquge365 (sort-1, tier 2), mark completed so Step A skips fetch
+    // Start crawls for bqg-info (rank, tier 1) and biquge365 (sort-3, tier 2), mark completed so Step A skips fetch
     await app.inject({
       method: 'POST',
       url: '/api/sources/catalog/crawls',
       headers: { authorization: `Bearer ${token}` },
       payload: {
         sourceIds: ['bqg-info', 'biquge365'],
-        feedKeys: ['rank', 'sort-1'],
+        feedKeys: ['rank', 'sort-3'],
         maxTier: 2,
         autoEnqueue: true,
       },

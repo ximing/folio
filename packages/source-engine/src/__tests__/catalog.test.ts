@@ -73,12 +73,27 @@ describe('catalog rules & DTOs', () => {
     }
 
     expect(bqg.catalogs?.length).toBe(3);
-    expect(biquge365.catalogs?.length).toBe(16);
+    expect(biquge365.catalogs?.length).toBe(9);
     expect(d8zw.catalogs?.length).toBe(2);
     expect(xbiqugeInfo.catalogs?.length).toBe(2);
     expect(fsshu.catalogs?.length).toBe(2);
     expect(suduguu.catalogs?.length).toBe(2);
     expect(shuhaige.catalogs?.length).toBe(11);
+
+    // biquge365 sort-* feeds must use /sort/<id>_1/ URLs and never have full-1..full-7
+    const b365SortFeeds = biquge365.catalogs!.filter((f) => f.key.startsWith('sort-'));
+    expect(b365SortFeeds).toHaveLength(8);
+    for (const feed of b365SortFeeds) {
+      expect(feed.url).toMatch(/\/sort\/\d+_1\/$/);
+      expect(feed.next).toBe('.page a');
+      expect(feed.nextText).toBe('下页');
+    }
+    expect(biquge365.catalogs!.some((f) => /^full-\d+$/.test(f.key))).toBe(false);
+    const b365Full = getFeed(biquge365, 'full');
+    expect(b365Full.tier).toBe(3);
+    expect(b365Full.defaultCategory).toBeUndefined();
+    expect(b365Full.defaultStatus).toBe('完结');
+    expect(b365Full.maxPages).toBe(8);
 
     // Mirror sources must always use active+li pagination, never »
     for (const mirror of [d8zw, xbiqugeInfo, fsshu]) {
@@ -315,7 +330,7 @@ describe('parseCatalogPage', () => {
   });
 
   it('parses biquge365 with @title + nameClean and 下页 pagination', () => {
-    const fullFeed = getFeed(biquge365, 'full-1');
+    const fullFeed = getFeed(biquge365, 'full');
     const html = `
       <ul class="gengxin">
         <li>
@@ -330,14 +345,14 @@ describe('parseCatalogPage', () => {
         </li>
       </ul>
       <div class="page">
-        <a href="/sort/1/1.html">上页</a>
-        <a href="/sort/1/2.html">下页</a>
+        <a href="/sort/1_1/">上页</a>
+        <a href="/sort/1_2/">下页</a>
       </div>
     `;
 
     const fullParsed = parseCatalogPage(
       html,
-      'https://www.biquge365.net/full/1/',
+      'https://www.biquge365.net/full/',
       fullFeed,
       biquge365,
     );
@@ -347,22 +362,23 @@ describe('parseCatalogPage', () => {
       normTitle: '完美世界',
       author: '辰东',
       url: 'https://www.biquge365.net/book/49611/',
-      category: '玄幻奇幻',
+      category: null,
       serialStatus: 'completed',
       latestChapter: '第2015章 独断万古',
     });
     expect(fullParsed.items[1].title).toBe('遮天');
-    expect(fullParsed.nextPageUrl).toBeNull();
+    expect(fullParsed.nextPageUrl).toBe('https://www.biquge365.net/sort/1_2/');
 
     const sortFeed = getFeed(biquge365, 'sort-1');
     const sortParsed = parseCatalogPage(
       html,
-      'https://www.biquge365.net/sort/1/',
+      'https://www.biquge365.net/sort/1_1/',
       sortFeed,
       biquge365,
     );
+    expect(sortParsed.items[0].category).toBe('玄幻奇幻');
     expect(sortParsed.items[0].serialStatus).toBe('unknown');
-    expect(sortParsed.nextPageUrl).toBe('https://www.biquge365.net/sort/1/2.html');
+    expect(sortParsed.nextPageUrl).toBe('https://www.biquge365.net/sort/1_2/');
   });
 
   it('parses d8zw with categoryExtract, active+li pager, and ignores javascript:/self links', () => {
