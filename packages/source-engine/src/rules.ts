@@ -79,6 +79,7 @@ export const sourceRuleSchema = z.object({
   delay: z.number().nonnegative().default(0.3),
   searchDelay: z.number().nonnegative().optional(),
   concurrency: z.number().int().positive().default(3),
+  maxConcurrentJobs: z.number().int().min(1).max(4).default(1),
   headers: z.record(z.string(), z.string()).optional(),
   note: z.string().optional(),
   search: searchRuleSchema.optional(),

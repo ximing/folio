@@ -1,6 +1,7 @@
 import { sourceSearchResponseSchema } from '@folio/dto';
 import { describe, expect, it } from 'vitest';
 import {
+  assembleTxtWithChapters,
   downloadBook,
   fetchBookToc,
   searchSources,
@@ -15,6 +16,7 @@ const allBuiltin = loadSources();
 const bqg = getSourceById(allBuiltin, 'bqg-info')!;
 const d8zw = getSourceById(allBuiltin, 'd8zw')!;
 const shuhaige = getSourceById(allBuiltin, 'shuhaige')!;
+const suduguu = getSourceById(allBuiltin, 'suduguu')!;
 
 function htmlResponse(html: string, status = 200) {
   return {
@@ -437,5 +439,140 @@ describe('engine', () => {
 
     expect(fetchCount).toBe(3);
     expect(checkpointed).toHaveLength(3);
+  });
+
+  it('assembles exact UTF-8 byte offsets, survives fake inner chapter headings, and re-cleans cached homoglyph watermarks', () => {
+    const chapters: DownloadedChapter[] = [
+      {
+        index: 0,
+        title: '第1章 楔子 一块黑布',
+        url: 'https://www.bqg.info/read/1/1.html',
+        content:
+          '范闲翻开书页，里面赫然写着：\r\n\r\n第一章 故事会\r\n\r\nⒷ ℚ ⓖ.𝙄n f 𝙊\r\n\r\n真正的正文继续。',
+        status: 'fetched',
+      },
+      {
+        index: 1,
+        title: '第2章 失败章节',
+        url: 'https://www.bqg.info/read/1/2.html',
+        content: '',
+        status: 'failed',
+        error: 'timeout',
+      },
+      {
+        index: 2,
+        title: '第3章 京都风起',
+        url: 'https://www.bqg.info/read/1/3.html',
+        content: '第二章 假标题在正文里\n\n最新网址：𝐁 𝑸 𝙂.🅘n f o\n\n马车驶入城门。',
+        status: 'fetched',
+      },
+    ];
+
+    const assembled = assembleTxtWithChapters('庆余年', '猫腻', chapters, bqg);
+
+    expect(assembled.chapters).toHaveLength(2);
+    expect(assembled.txtContent).not.toContain('\r');
+    expect(assembled.txtContent).not.toContain('Ⓑ');
+    expect(assembled.txtContent).not.toContain('𝐁');
+
+    const utf8 = Buffer.from(assembled.txtContent, 'utf8');
+    expect(assembled.chapters[0].chapterIndex).toBe(0);
+    expect(assembled.chapters[0].title).toBe('第1章 楔子 一块黑布');
+    expect(
+      utf8
+        .subarray(
+          assembled.chapters[0].byteOffset,
+          assembled.chapters[0].byteOffset + assembled.chapters[0].byteLength,
+        )
+        .toString('utf8'),
+    ).toBe('第1章 楔子 一块黑布\n\n范闲翻开书页，里面赫然写着：\n\n第一章 故事会\n\n真正的正文继续。');
+
+    expect(assembled.chapters[1].chapterIndex).toBe(1);
+    expect(assembled.chapters[1].title).toBe('第3章 京都风起');
+    expect(
+      utf8
+        .subarray(
+          assembled.chapters[1].byteOffset,
+          assembled.chapters[1].byteOffset + assembled.chapters[1].byteLength,
+        )
+        .toString('utf8'),
+    ).toBe('第3章 京都风起\n\n第二章 假标题在正文里\n\n马车驶入城门。');
+  });
+
+  it('keeps page-1 chapter title on paginated suduguu chapters and cleans cached pagination suffixes on assembly', async () => {
+    const source: SourceRule = { ...suduguu, delay: 0, retries: 0, concurrency: 1 };
+    const transport: RawHttpTransport = async (req) => {
+      if (req.url === 'https://www.suduguu.com/book/88/100.html') {
+        return htmlResponse(`
+          <div class="submenu"><h1>庆余年 > 第1章 楔子 一块黑布</h1></div>
+          <div class="con"><p>第一页正文。</p></div>
+          <div class="prenext">
+            <span><a href="99.html">上一章</a></span>
+            <span><a href="100-2.html">下一页</a></span>
+          </div>
+        `);
+      }
+      if (req.url === 'https://www.suduguu.com/book/88/100-2.html') {
+        return htmlResponse(`
+          <div class="submenu"><h1>庆余年 > 第1章 楔子 一块黑布(2)</h1></div>
+          <div class="con"><p>第二页正文。</p></div>
+          <div class="prenext">
+            <span><a href="100.html">上一页</a></span>
+            <span><a href="101.html">下一章</a></span>
+          </div>
+        `);
+      }
+      return htmlResponse('Not found', 404);
+    };
+
+    const prefetchedToc: BookTocResult = {
+      title: '庆余年',
+      author: '猫腻',
+      description: '',
+      category: '历史军事',
+      rawCategory: '历史',
+      serialStatus: 'completed',
+      coverUrl: null,
+      tocUrl: 'https://www.suduguu.com/book/88/',
+      chapters: [
+        { title: '第1章 楔子 一块黑布', url: 'https://www.suduguu.com/book/88/100.html' },
+        { title: '第2章 旧缓存章节', url: 'https://www.suduguu.com/book/88/101.html' },
+      ],
+    };
+
+    const existingChapters = new Map<number, DownloadedChapter>([
+      [
+        1,
+        {
+          index: 1,
+          title: '第2章 旧缓存章节（2）',
+          url: 'https://www.suduguu.com/book/88/101.html',
+          content: '旧缓存章节正文。',
+          status: 'fetched',
+        },
+      ],
+    ]);
+
+    const result = await downloadBook(source, 'https://www.suduguu.com/book/88/', {
+      delay: 0,
+      transport,
+      prefetchedToc,
+      existingChapters,
+    });
+
+    expect(result.chapters[0].title).toBe('第1章 楔子 一块黑布');
+    expect(result.assembledChapters).toHaveLength(2);
+    expect(result.assembledChapters![0].title).toBe('第1章 楔子 一块黑布');
+    expect(result.assembledChapters![1].title).toBe('第2章 旧缓存章节');
+
+    const buf = Buffer.from(result.txtContent, 'utf8');
+    expect(
+      buf
+        .subarray(
+          result.assembledChapters![0].byteOffset,
+          result.assembledChapters![0].byteOffset + result.assembledChapters![0].byteLength,
+        )
+        .toString('utf8'),
+    ).toBe('第1章 楔子 一块黑布\n\n第一页正文。\n\n第二页正文。');
   });
 });

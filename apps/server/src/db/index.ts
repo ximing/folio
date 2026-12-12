@@ -9,7 +9,7 @@ const poolConfig: PoolConfig = {
   user: config.PG_USER,
   password: config.PG_PASSWORD,
   database: config.PG_DATABASE,
-  max: 10,
+  max: 20,
   idleTimeoutMillis: 1000,
   allowExitOnIdle: true,
 };

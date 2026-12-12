@@ -54,6 +54,15 @@ describe('rules', () => {
     expect(getSourceRateLimitKey(getSourceById(sources, 'fsshu')!)).toBe('d8zw-mirror');
     expect(getSourceRateLimitKey(getSourceById(sources, 'bqg-info')!)).toBe('bqg-info');
 
+    // Per-source concurrent job capacities
+    expect(getSourceById(sources, 'bqg-info')?.maxConcurrentJobs).toBe(2);
+    expect(getSourceById(sources, 'biquge365')?.maxConcurrentJobs).toBe(2);
+    expect(getSourceById(sources, 'shuhaige')?.maxConcurrentJobs).toBe(2);
+    expect(getSourceById(sources, 'suduguu')?.maxConcurrentJobs).toBe(1);
+    expect(getSourceById(sources, 'd8zw')?.maxConcurrentJobs).toBe(1);
+    expect(getSourceById(sources, 'xbiquge-info')?.maxConcurrentJobs).toBe(1);
+    expect(getSourceById(sources, 'fsshu')?.maxConcurrentJobs).toBe(1);
+
     for (const source of sources) {
       expect(source.builtin).toBe(true);
       const info = toSourceInfo(source);

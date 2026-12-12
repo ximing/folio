@@ -72,12 +72,15 @@ function releaseRateLimitGroup(groupKey: string): void {
   }
 }
 
-function expandSourceIdsByRateLimitGroup(
-  keysOrSourceIds: Iterable<string>,
-  sources: SourceRule[],
-): string[] {
+function buildRateLimitGroupInfo(sources: SourceRule[]): {
+  byGroup: Map<string, string[]>;
+  sourceToGroup: Map<string, string>;
+  groupMaxConcurrentJobs: Map<string, number>;
+} {
   const byGroup = new Map<string, string[]>();
   const sourceToGroup = new Map<string, string>();
+  const groupMaxConcurrentJobs = new Map<string, number>();
+
   for (const source of sources) {
     const group = getSourceRateLimitKey(source);
     sourceToGroup.set(source.id, group);
@@ -87,7 +90,22 @@ function expandSourceIdsByRateLimitGroup(
     } else {
       byGroup.set(group, [source.id]);
     }
+    const sourceLimit = Math.max(1, source.maxConcurrentJobs ?? 1);
+    const prevLimit = groupMaxConcurrentJobs.get(group);
+    groupMaxConcurrentJobs.set(
+      group,
+      prevLimit === undefined ? sourceLimit : Math.min(prevLimit, sourceLimit),
+    );
   }
+
+  return { byGroup, sourceToGroup, groupMaxConcurrentJobs };
+}
+
+function expandSourceIdsByRateLimitGroup(
+  keysOrSourceIds: Iterable<string>,
+  sources: SourceRule[],
+): string[] {
+  const { byGroup, sourceToGroup } = buildRateLimitGroupInfo(sources);
 
   const expanded = new Set<string>();
   for (const key of keysOrSourceIds) {
@@ -316,8 +334,9 @@ export interface ClaimNextPendingSyncJobOptions {
 
 /**
  * Atomically claims the oldest eligible `pending` sync job using PostgreSQL
- * `FOR UPDATE SKIP LOCKED` while enforcing per-source and per-rate-limit-group
- * serialization and skipping sources whose circuit breaker is currently open.
+ * `FOR UPDATE SKIP LOCKED` while enforcing capacity-aware per-rate-limit-group
+ * concurrency limits (`maxConcurrentJobs`) and skipping sources whose circuit
+ * breaker is currently open.
  */
 export async function claimNextPendingSyncJob(
   opts?: ClaimNextPendingSyncJobOptions,
@@ -325,21 +344,44 @@ export async function claimNextPendingSyncJob(
   return withClaimLock(async () => {
     const db = getDb();
     const sources = loadAvailableSources(opts?.customSourcesDir);
+    const { sourceToGroup, groupMaxConcurrentJobs } = buildRateLimitGroupInfo(sources);
+
     return db.transaction(async (tx) => {
-      const runningSources = await tx.execute<{ source_id: string }>(sql`
-        SELECT DISTINCT source_id
+      const runningSources = await tx.execute<{ source_id: string; running_count: number }>(sql`
+        SELECT source_id, count(*)::int AS running_count
         FROM sync_jobs
         WHERE status = 'running' AND source_id IS NOT NULL
+        GROUP BY source_id
       `);
+
+      const dbCountByGroup = new Map<string, number>();
+      for (const row of runningSources.rows) {
+        if (!row.source_id) continue;
+        const group = sourceToGroup.get(row.source_id) ?? row.source_id;
+        dbCountByGroup.set(
+          group,
+          (dbCountByGroup.get(group) ?? 0) + Number(row.running_count ?? 0),
+        );
+      }
+
+      const candidateGroups = new Set<string>([
+        ...dbCountByGroup.keys(),
+        ...activeRateLimitGroupCounts.keys(),
+      ]);
 
       const exclusionSeeds = new Set<string>([
         ...(opts?.excludedSourceIds ?? []),
-        ...activeRateLimitGroupCounts.keys(),
         ...getOpenCircuitSourceKeys(),
       ]);
-      for (const row of runningSources.rows) {
-        if (row.source_id) {
-          exclusionSeeds.add(row.source_id);
+
+      for (const group of candidateGroups) {
+        const activeCount = Math.max(
+          dbCountByGroup.get(group) ?? 0,
+          activeRateLimitGroupCounts.get(group) ?? 0,
+        );
+        const maxJobs = groupMaxConcurrentJobs.get(group) ?? 1;
+        if (activeCount >= maxJobs) {
+          exclusionSeeds.add(group);
         }
       }
 
@@ -357,13 +399,6 @@ export async function claimNextPendingSyncJob(
         FROM sync_jobs j
         WHERE j.status = 'pending'
           AND (j.next_retry_at IS NULL OR j.next_retry_at <= NOW())
-          AND (
-            j.source_id IS NULL
-            OR NOT EXISTS (
-              SELECT 1 FROM sync_jobs r
-              WHERE r.status = 'running' AND r.source_id = j.source_id
-            )
-          )
           ${excludedClause}
         ORDER BY j.created_at ASC
         FOR UPDATE SKIP LOCKED
@@ -488,12 +523,7 @@ export async function processOneSyncJob(
   opts: ProcessOneSyncJobOptions = {},
 ): Promise<SyncJob | null> {
   const availableSources = loadAvailableSources(opts.customSourcesDir);
-  const preExcludedSourceIds = expandSourceIdsByRateLimitGroup(
-    [...activeRateLimitGroupCounts.keys(), ...getOpenCircuitSourceKeys()],
-    availableSources,
-  );
   const job = await claimNextPendingSyncJob({
-    excludedSourceIds: preExcludedSourceIds,
     customSourcesDir: opts.customSourcesDir,
   });
   if (!job) {
@@ -835,6 +865,7 @@ export async function processOneSyncJob(
       serialStatus: downloaded.serialStatus,
       missingChapterCount: failedCount,
       utf8Content: downloaded.txtContent,
+      explicitChapters: downloaded.assembledChapters,
       originalFilename: `${finalTitle}.txt`,
       sourceId: source.id,
       sourceName: source.name,

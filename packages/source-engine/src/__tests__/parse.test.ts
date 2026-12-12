@@ -179,6 +179,29 @@ describe('parse', () => {
     expect(parsed.title).toBe('第一章 测试');
     expect(parsed.content).toBe('第一段');
     expect(parsed.nextPageUrl).toBe('https://www.suduguu.com/book/12/640388-2.html');
+
+    // Pagination suffixes like (2), （2）, (1/2) are stripped from suduguu chapter titles
+    for (const rawTitle of [
+      '庆余年 > 第1章 楔子 一块黑布(2)',
+      '庆余年 > 第1章 楔子 一块黑布（2）',
+      '庆余年 > 第1章 楔子 一块黑布(1/2)',
+      '庆余年 > 第1章 楔子 一块黑布（2/3）',
+    ]) {
+      const page = parseChapterPage(
+        `<div class="submenu"><h1>${rawTitle}</h1></div><div class="con"><p>正文</p></div>`,
+        'https://www.suduguu.com/book/12/640388-2.html',
+        suduguu,
+      );
+      expect(page.title).toBe('第1章 楔子 一块黑布');
+    }
+
+    // Non-numeric parenthetical titles like （上） remain intact
+    const nonNumeric = parseChapterPage(
+      `<div class="submenu"><h1>庆余年 > 第1章 楔子（上）</h1></div><div class="con"><p>正文</p></div>`,
+      'https://www.suduguu.com/book/12/640388.html',
+      suduguu,
+    );
+    expect(nonNumeric.title).toBe('第1章 楔子（上）');
   });
 
   it('returns empty search results for URL-only sources without a search rule', () => {

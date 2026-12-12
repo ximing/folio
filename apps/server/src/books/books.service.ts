@@ -65,9 +65,18 @@ import {
   inferMetadata,
   normalizeTxtContent,
   parseChapters,
+  type ParsedChapter,
 } from './txt-parser.js';
 
 export type OnDuplicatePolicy = 'error' | 'replace' | 'keep';
+
+export interface ExplicitBookChapter {
+  chapterIndex: number;
+  title: string;
+  wordCount: number;
+  byteOffset: number;
+  byteLength: number;
+}
 
 export interface IngestNormalizedBookInput {
   userId: string;
@@ -81,6 +90,7 @@ export interface IngestNormalizedBookInput {
   serialStatus?: BookSerialStatus;
   missingChapterCount?: number;
   utf8Content: string;
+  explicitChapters?: ExplicitBookChapter[];
   originalFilename?: string | null;
   sourceId?: string | null;
   sourceName?: string | null;
@@ -336,6 +346,49 @@ function normalizeTags(rawTags: string[] | undefined): string[] {
   return tagsArraySchema.parse(rawTags);
 }
 
+function resolveExplicitChapters(
+  explicitChapters: ExplicitBookChapter[] | undefined,
+  utf8Buffer: Buffer,
+): ParsedChapter[] | null {
+  if (!explicitChapters || explicitChapters.length === 0) {
+    return null;
+  }
+
+  const totalBytes = utf8Buffer.length;
+  const validated: ParsedChapter[] = [];
+  for (let i = 0; i < explicitChapters.length; i += 1) {
+    const ch = explicitChapters[i];
+    if (!ch) return null;
+    if (
+      !Number.isInteger(ch.byteOffset) ||
+      !Number.isInteger(ch.byteLength) ||
+      ch.byteOffset < 0 ||
+      ch.byteLength < 0 ||
+      ch.byteOffset + ch.byteLength > totalBytes
+    ) {
+      return null;
+    }
+
+    const title = truncateText(ch.title, 255) || `第 ${i + 1} 章`;
+    const wordCount =
+      Number.isInteger(ch.wordCount) && ch.wordCount >= 0
+        ? ch.wordCount
+        : countWords(
+            utf8Buffer.subarray(ch.byteOffset, ch.byteOffset + ch.byteLength).toString('utf8'),
+          );
+
+    validated.push({
+      chapterIndex: i,
+      title,
+      wordCount,
+      byteOffset: ch.byteOffset,
+      byteLength: ch.byteLength,
+    });
+  }
+
+  return validated.length > 0 ? validated : null;
+}
+
 /**
  * Shared ingestion pipeline used by both multipart TXT uploads and Wave 2's
  * book-source sync worker. Writes UTF-8 TXT atomically to DATA_DIR, indexes
@@ -351,7 +404,10 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
   const utf8Buffer = Buffer.from(normalized, 'utf8');
   const fileSizeBytes = utf8Buffer.length;
   const contentSha256 = sha256Hex(utf8Buffer);
-  const parsedChapters = parseChapters(normalized);
+  const parsedChapters =
+    (normalized === input.utf8Content
+      ? resolveExplicitChapters(input.explicitChapters, utf8Buffer)
+      : null) ?? parseChapters(normalized);
   const inferred = inferMetadata(normalized, input.originalFilename);
 
   const explicitTitle = input.title !== undefined ? truncateText(input.title, 200) : '';

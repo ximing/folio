@@ -16,12 +16,14 @@ import {
   type RawHttpTransport,
 } from './http-client.js';
 import {
+  cleanText,
   parseBookMeta,
   parseChapterPage,
   parseSearchResults,
   parseTocPage,
   resolveTocUrl,
   scoreName,
+  shouldDropLine,
   type SearchResult,
   type TocChapter,
 } from './parse.js';
@@ -113,6 +115,19 @@ export interface DownloadBookOptions {
   onProgress?: (progress: DownloadProgress) => void | Promise<void>;
 }
 
+export interface AssembledChapterOffset {
+  chapterIndex: number;
+  title: string;
+  wordCount: number;
+  byteOffset: number;
+  byteLength: number;
+}
+
+export interface AssembledTxtResult {
+  txtContent: string;
+  chapters: AssembledChapterOffset[];
+}
+
 export interface DownloadBookResult {
   title: string;
   author: string;
@@ -122,6 +137,7 @@ export interface DownloadBookResult {
   serialStatus: BookSerialStatus;
   coverUrl: string | null;
   txtContent: string;
+  assembledChapters?: AssembledChapterOffset[];
   totalChapters: number;
   fetchedChapters: number;
   failedChapters: number;
@@ -417,7 +433,7 @@ async function fetchFullChapter(
       signal,
     });
     const parsed = parseChapterPage(html, currentUrl, source);
-    if (parsed.title && (title === fallbackTitle || !title)) {
+    if (seen.size === 1 && parsed.title) {
       title = parsed.title;
     }
     if (parsed.content) {
@@ -450,18 +466,130 @@ function fallbackTitleFromUrl(bookUrl: string): string {
   }
 }
 
+function normalizeTxtLineEndings(input: string): string {
+  return input
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\0/g, '');
+}
+
+function countNonWhitespaceChars(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code === 0x20 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x0b ||
+      code === 0x0c ||
+      code === 0x3000 ||
+      code === 0x00a0 ||
+      code === 0xfeff
+    ) {
+      continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function cleanChapterContentForAssembly(
+  normalizedContent: string,
+  chapterTitle: string,
+  dropPatterns: RegExp[],
+): string {
+  if (dropPatterns.length === 0) {
+    return normalizedContent;
+  }
+  const kept: string[] = [];
+  for (const rawLine of normalizedContent.split('\n')) {
+    const line = rawLine.replace(/[ \t\u00a0]+/g, ' ').trim();
+    if (!line) {
+      continue;
+    }
+    if (shouldDropLine(line, dropPatterns, chapterTitle)) {
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n\n');
+}
+
+export function assembleTxtWithChapters(
+  title: string,
+  author: string,
+  chapters: DownloadedChapter[],
+  source?: SourceRule,
+): AssembledTxtResult {
+  const normalizedTitle = normalizeTxtLineEndings(title);
+  const normalizedAuthor = normalizeTxtLineEndings(author);
+  const header = `书名：${normalizedTitle}\n作者：${normalizedAuthor}`;
+
+  const dropPatterns = (source?.chapter.drop ?? []).map(
+    (pattern) => new RegExp(pattern, 'i'),
+  );
+  const titleClean = source?.chapter.titleClean;
+
+  const sections: string[] = [header];
+  const assembledChapters: AssembledChapterOffset[] = [];
+  const separatorBytes = 2; // Buffer.byteLength('\n\n', 'utf8')
+  let currentByteOffset = Buffer.byteLength(header, 'utf8');
+
+  for (const chapter of chapters) {
+    if (chapter.status !== 'fetched' || !chapter.content) {
+      continue;
+    }
+
+    const normalizedContent = normalizeTxtLineEndings(chapter.content);
+    const rawTitle = normalizeTxtLineEndings(chapter.title).replace(/\n+/g, ' ').trim();
+    const cleanedTitleCandidate = titleClean
+      ? cleanText(rawTitle, titleClean) || rawTitle
+      : rawTitle;
+    const chapterIndex = assembledChapters.length;
+    const chapterTitle =
+      [...cleanedTitleCandidate].slice(0, 255).join('') || `第 ${chapterIndex + 1} 章`;
+
+    const finalContent =
+      dropPatterns.length > 0
+        ? cleanChapterContentForAssembly(normalizedContent, chapterTitle, dropPatterns)
+        : normalizedContent;
+
+    if (!finalContent) {
+      continue;
+    }
+
+    const section = `${chapterTitle}\n\n${finalContent}`;
+    currentByteOffset += separatorBytes;
+    const byteLength = Buffer.byteLength(section, 'utf8');
+
+    sections.push(section);
+    assembledChapters.push({
+      chapterIndex,
+      title: chapterTitle,
+      wordCount: countNonWhitespaceChars(section),
+      byteOffset: currentByteOffset,
+      byteLength,
+    });
+
+    currentByteOffset += byteLength;
+  }
+
+  return {
+    txtContent: `${sections.join('\n\n')}\n`,
+    chapters: assembledChapters,
+  };
+}
+
 export function assembleTxt(
   title: string,
   author: string,
   chapters: DownloadedChapter[],
+  source?: SourceRule,
 ): string {
-  const sections: string[] = [`书名：${title}\n作者：${author}`];
-  for (const chapter of chapters) {
-    if (chapter.status === 'fetched' && chapter.content) {
-      sections.push(`${chapter.title}\n\n${chapter.content}`);
-    }
-  }
-  return `${sections.join('\n\n')}\n`;
+  return assembleTxtWithChapters(title, author, chapters, source).txtContent;
 }
 
 export async function downloadBook(
@@ -574,6 +702,7 @@ export async function downloadBook(
           results[localIdx] = {
             ...existing,
             index: absoluteIdx,
+            title: existing.title || chapter.title,
           };
           fetchedChapters += 1;
           await options.onProgress?.({
@@ -712,7 +841,7 @@ export async function downloadBook(
     const chapters = results.filter(
       (item): item is DownloadedChapter => item !== undefined,
     );
-    const txtContent = assembleTxt(title, author, chapters);
+    const assembled = assembleTxtWithChapters(title, author, chapters, source);
 
     await options.onProgress?.({
       totalChapters: targetChapters.length,
@@ -733,7 +862,8 @@ export async function downloadBook(
       rawCategory,
       serialStatus,
       coverUrl,
-      txtContent,
+      txtContent: assembled.txtContent,
+      assembledChapters: assembled.chapters,
       totalChapters: targetChapters.length,
       fetchedChapters,
       failedChapters,

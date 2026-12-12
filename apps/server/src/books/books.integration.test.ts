@@ -8,6 +8,7 @@ import type {
   ReadingProgress,
   TagCount,
 } from '@folio/dto';
+import { assembleTxtWithChapters } from '@folio/source-engine';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -410,5 +411,75 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     });
     expect(delRes.statusCode).toBe(204);
     expect(existsSync(diskPath)).toBe(false);
+  });
+
+  it('uses explicitChapters verbatim in ingestNormalizedBook without regex re-splitting inner fake headings', async () => {
+    const assembled = assembleTxtWithChapters('庆余年', '猫腻', [
+      {
+        index: 0,
+        title: '第1章 楔子 一块黑布',
+        url: 'https://www.suduguu.com/book/1/1.html',
+        content: '少年翻开旧书，上面写着：\n\n第一章 故事会\n\n第二章 假标题\n\n真正的故事才刚开始。',
+        status: 'fetched',
+      },
+      {
+        index: 1,
+        title: '第2章 澹州海风',
+        url: 'https://www.suduguu.com/book/1/2.html',
+        content: '海风吹过窗棂。\n\n序章 幻觉\n\n一切平静如常。',
+        status: 'fetched',
+      },
+    ]);
+
+    const book = await ingestNormalizedBook({
+      userId: userAId,
+      title: '庆余年',
+      author: '猫腻',
+      utf8Content: assembled.txtContent,
+      explicitChapters: assembled.chapters,
+      sourceId: 'suduguu',
+      sourceUrl: 'https://www.suduguu.com/book/1/',
+    });
+
+    expect(book.chapterCount).toBe(2);
+
+    const chaptersRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/chapters`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(chaptersRes.statusCode).toBe(200);
+    const listBody = chaptersRes.json<ChapterListResponse>();
+    expect(listBody.total).toBe(2);
+    expect(listBody.chapters.map((c) => c.title)).toEqual([
+      '第1章 楔子 一块黑布',
+      '第2章 澹州海风',
+    ]);
+
+    const ch0Res = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/chapters/0`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(ch0Res.statusCode).toBe(200);
+    const ch0 = ch0Res.json<ChapterDetail>();
+    expect(ch0.title).toBe('第1章 楔子 一块黑布');
+    expect(ch0.content).toBe(
+      '第1章 楔子 一块黑布\n\n少年翻开旧书，上面写着：\n\n第一章 故事会\n\n第二章 假标题\n\n真正的故事才刚开始。',
+    );
+    expect(ch0.nextIndex).toBe(1);
+    expect(ch0.totalChapters).toBe(2);
+
+    const ch1Res = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/chapters/1`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(ch1Res.statusCode).toBe(200);
+    const ch1 = ch1Res.json<ChapterDetail>();
+    expect(ch1.title).toBe('第2章 澹州海风');
+    expect(ch1.content).toBe('第2章 澹州海风\n\n海风吹过窗棂。\n\n序章 幻觉\n\n一切平静如常。');
+    expect(ch1.prevIndex).toBe(0);
+    expect(ch1.nextIndex).toBeNull();
   });
 });

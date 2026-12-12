@@ -14,6 +14,7 @@ import type {
   SyncJobListResponse,
 } from '@folio/dto';
 import {
+  assembleTxtWithChapters,
   createAbortError,
   getSourceLimiter,
   resetSourceLimiters,
@@ -932,8 +933,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(pKeep?.bookId).not.toBe(origBookId);
   });
 
-  it('enforces per-source concurrency serialization while allowing different sources concurrently', async () => {
-    // Queue 2 jobs on bqg-info and 1 job on d8zw
+  it('enforces capacity-aware per-group concurrency (maxConcurrentJobs=2 for bqg-info, 1 for d8zw-mirror)', async () => {
+    // Queue 3 jobs on bqg-info (maxConcurrentJobs=2) and 2 jobs on d8zw (d8zw-mirror maxConcurrentJobs=1)
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
@@ -950,7 +951,19 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/conc-3/' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
       payload: { url: 'https://www.d8zw.com/5/5001/' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.d8zw.com/5/5002/' },
     });
 
     const activeBySource = new Map<string, number>();
@@ -987,23 +1000,31 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       };
     };
 
-    // Launch 3 concurrent slots: slot 1 takes bqg-info#1, slot 2 skips bqg-info#2 and takes d8zw#1, slot 3 gets null!
-    const [r1, r2, r3] = await Promise.all([
+    // Launch 4 concurrent slots:
+    // - bqg-info allows 2 simultaneous jobs (blocks the 3rd)
+    // - d8zw (d8zw-mirror) allows 1 simultaneous job (blocks the 2nd)
+    // - 4th slot gets null because both groups are at capacity!
+    const [r1, r2, r3, r4] = await Promise.all([
+      processOneSyncJob({ downloadBookFn: slowDownload }),
       processOneSyncJob({ downloadBookFn: slowDownload }),
       processOneSyncJob({ downloadBookFn: slowDownload }),
       processOneSyncJob({ downloadBookFn: slowDownload }),
     ]);
 
-    const finishedBatch = [r1, r2, r3].filter(Boolean);
-    expect(finishedBatch).toHaveLength(2);
-    expect(maxTotal).toBe(2);
-    expect(maxBySource.get('bqg-info')).toBe(1);
+    const finishedBatch = [r1, r2, r3, r4].filter(Boolean);
+    expect(finishedBatch).toHaveLength(3);
+    expect(maxTotal).toBe(3);
+    expect(maxBySource.get('bqg-info')).toBe(2);
     expect(maxBySource.get('d8zw')).toBe(1);
 
-    // Remaining bqg-info#2 can now run
-    const r4 = await processOneSyncJob({ downloadBookFn: slowDownload });
-    expect(r4?.status).toBe('completed');
-    expect(r4?.sourceId).toBe('bqg-info');
+    // Remaining bqg-info#3 and d8zw#2 can now run concurrently
+    const [r5, r6] = await Promise.all([
+      processOneSyncJob({ downloadBookFn: slowDownload }),
+      processOneSyncJob({ downloadBookFn: slowDownload }),
+    ]);
+    expect([r5?.sourceId, r6?.sourceId].sort()).toEqual(['bqg-info', 'd8zw']);
+    expect(r5?.status).toBe('completed');
+    expect(r6?.status).toBe('completed');
   });
 
   it('checkpoints downloaded chapters on shutdown abort and resumes from disk cache', async () => {
@@ -1674,5 +1695,73 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(updated.category).toBe('仙侠修真');
     expect(updated.rawCategory).toBe('修真小说');
     expect(updated.serialStatus).toBe('completed');
+  });
+
+  it('preserves authoritative assembledChapters through sync worker without phantom chapter splits', async () => {
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.suduguu.com/book/authoritative-999/' },
+    });
+
+    const syncedChapters: DownloadedChapter[] = [
+      {
+        index: 0,
+        title: '第1章 真章一',
+        url: 'https://www.suduguu.com/book/authoritative-999/1.html',
+        content: '正文里夹杂着：\n\n第一章 故事会\n\n第二章 幻影分章\n\n依然属于第一章。',
+        status: 'fetched',
+      },
+      {
+        index: 1,
+        title: '第2章 真章二',
+        url: 'https://www.suduguu.com/book/authoritative-999/2.html',
+        content: '第二章真正内容。',
+        status: 'fetched',
+      },
+    ];
+    const assembled = assembleTxtWithChapters('权威章节测试书', '测试作者', syncedChapters);
+
+    const processed = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '权威章节测试书',
+        author: '测试作者',
+        description: '',
+        category: '历史军事',
+        rawCategory: '历史',
+        serialStatus: 'completed',
+        coverUrl: null,
+        txtContent: assembled.txtContent,
+        assembledChapters: assembled.chapters,
+        totalChapters: 2,
+        fetchedChapters: 2,
+        failedChapters: 0,
+        chapters: syncedChapters,
+      }),
+    });
+
+    expect(processed?.status).toBe('completed');
+    const bookId = processed!.bookId!;
+
+    const detail = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${bookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(detail.chapterCount).toBe(2);
+
+    const ch0 = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${bookId}/chapters/0`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<ChapterDetail>();
+    expect(ch0.title).toBe('第1章 真章一');
+    expect(ch0.content).toContain('第一章 故事会');
+    expect(ch0.content).toContain('依然属于第一章。');
   });
 });

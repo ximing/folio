@@ -96,6 +96,7 @@ export {
 
 export {
   assembleTxt,
+  assembleTxtWithChapters,
   DEFAULT_MAX_CHAPTER_PAGES,
   DEFAULT_MAX_CONSECUTIVE_FAILURES,
   DEFAULT_MAX_TOC_PAGES,
@@ -103,6 +104,8 @@ export {
   downloadBook,
   fetchBookToc,
   searchSources,
+  type AssembledChapterOffset,
+  type AssembledTxtResult,
   type BookTocResult,
   type DownloadBookOptions,
   type DownloadBookResult,
