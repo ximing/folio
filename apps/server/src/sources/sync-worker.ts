@@ -55,6 +55,8 @@ const MAX_ERROR_MESSAGE_LENGTH = 1000;
 const MAX_ERROR_SNIPPET_LENGTH = 500;
 const BASE_RETRY_BACKOFF_MS = 2 * 60 * 1000;
 const MAX_RETRY_BACKOFF_MS = 30 * 60 * 1000;
+const AUTO_PATCH_MAX_FAILED_CHAPTERS = 30;
+const AUTO_PATCH_COOLDOWN_MS = 5 * 60 * 1000;
 
 let claimMutex: Promise<void> = Promise.resolve();
 const activeRateLimitGroupCounts = new Map<string, number>();
@@ -159,6 +161,8 @@ export interface ProcessOneSyncJobOptions {
   progressThrottleMs?: number;
   progressThrottleChapters?: number;
   heartbeatIntervalMs?: number;
+  autoPatchPartial?: boolean;
+  autoPatchCooldownMs?: number;
   logger?: SyncWorkerLogger;
 }
 
@@ -938,8 +942,19 @@ export async function processOneSyncJob(
         );
     }
 
-    const finalStatus: SyncJobStatus = failedCount > 0 ? 'partial_completed' : 'completed';
+    const shouldAutoPatch =
+      Boolean(opts.autoPatchPartial) &&
+      failedCount > 0 &&
+      failedCount <= AUTO_PATCH_MAX_FAILED_CHAPTERS &&
+      job.attemptCount < job.maxRetries;
+
+    const finalStatus: SyncJobStatus =
+      failedCount === 0 ? 'completed' : shouldAutoPatch ? 'pending' : 'partial_completed';
     const finishedAt = new Date();
+    const nextRetryAt = shouldAutoPatch
+      ? new Date(finishedAt.getTime() + Math.max(0, opts.autoPatchCooldownMs ?? AUTO_PATCH_COOLDOWN_MS))
+      : null;
+
     const [completedRow] = await db
       .update(syncJobs)
       .set({
@@ -950,15 +965,27 @@ export async function processOneSyncJob(
         totalChapters: downloaded.totalChapters,
         fetchedChapters: downloaded.fetchedChapters,
         failedChapters: failedCount,
+        attemptCount: shouldAutoPatch ? job.attemptCount + 1 : job.attemptCount,
         errorCode: null,
         errorMessage: null,
         errorSnippet: null,
-        nextRetryAt: null,
-        finishedAt,
+        nextRetryAt,
+        finishedAt: shouldAutoPatch ? null : finishedAt,
         updatedAt: finishedAt,
       })
       .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
       .returning();
+
+    if (shouldAutoPatch) {
+      opts.logger?.info?.('partial sync ingested; scheduled automatic missing-chapter patch', {
+        jobId: job.id,
+        bookId: ingestedBook.id,
+        failedChapters: failedCount,
+        attempt: job.attemptCount + 1,
+        maxRetries: job.maxRetries,
+        nextRetryAt: nextRetryAt?.toISOString(),
+      });
+    }
 
     if (failedCount === 0) {
       await clearSyncCache(job.id);

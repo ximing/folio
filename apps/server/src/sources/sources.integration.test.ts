@@ -1764,4 +1764,181 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(ch0.content).toContain('第一章 故事会');
     expect(ch0.content).toContain('依然属于第一章。');
   });
+
+  it('auto-patches small partial_completed jobs when autoPatchPartial is enabled and settles after maxRetries', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/autopatch-1/',
+        maxRetries: 1,
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const createdJob = createRes.json<SyncJob>();
+
+    const partialChapters: DownloadedChapter[] = [
+      {
+        index: 0,
+        title: '第一章 已成功',
+        url: 'https://www.bqg.info/book/autopatch-1/1.html',
+        content: '第一章正文内容。',
+        status: 'fetched',
+      },
+      {
+        index: 1,
+        title: '第二章 暂时失败',
+        url: 'https://www.bqg.info/book/autopatch-1/2.html',
+        content: '',
+        status: 'failed',
+        error: 'HTTP 502',
+      },
+    ];
+    const partialAssembled = assembleTxtWithChapters('自动补章书', '补章作者', partialChapters);
+
+    // Run 1: partial failure (1 <= 30, attempt 0 < maxRetries 1) -> ingests book & requeues with cooldown
+    const firstPass = await processOneSyncJob({
+      autoPatchPartial: true,
+      autoPatchCooldownMs: 60_000,
+      downloadBookFn: async (_source, _url, options) => {
+        for (const ch of partialChapters) {
+          await options?.onChapterResult?.(ch);
+        }
+        return {
+          title: '自动补章书',
+          author: '补章作者',
+          description: '',
+          category: '玄幻奇幻',
+          rawCategory: '玄幻',
+          serialStatus: 'completed',
+          coverUrl: null,
+          txtContent: partialAssembled.txtContent,
+          assembledChapters: partialAssembled.chapters,
+          totalChapters: 2,
+          fetchedChapters: 1,
+          failedChapters: 1,
+          chapters: partialChapters,
+        };
+      },
+    });
+
+    expect(firstPass?.id).toBe(createdJob.id);
+    expect(firstPass?.status).toBe('pending');
+    expect(firstPass?.attemptCount).toBe(1);
+    expect(firstPass?.bookId).toBeTruthy();
+    expect(firstPass?.nextRetryAt).toBeTruthy();
+    expect(firstPass?.finishedAt).toBeNull();
+
+    const bookId = firstPass!.bookId!;
+    const cachedAfterPartial = await loadSyncChapters(createdJob.id);
+    expect(cachedAfterPartial.size).toBe(2);
+
+    const bookAfterPartial = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${bookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(bookAfterPartial.chapterCount).toBe(1);
+    expect(bookAfterPartial.missingChapterCount).toBe(1);
+
+    // Cooldown prevents immediate re-claim
+    expect(await claimNextPendingSyncJob()).toBeNull();
+
+    // Advance cooldown so auto-patch can run
+    await iso.db
+      .update(syncJobs)
+      .set({ nextRetryAt: new Date(Date.now() - 1000) })
+      .where(eq(syncJobs.id, createdJob.id));
+
+    const recoveredChapters: DownloadedChapter[] = [
+      partialChapters[0]!,
+      {
+        index: 1,
+        title: '第二章 补全成功',
+        url: 'https://www.bqg.info/book/autopatch-1/2.html',
+        content: '第二章已补抓成功。',
+        status: 'fetched',
+      },
+    ];
+    const recoveredAssembled = assembleTxtWithChapters('自动补章书', '补章作者', recoveredChapters);
+
+    // Run 2: recovers missing chapter -> upgrades same book in-place to completed & clears cache
+    let sawExistingCount = 0;
+    const secondPass = await processOneSyncJob({
+      autoPatchPartial: true,
+      downloadBookFn: async (_source, _url, options) => {
+        sawExistingCount = options?.existingChapters?.size ?? 0;
+        return {
+          title: '自动补章书',
+          author: '补章作者',
+          description: '',
+          category: '玄幻奇幻',
+          rawCategory: '玄幻',
+          serialStatus: 'completed',
+          coverUrl: null,
+          txtContent: recoveredAssembled.txtContent,
+          assembledChapters: recoveredAssembled.chapters,
+          totalChapters: 2,
+          fetchedChapters: 2,
+          failedChapters: 0,
+          chapters: recoveredChapters,
+        };
+      },
+    });
+
+    expect(sawExistingCount).toBe(2);
+    expect(secondPass?.id).toBe(createdJob.id);
+    expect(secondPass?.status).toBe('completed');
+    expect(secondPass?.bookId).toBe(bookId);
+    expect(secondPass?.failedChapters).toBe(0);
+    expect(secondPass?.finishedAt).toBeTruthy();
+    expect((await loadSyncChapters(createdJob.id)).size).toBe(0);
+
+    const bookAfterRecovery = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${bookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(bookAfterRecovery.chapterCount).toBe(2);
+    expect(bookAfterRecovery.missingChapterCount).toBe(0);
+
+    // Verify exhaustion: when maxRetries=0, autoPatchPartial settles immediately into partial_completed
+    const exhaustedRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/autopatch-exhausted/',
+        maxRetries: 0,
+      },
+    });
+    expect(exhaustedRes.statusCode).toBe(201);
+
+    const exhaustedPass = await processOneSyncJob({
+      autoPatchPartial: true,
+      downloadBookFn: async () => ({
+        title: '自动补章耗尽书',
+        author: '补章作者',
+        description: '',
+        category: null,
+        rawCategory: null,
+        serialStatus: 'unknown',
+        coverUrl: null,
+        txtContent: partialAssembled.txtContent,
+        assembledChapters: partialAssembled.chapters,
+        totalChapters: 2,
+        fetchedChapters: 1,
+        failedChapters: 1,
+        chapters: partialChapters,
+      }),
+    });
+    expect(exhaustedPass?.status).toBe('partial_completed');
+    expect(exhaustedPass?.nextRetryAt).toBeNull();
+    expect(exhaustedPass?.finishedAt).toBeTruthy();
+  });
 });

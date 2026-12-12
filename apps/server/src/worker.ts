@@ -102,6 +102,7 @@ async function runWorker(): Promise<void> {
       try {
         processed = await processOneSyncJob({
           signal: activeJobController.signal,
+          autoPatchPartial: true,
           logger,
         });
       } catch (err: unknown) {
