@@ -1,0 +1,84 @@
+# Production: GHCR server image (API + worker), external PostgreSQL + S3 + /mnt/data/folio.
+#
+#   cp .env.production.example .env
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml run --rm migrate
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Same image, different commands. Health is GET /health.
+
+name: folio
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+x-app: &app
+  env_file: .env
+  environment:
+    NODE_ENV: production
+  restart: unless-stopped
+  logging: *logging
+  pull_policy: always
+
+services:
+  migrate:
+    <<: *app
+    image: ghcr.io/ximing/folio-server:${FOLIO_IMAGE_TAG:-stable}
+    container_name: folio-migrate
+    command: ['node', 'apps/server/dist/db/migrate.js']
+    restart: 'no'
+
+  server:
+    <<: *app
+    stop_grace_period: 30s
+    image: ghcr.io/ximing/folio-server:${FOLIO_IMAGE_TAG:-stable}
+    container_name: folio-server
+    # 入口 nginx（39.96.159.212）反代 https://folio.aimo.plus → 这里；server 同时托管 Web 静态资产
+    ports:
+      - '13018:3026'
+    volumes:
+      - /mnt/data/folio:/data/folio
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: '3026'
+      DATA_DIR: /data/folio
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          'fetch("http://127.0.0.1:3026/health").then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  worker:
+    <<: *app
+    stop_grace_period: 5m
+    image: ghcr.io/ximing/folio-server:${FOLIO_IMAGE_TAG:-stable}
+    container_name: folio-worker
+    command: ['node', 'apps/server/dist/worker.js']
+    volumes:
+      - /mnt/data/folio:/data/folio
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data/folio
+      # 国内书源抓取直连出网，清空容器可能继承的代理变量
+      HTTP_PROXY: ''
+      HTTPS_PROXY: ''
+      ALL_PROXY: ''
+      http_proxy: ''
+      https_proxy: ''
+      all_proxy: ''

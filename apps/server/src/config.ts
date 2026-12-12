@@ -1,0 +1,76 @@
+import { config as loadEnv } from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+
+const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Test runs load only .env.test so dev/prod credentials never leak into tests.
+loadEnv({
+  path:
+    process.env.NODE_ENV === 'test'
+      ? [path.join(serverRoot, '.env.test')]
+      : [
+          path.join(serverRoot, `.env.${process.env.NODE_ENV ?? 'development'}`),
+          path.join(serverRoot, '.env'),
+        ],
+});
+
+// Remote PG may try GSSAPI encryption and fail; node-pg honors this libpq env.
+process.env.PGGSSENCMODE ??= 'disable';
+
+const boolEnum = z.enum(['true', 'false']).transform((value) => value === 'true');
+
+const blankToUndef = (value: unknown) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
+const optionalUrl = z.preprocess(blankToUndef, z.string().url().optional());
+const optionalNonEmpty = z.preprocess(blankToUndef, z.string().min(1).optional());
+
+export const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().default(3026),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+
+  PG_HOST: z.string().min(1),
+  PG_PORT: z.coerce.number().int().positive().default(5432),
+  PG_USER: z.string().min(1),
+  PG_PASSWORD: z.string().min(1),
+  PG_DATABASE: z.string().min(1),
+  PG_SSL: boolEnum.default('false'),
+
+  JWT_SECRET: z.string().min(32),
+  COOKIE_SECRET: z.string().min(32),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
+
+  WEB_ORIGIN: z.string().url().default('http://localhost:5197'),
+  DATA_DIR: z.string().min(1).default('/tmp/folio-dev-data'),
+
+  OIDC_ISSUER: optionalNonEmpty,
+  OIDC_CLIENT_ID: optionalNonEmpty,
+  OIDC_CLIENT_SECRET: optionalNonEmpty,
+  OIDC_REDIRECT_URI: optionalNonEmpty,
+  OIDC_AUDIENCE: optionalNonEmpty,
+  OIDC_SCOPES: optionalNonEmpty,
+  OIDC_ADMIN_USER: optionalNonEmpty,
+  OIDC_ADMIN_PASSWORD: optionalNonEmpty,
+
+  ATTACHMENT_S3_ENDPOINT: optionalUrl,
+  ATTACHMENT_S3_REGION: optionalNonEmpty,
+  ATTACHMENT_S3_BUCKET: optionalNonEmpty,
+  ATTACHMENT_S3_ACCESS_KEY_ID: optionalNonEmpty,
+  ATTACHMENT_S3_SECRET_ACCESS_KEY: optionalNonEmpty,
+  ATTACHMENT_S3_FORCE_PATH_STYLE: z.preprocess(blankToUndef, boolEnum.optional()),
+  ATTACHMENT_S3_IS_PUBLIC: boolEnum.default('false'),
+
+  BOOK_MAX_FILE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(100 * 1024 * 1024),
+  WORKER_POLL_MS: z.coerce.number().int().positive().default(2000),
+});
+
+export const config = envSchema.parse(process.env);
+export type Config = z.infer<typeof envSchema>;

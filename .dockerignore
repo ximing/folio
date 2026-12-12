@@ -1,0 +1,15 @@
+.git
+.github
+**/.turbo
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+.env
+.env.*
+!.env.example
+!.env.production.example
+data
+.tmp
+.DS_Store
+deploy

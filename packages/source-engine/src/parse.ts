@@ -1,0 +1,350 @@
+import { load } from 'cheerio';
+import type { SourceSearchResult } from '@folio/dto';
+import type { SourceRule } from './rules.js';
+import {
+  extractParagraphLines,
+  readFirst,
+  readLink,
+  selectAll,
+  selectOne,
+} from './select.js';
+
+export type SearchResult = SourceSearchResult;
+
+export interface BookMeta {
+  title: string;
+  author: string;
+  description: string;
+  tocUrl: string | null;
+}
+
+export interface TocChapter {
+  title: string;
+  url: string;
+}
+
+export interface TocPageResult {
+  chapters: TocChapter[];
+  nextPageUrl: string | null;
+}
+
+export interface ChapterPageResult {
+  title: string;
+  content: string;
+  nextPageUrl: string | null;
+}
+
+const CHAPTER_ID_RE = /(\d+)(?:_\d+)?\.html?$/i;
+
+export function extractChapterId(url: string): string {
+  try {
+    const pathname = new URL(url).pathname;
+    const match = CHAPTER_ID_RE.exec(pathname);
+    if (match?.[1]) {
+      return match[1];
+    }
+    return pathname.replace(/\/+$/, '');
+  } catch {
+    const match = CHAPTER_ID_RE.exec(url);
+    if (match?.[1]) {
+      return match[1];
+    }
+    return url.replace(/\/+$/, '');
+  }
+}
+
+export function isSameChapter(currentUrl: string, nextUrl: string): boolean {
+  const left = extractChapterId(currentUrl);
+  const right = extractChapterId(nextUrl);
+  return Boolean(left) && left === right;
+}
+
+function similarityRatio(a: string, b: string): number {
+  if (!a || !b) {
+    return 0;
+  }
+  if (a === b) {
+    return 1;
+  }
+  // Longest common subsequence ratio (matches SequenceMatcher behavior for short titles)
+  const m = a.length;
+  const n = b.length;
+  let prev = new Array<number>(n + 1).fill(0);
+  let curr = new Array<number>(n + 1).fill(0);
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (a[i - 1] === b[j - 1]) {
+        curr[j] = (prev[j - 1] ?? 0) + 1;
+      } else {
+        const up = prev[j] ?? 0;
+        const left = curr[j - 1] ?? 0;
+        curr[j] = up > left ? up : left;
+      }
+    }
+    [prev, curr] = [curr, prev];
+    curr.fill(0);
+  }
+  return (2 * (prev[n] ?? 0)) / (m + n);
+}
+
+export function scoreName(keyword: string, name: string): number {
+  const key = keyword.trim().toLowerCase();
+  const title = name.trim().toLowerCase();
+  if (!title) {
+    return 0;
+  }
+  if (!key) {
+    return 0;
+  }
+  if (title === key) {
+    return 100;
+  }
+  if (title.startsWith(key)) {
+    return 85;
+  }
+  if (title.includes(key)) {
+    return 70;
+  }
+  return Math.floor(similarityRatio(key, title) * 50);
+}
+
+export function cleanText(text: string, pattern?: string | null): string {
+  let out = text;
+  if (pattern) {
+    out = out.replace(new RegExp(pattern, 'g'), '').trim();
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function resolveUrl(baseUrl: string, href: string): string | null {
+  const trimmed = href.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('javascript:') || trimmed.startsWith('#')) {
+    return null;
+  }
+  try {
+    return new URL(trimmed, baseUrl).toString();
+  } catch {
+    return null;
+  }
+}
+
+export function parseSearchResults(
+  html: string,
+  baseUrl: string,
+  rule: SourceRule,
+  keyword = '',
+): SearchResult[] {
+  const search = rule.search;
+  const $ = load(html);
+  const root = $.root();
+  const skip = new Set(search.skipNames ?? []);
+  const seen = new Set<string>();
+
+  const scored: Array<{ result: SearchResult; score: number }> = [];
+
+  selectAll($, root, search.list).each((_idx, el) => {
+    const node = $(el);
+    const title = cleanText(readFirst($, node, search.name), search.nameClean);
+    if (!title || skip.has(title)) {
+      return;
+    }
+
+    const rawHref = readLink($, node, search.link ?? search.name);
+    const url = resolveUrl(baseUrl, rawHref);
+    if (!url || seen.has(url)) {
+      return;
+    }
+    seen.add(url);
+
+    const author = cleanText(
+      readFirst($, node, search.author),
+      search.authorClean,
+    );
+    const latest = readFirst($, node, search.latest);
+
+    scored.push({
+      result: {
+        sourceId: rule.id,
+        sourceName: rule.name,
+        title,
+        author,
+        url,
+        latestChapter: latest || null,
+      },
+      score: keyword ? scoreName(keyword, title) : 0,
+    });
+  });
+
+  if (keyword) {
+    scored.sort(
+      (a, b) =>
+        b.score - a.score || a.result.title.localeCompare(b.result.title, 'zh-CN'),
+    );
+  }
+
+  return scored.map((item) => item.result);
+}
+
+export function resolveTocUrl(rule: SourceRule, bookUrl: string): string {
+  const toc = rule.toc;
+  const template = toc.url;
+  const pattern = toc.idFrom;
+  if (!template) {
+    return bookUrl;
+  }
+  if (!pattern) {
+    return template.includes('{id}') ? bookUrl : template;
+  }
+  const match = new RegExp(pattern).exec(bookUrl);
+  if (!match?.[1]) {
+    return bookUrl;
+  }
+  return template.replace(/\{id\}/g, match[1]);
+}
+
+export function parseBookMeta(
+  html: string,
+  rule: SourceRule,
+  bookUrl?: string,
+): BookMeta {
+  const book = rule.book ?? {};
+  const $ = load(html);
+  const root = $.root();
+
+  const title = cleanText(readFirst($, root, book.name), book.nameClean);
+  let author = cleanText(readFirst($, root, book.author), book.authorClean);
+  author = author.replace(/^作\s*者\s*[:：]\s*/, '').trim();
+  const description = readFirst($, root, book.intro);
+
+  const inferredUrl =
+    bookUrl ||
+    readFirst($, root, [
+      "meta[property='og:url']@content",
+      "link[rel='canonical']@href",
+    ]);
+
+  let tocUrl: string | null = null;
+  if (inferredUrl) {
+    tocUrl = resolveTocUrl(rule, inferredUrl);
+  } else if (rule.toc.url && !rule.toc.url.includes('{id}')) {
+    tocUrl = rule.toc.url;
+  }
+
+  return {
+    title,
+    author,
+    description,
+    tocUrl,
+  };
+}
+
+export function parseTocPage(
+  html: string,
+  pageUrl: string,
+  rule: SourceRule,
+): TocPageResult {
+  const toc = rule.toc;
+  const $ = load(html);
+  const root = $.root();
+
+  const chapters: TocChapter[] = [];
+  const seen = new Set<string>();
+  const titleClean = rule.chapter.titleClean;
+
+  selectAll($, root, toc.list).each((_idx, el) => {
+    const node = $(el);
+    const rawHref = (node.attr('href') ?? '').trim();
+    const title = cleanText(node.text(), titleClean);
+    if (!title) {
+      return;
+    }
+    const url = resolveUrl(pageUrl, rawHref);
+    if (!url || seen.has(url)) {
+      return;
+    }
+    seen.add(url);
+    chapters.push({ title, url });
+  });
+
+  const finalChapters =
+    toc.skip && toc.skip > 0 ? chapters.slice(toc.skip) : chapters;
+
+  let nextPageUrl: string | null = null;
+  if (toc.next) {
+    const rawNext = readLink($, root, toc.next);
+    nextPageUrl = resolveUrl(pageUrl, rawNext);
+  }
+
+  return {
+    chapters: finalChapters,
+    nextPageUrl,
+  };
+}
+
+function shouldDropLine(line: string, patterns: RegExp[], title: string): boolean {
+  if (!line) {
+    return true;
+  }
+  if (title && line === title) {
+    return true;
+  }
+  return patterns.some((re) => re.test(line));
+}
+
+export function parseChapterPage(
+  html: string,
+  pageUrl: string,
+  rule: SourceRule,
+): ChapterPageResult {
+  const chapter = rule.chapter;
+  const $ = load(html);
+  const root = $.root();
+
+  const removeSelectors = chapter.remove ?? ['script', 'style'];
+  for (const sel of removeSelectors) {
+    $(sel).remove();
+  }
+
+  const title = cleanText(readFirst($, root, chapter.title), chapter.titleClean);
+  const contentNode = selectOne($, root, chapter.content);
+
+  const lines = contentNode
+    ? extractParagraphLines($, contentNode, chapter.paragraphs)
+    : [];
+
+  const dropPatterns = (chapter.drop ?? []).map((pattern) => new RegExp(pattern));
+  const kept: string[] = [];
+  for (const raw of lines) {
+    const line = raw.replace(/[ \t\u00a0]+/g, ' ').trim();
+    if (shouldDropLine(line, dropPatterns, title)) {
+      continue;
+    }
+    kept.push(line);
+  }
+
+  const content = kept.join('\n\n');
+
+  let nextPageUrl: string | null = null;
+  if (chapter.next) {
+    const rawNext = readLink($, root, chapter.next);
+    const candidate = resolveUrl(pageUrl, rawNext);
+    if (candidate && candidate !== pageUrl) {
+      const mode = chapter.nextMode ?? 'same-chapter';
+      if (mode === 'always') {
+        nextPageUrl = candidate;
+      } else if (mode === 'same-chapter' && isSameChapter(pageUrl, candidate)) {
+        nextPageUrl = candidate;
+      }
+    }
+  }
+
+  return {
+    title,
+    content,
+    nextPageUrl,
+  };
+}

@@ -1,0 +1,56 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 项目概览
+
+Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22+，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
+
+### 子系统与包结构
+
+- `apps/server` — Fastify 5 + Drizzle ORM + PostgreSQL 后端服务（默认端口 `3026`），含独立异步 `worker` 进程（`src/worker.ts`），生产环境同时托管 `apps/web/dist` 静态资源。
+- `apps/web` — Vite + React 19 + React Router 7 书架与在线阅读器（开发端口 `5197`，代理 `/api` 与 `/health` 到 `:3026`）。
+- `apps/cli` — `folio` CLI 工具（`commander`），支持 `folio config set`、`folio upload`、`folio list`、`folio download`、`folio delete`、`folio source search`、`folio source sync`。
+- `packages/dto` — 跨端共享的 Zod Schema 与类型定义（`@folio/dto`，API 契约唯一来源）。
+- `packages/source-engine` — 书源规则解析与抓取引擎（`@folio/source-engine`），内置 `sources/builtin.json`，运行时支持从 `DATA_DIR/sources/*.json` 加载自定义书源。
+- `deploy/nginx/folio.aimo.plus.conf` — 入口 Nginx 反代配置模板（`client_max_body_size 110m;`、`proxy_buffering off;`）。
+
+## 全局规则
+
+Codex 的根指令在 `AGENTS.md`。改下面这些全局规则或常用命令时，两处一起改。
+
+- **ESM 导入**：TypeScript 相对导入一律带 `.js` 后缀。
+- **契约先行**：前后端与 CLI 共享类型均从 `@folio/dto` 导入；修改 API 先改 `packages/dto` 并重新构建。
+- **数据库迁移**：改表结构必须走 `apps/server/src/db/schema.ts` → `migrate:generate` → `migrate`，禁止手改数据库。
+- **文件与存储**：小说 TXT 存储在 `DATA_DIR/books/<userId>/<bookId>/book.txt`（原子写入与路径校验）；封面存储走 S3 兼容接口（`ATTACHMENT_S3_*`）。
+- **测试隔离**：测试环境使用 `apps/server/.env.test`（`folio_test` 数据库、`folio-test` S3 桶、`aimo-plus-test` realm），禁止污染开发或生产数据。
+- **安全与隐私**：禁止把真实密钥、Token、`.env` 或入口源站 IP 提交进仓库；`.env.production.example` 只放 `change-me` 占位符，Nginx 源站 IP 写在入口机本地 `folio.aimo.plus.upstream`。
+
+## 常用命令
+
+```bash
+pnpm install
+./dev.sh                                         # 一键构建库、迁移并启动 server(:3026) + worker + web(:5197)
+
+pnpm --filter @folio/dto build
+pnpm --filter @folio/source-engine build
+pnpm dev                                         # server :3026 + web :5197
+pnpm dev:worker                                  # 书源同步 worker
+pnpm typecheck                                   # 全仓库 tsc
+pnpm build                                       # 全仓库构建
+
+# 测试
+pnpm --filter @folio/source-engine test
+pnpm --filter @folio/cli test
+pnpm --filter @folio/web test
+pnpm --filter @folio/server test
+
+# 数据库迁移
+pnpm --filter @folio/server migrate:generate
+pnpm --filter @folio/server migrate
+```
+
+## 生产部署（`biz` + `/mnt/data/folio`）
+
+- Docker 镜像由 `Dockerfile`（多阶段 `node:22-slim`，含 `argon2` 原生依赖、`builtin.json`、`drizzle` 与 `apps/web/dist`）构建，`.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
+- `biz` 主机使用 `docker-compose.prod.yml` 与 `.env`（基于 `.env.production.example`，S3 桶为 `folio-prod`），持久化目录挂载 `/mnt/data/folio:/data/folio`，`server` 暴露 `13018:3026`，`worker` 清空代理变量直连国内书源。

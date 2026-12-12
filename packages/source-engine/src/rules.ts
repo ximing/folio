@@ -1,0 +1,195 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { SourceInfo } from '@folio/dto';
+import { z } from 'zod';
+
+export const selectorSpecSchema = z.union([z.string(), z.array(z.string().min(1)).min(1)]);
+export type SelectorSpec = z.infer<typeof selectorSpecSchema>;
+
+export const searchRuleSchema = z.object({
+  url: z.string().min(1),
+  method: z
+    .string()
+    .optional()
+    .default('GET')
+    .transform((v) => v.toUpperCase())
+    .pipe(z.enum(['GET', 'POST'])),
+  data: z.record(z.string(), z.string()).optional(),
+  list: selectorSpecSchema,
+  name: selectorSpecSchema,
+  nameClean: z.string().optional(),
+  author: selectorSpecSchema.optional(),
+  authorClean: z.string().optional(),
+  latest: selectorSpecSchema.optional(),
+  intro: selectorSpecSchema.optional(),
+  link: selectorSpecSchema.optional(),
+  skipNames: z.array(z.string()).optional(),
+});
+export type SearchRule = z.infer<typeof searchRuleSchema>;
+
+export const bookRuleSchema = z.object({
+  name: selectorSpecSchema.optional(),
+  nameClean: z.string().optional(),
+  author: selectorSpecSchema.optional(),
+  authorClean: z.string().optional(),
+  intro: selectorSpecSchema.optional(),
+});
+export type BookRule = z.infer<typeof bookRuleSchema>;
+
+export const tocRuleSchema = z.object({
+  url: z.string().optional(),
+  idFrom: z.string().optional(),
+  list: selectorSpecSchema,
+  next: selectorSpecSchema.optional(),
+  skip: z.number().int().nonnegative().optional(),
+});
+export type TocRule = z.infer<typeof tocRuleSchema>;
+
+export const chapterRuleSchema = z.object({
+  title: selectorSpecSchema.optional(),
+  titleClean: z.string().optional(),
+  content: selectorSpecSchema,
+  paragraphs: z.string().optional(),
+  next: selectorSpecSchema.optional(),
+  nextMode: z.enum(['same-chapter', 'always']).optional(),
+  remove: z.array(z.string()).optional(),
+  drop: z.array(z.string()).optional(),
+});
+export type ChapterRule = z.infer<typeof chapterRuleSchema>;
+
+export const sourceRuleSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  homepage: z.string().url(),
+  hosts: z.array(z.string().min(1)).optional(),
+  enabled: z.boolean().default(true),
+  builtin: z.boolean().default(false),
+  encoding: z.string().optional(),
+  timeout: z.number().positive().default(8),
+  retries: z.number().int().nonnegative().default(2),
+  budget: z.number().positive().default(12),
+  delay: z.number().nonnegative().default(0.3),
+  concurrency: z.number().int().positive().default(3),
+  headers: z.record(z.string(), z.string()).optional(),
+  note: z.string().optional(),
+  search: searchRuleSchema,
+  book: bookRuleSchema.optional(),
+  toc: tocRuleSchema,
+  chapter: chapterRuleSchema,
+});
+
+export type SourceRule = z.infer<typeof sourceRuleSchema>;
+export type SourceRuleInput = z.input<typeof sourceRuleSchema>;
+
+export function getBuiltinSourcesPath(): string {
+  return fileURLToPath(new URL('../sources/builtin.json', import.meta.url));
+}
+
+export function parseSourceFile(filePath: string, builtin: boolean): SourceRule[] {
+  const rawText = readFileSync(filePath, 'utf-8');
+  const parsed: unknown = JSON.parse(rawText);
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  return items.map((item, idx) => {
+    const result = sourceRuleSchema.safeParse(item);
+    if (!result.success) {
+      throw new Error(
+        `Invalid source rule in ${filePath}[${idx}]: ${result.error.issues
+          .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+          .join('; ')}`,
+      );
+    }
+    return {
+      ...result.data,
+      builtin,
+    };
+  });
+}
+
+export function loadSources(customDir?: string): SourceRule[] {
+  const byId = new Map<string, SourceRule>();
+
+  const builtinPath = getBuiltinSourcesPath();
+  for (const rule of parseSourceFile(builtinPath, true)) {
+    byId.set(rule.id, rule);
+  }
+
+  if (customDir && existsSync(customDir) && statSync(customDir).isDirectory()) {
+    const files = readdirSync(customDir)
+      .filter((name) => name.endsWith('.json'))
+      .sort();
+
+    for (const fileName of files) {
+      const fullPath = join(customDir, fileName);
+      if (!statSync(fullPath).isFile()) {
+        continue;
+      }
+      for (const rule of parseSourceFile(fullPath, false)) {
+        byId.set(rule.id, rule);
+      }
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+function normalizeHost(host: string): string {
+  const lower = host.trim().toLowerCase();
+  return lower.startsWith('www.') ? lower.slice(4) : lower;
+}
+
+function extractUrlHost(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function matchSourceByUrl(sources: SourceRule[], url: string): SourceRule | null {
+  const rawHost = extractUrlHost(url);
+  if (!rawHost) {
+    return null;
+  }
+  const bareTarget = normalizeHost(rawHost);
+
+  for (const source of sources) {
+    if (!source.enabled) {
+      continue;
+    }
+    const candidateHosts: string[] = [];
+    if (source.hosts && source.hosts.length > 0) {
+      candidateHosts.push(...source.hosts);
+    } else {
+      const homepageHost = extractUrlHost(source.homepage);
+      if (homepageHost) {
+        candidateHosts.push(homepageHost);
+      }
+    }
+
+    for (const host of candidateHosts) {
+      const lower = host.trim().toLowerCase();
+      if (lower === rawHost || normalizeHost(lower) === bareTarget) {
+        return source;
+      }
+    }
+  }
+
+  return null;
+}
+
+export function getSourceById(sources: SourceRule[], id: string): SourceRule | null {
+  return sources.find((s) => s.id === id) ?? null;
+}
+
+export function toSourceInfo(source: SourceRule): SourceInfo {
+  return {
+    id: source.id,
+    name: source.name,
+    homepage: source.homepage,
+    enabled: source.enabled,
+    builtin: source.builtin,
+    concurrency: source.concurrency,
+    delay: source.delay,
+  };
+}

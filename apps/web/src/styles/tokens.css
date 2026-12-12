@@ -1,0 +1,87 @@
+:root {
+  --bg-page: #faf8f5;
+  --bg-card: #ffffff;
+  --bg-subtle: #f3efe8;
+  --bg-hover: #efeae1;
+
+  --text-primary: #1c1917;
+  --text-secondary: #6b655e;
+  --text-tertiary: #968f86;
+
+  --accent: #9a4e26;
+  --accent-hover: #7f3f1d;
+  --accent-amber: #b45309;
+  --accent-soft: #f6ebe3;
+  --accent-border: #e4c6b2;
+
+  --border: #e7e2da;
+  --border-strong: #d5cec2;
+
+  --danger: #b4362c;
+  --danger-hover: #942921;
+  --danger-soft: #fdf0ee;
+  --danger-border: #efc7c2;
+
+  --success: #2f6b48;
+  --success-soft: #eef7f1;
+  --success-border: #c5e2d0;
+
+  --warning: #9a6418;
+  --warning-soft: #fcf5e7;
+  --warning-border: #ebd4a7;
+
+  --shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --shadow-sm: 0 2px 8px rgba(28, 25, 23, 0.06);
+  --shadow-md: 0 10px 28px rgba(28, 25, 23, 0.09);
+  --shadow-lg: 0 20px 50px rgba(28, 25, 23, 0.16);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    'Segoe UI', sans-serif;
+  --font-serif: 'Songti SC', 'STSong', 'Noto Serif SC', 'Source Han Serif SC', Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --header-height: 60px;
+  --container-max: 1180px;
+}
+
+/* Reader theme variables */
+.reader-shell[data-theme='paper'] {
+  --reader-outer-bg: #faf8f5;
+  --reader-sheet-bg: #ffffff;
+  --reader-bar-bg: rgba(250, 248, 245, 0.92);
+  --reader-text: #1c1917;
+  --reader-muted: #6b655e;
+  --reader-border: #e7e2da;
+  --reader-surface: #f3efe8;
+  --reader-mark-bg: #f9e2b3;
+  --reader-mark-text: #1c1917;
+}
+
+.reader-shell[data-theme='sepia'] {
+  --reader-outer-bg: #ece2cc;
+  --reader-sheet-bg: #f4ecd8;
+  --reader-bar-bg: rgba(244, 236, 216, 0.94);
+  --reader-text: #382c1e;
+  --reader-muted: #76644f;
+  --reader-border: #ddd0b5;
+  --reader-surface: #e8dcc2;
+  --reader-mark-bg: #e7c47a;
+  --reader-mark-text: #2a1f12;
+}
+
+.reader-shell[data-theme='dark'] {
+  --reader-outer-bg: #111113;
+  --reader-sheet-bg: #18181b;
+  --reader-bar-bg: rgba(24, 24, 27, 0.94);
+  --reader-text: #dad5cc;
+  --reader-muted: #938d84;
+  --reader-border: #2b2b30;
+  --reader-surface: #222227;
+  --reader-mark-bg: #714b16;
+  --reader-mark-text: #fef3c7;
+}

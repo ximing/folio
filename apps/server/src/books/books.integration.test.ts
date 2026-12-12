@@ -1,0 +1,394 @@
+import type {
+  Book,
+  BookListResponse,
+  ChapterDetail,
+  ChapterListResponse,
+  InBookSearchResponse,
+  ReadingProgress,
+  TagCount,
+} from '@folio/dto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import iconv from 'iconv-lite';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { buildApp } from '../app.js';
+import { config } from '../config.js';
+import { setDb } from '../db/index.js';
+import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
+import { ingestNormalizedBook } from './books.service.js';
+
+const isoCtx = inject('isolatedDb');
+const runDb = isoCtx.available ? describe : describe.skip;
+
+function buildMultipart(parts: Array<{
+  name: string;
+  value: string | Buffer;
+  filename?: string;
+  contentType?: string;
+}>): { payload: Buffer; contentType: string } {
+  const boundary = `----FolioTestBoundary${Date.now()}${Math.random().toString(16).slice(2)}`;
+  const chunks: Buffer[] = [];
+  for (const part of parts) {
+    chunks.push(Buffer.from(`--${boundary}\r\n`));
+    if (part.filename) {
+      chunks.push(
+        Buffer.from(
+          `Content-Disposition: form-data; name="${part.name}"; filename="${part.filename}"\r\n`,
+        ),
+      );
+      chunks.push(
+        Buffer.from(`Content-Type: ${part.contentType ?? 'application/octet-stream'}\r\n\r\n`),
+      );
+    } else {
+      chunks.push(Buffer.from(`Content-Disposition: form-data; name="${part.name}"\r\n\r\n`));
+    }
+    chunks.push(typeof part.value === 'string' ? Buffer.from(part.value, 'utf8') : part.value);
+    chunks.push(Buffer.from('\r\n'));
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`));
+  return {
+    payload: Buffer.concat(chunks),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', () => {
+  let iso: IsolatedDb;
+  let app: FastifyInstance;
+  let tempDataDir: string;
+  let prevDataDir: string;
+
+  let tokenA: string;
+  let userAId: string;
+  let tokenB: string;
+
+  beforeAll(async () => {
+    iso = connectIsolatedDb(isoCtx.schemaName!);
+    tempDataDir = await mkdtemp(path.join(os.tmpdir(), 'folio-books-test-'));
+    prevDataDir = config.DATA_DIR;
+    (config as { DATA_DIR: string }).DATA_DIR = tempDataDir;
+
+    app = await buildApp({ db: iso.db });
+
+    const regA = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { email: `reader-a-${Date.now()}@example.com`, password: 'password1234' },
+    });
+    const bodyA = regA.json<{ accessToken: string; user: { id: string } }>();
+    tokenA = bodyA.accessToken;
+    userAId = bodyA.user.id;
+
+    const regB = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { email: `reader-b-${Date.now()}@example.com`, password: 'password1234' },
+    });
+    tokenB = regB.json<{ accessToken: string }>().accessToken;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    setDb(null);
+    (config as { DATA_DIR: string }).DATA_DIR = prevDataDir;
+    await rm(tempDataDir, { recursive: true, force: true });
+    await closeIsolatedDb(iso);
+  });
+
+  it('uploads UTF-8 & GBK novels, handles duplicates, searches metadata & tags, reads chapters, progress & download, and isolates users', async () => {
+    const novelUtf8 = [
+      '第一章 离乡',
+      '王林推开木门，望着远处的群山，心中立下誓言，定要踏上修仙之路。',
+      '',
+      '第二章 入门',
+      '恒岳派山门巍峨耸立，云雾缭绕。王林通过考验，正式成为外门弟子。',
+      '',
+      '第三章 灵珠',
+      '一颗神秘的天逆珠悄然融入王林体内，改变了他的命运。',
+    ].join('\n');
+
+    // 1. Upload UTF-8 novel with repeated `tags` form fields (CLI style)
+    const mp1 = buildMultipart([
+      {
+        name: 'file',
+        value: Buffer.from(novelUtf8, 'utf8'),
+        filename: '《仙逆》作者：耳根.txt',
+        contentType: 'text/plain',
+      },
+      { name: 'tags', value: '玄幻' },
+      { name: 'tags', value: '修仙' },
+    ]);
+
+    const uploadRes = await app.inject({
+      method: 'POST',
+      url: '/api/books/upload',
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        'content-type': mp1.contentType,
+      },
+      payload: mp1.payload,
+    });
+    expect(uploadRes.statusCode).toBe(201);
+    const book1 = uploadRes.json<Book>();
+    expect(book1.title).toBe('仙逆');
+    expect(book1.author).toBe('耳根');
+    expect(book1.chapterCount).toBe(3);
+    expect(book1.tags.sort()).toEqual(['修仙', '玄幻'].sort());
+
+    // 2. Duplicate upload with default onDuplicate=error -> 409 DUPLICATE_BOOK
+    const dupErr = await app.inject({
+      method: 'POST',
+      url: '/api/books/upload',
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        'content-type': mp1.contentType,
+      },
+      payload: mp1.payload,
+    });
+    expect(dupErr.statusCode).toBe(409);
+    expect(dupErr.json<{ error: { code: string } }>().error.code).toBe('DUPLICATE_BOOK');
+
+    // Duplicate with onDuplicate=replace updates existing book
+    const mpReplace = buildMultipart([
+      {
+        name: 'file',
+        value: Buffer.from(novelUtf8, 'utf8'),
+        filename: 'xianni.txt',
+        contentType: 'text/plain',
+      },
+      { name: 'description', value: '经典仙侠作品' },
+      { name: 'onDuplicate', value: 'replace' },
+    ]);
+    const replaceRes = await app.inject({
+      method: 'POST',
+      url: '/api/books/upload',
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        'content-type': mpReplace.contentType,
+      },
+      payload: mpReplace.payload,
+    });
+    expect(replaceRes.statusCode).toBe(201);
+    expect(replaceRes.json<Book>().id).toBe(book1.id);
+    expect(replaceRes.json<Book>().description).toBe('经典仙侠作品');
+
+    // 3. Upload a GBK-encoded second novel with JSON tags
+    const novelGbkText = [
+      '第一章 绯红',
+      '痛！好痛！头好痛！周明瑞从睡梦中惊醒，发现自己穿越到了克莱恩的身体里。',
+      '',
+      '第二章 占卜',
+      '灰雾之上，神秘的塔罗会悄然开启，愚者先生注视着青铜长桌。',
+    ].join('\n');
+    const mpGbk = buildMultipart([
+      {
+        name: 'file',
+        value: iconv.encode(novelGbkText, 'gbk'),
+        filename: '诡秘之主 - 爱潜水的乌贼.txt',
+        contentType: 'text/plain',
+      },
+      { name: 'tags', value: '["玄幻","克苏鲁"]' },
+    ]);
+    const uploadGbkRes = await app.inject({
+      method: 'POST',
+      url: '/api/books/upload',
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        'content-type': mpGbk.contentType,
+      },
+      payload: mpGbk.payload,
+    });
+    expect(uploadGbkRes.statusCode).toBe(201);
+    const book2 = uploadGbkRes.json<Book>();
+    expect(book2.title).toBe('诡秘之主');
+    expect(book2.author).toBe('爱潜水的乌贼');
+    expect(book2.chapterCount).toBe(2);
+
+    // 4. Metadata search & multi-tag AND filtering
+    const listAll = await app.inject({
+      method: 'GET',
+      url: '/api/books',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(listAll.statusCode).toBe(200);
+    expect(listAll.json<BookListResponse>().total).toBe(2);
+
+    const searchQ = await app.inject({
+      method: 'GET',
+      url: '/api/books?q=乌贼',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(searchQ.json<BookListResponse>().items.map((b) => b.id)).toEqual([book2.id]);
+
+    const searchTagAnd = await app.inject({
+      method: 'GET',
+      url: '/api/books?tags=玄幻,修仙',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(searchTagAnd.json<BookListResponse>().items.map((b) => b.id)).toEqual([book1.id]);
+
+    const tagsRes = await app.inject({
+      method: 'GET',
+      url: '/api/books/tags',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(tagsRes.statusCode).toBe(200);
+    const tagList = tagsRes.json<{ tags: TagCount[] }>().tags;
+    expect(tagList.find((t) => t.name === '玄幻')?.count).toBe(2);
+    expect(tagList.find((t) => t.name === '修仙')?.count).toBe(1);
+
+    // 5. Chapters list & pread chapter detail
+    const chListRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book2.id}/chapters`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(chListRes.statusCode).toBe(200);
+    expect(chListRes.json<ChapterListResponse>().total).toBe(2);
+
+    const ch1Res = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book2.id}/chapters/1`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(ch1Res.statusCode).toBe(200);
+    const ch1 = ch1Res.json<ChapterDetail>();
+    expect(ch1.title).toBe('第二章 占卜');
+    expect(ch1.content).toContain('塔罗会');
+    expect(ch1.prevIndex).toBe(0);
+    expect(ch1.nextIndex).toBeNull();
+    expect(ch1.totalChapters).toBe(2);
+
+    // 6. In-book full-text search
+    const inBookRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book1.id}/search?q=${encodeURIComponent('王林')}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(inBookRes.statusCode).toBe(200);
+    const searchData = inBookRes.json<InBookSearchResponse>();
+    expect(searchData.totalMatches).toBe(3);
+    expect(searchData.matches).toHaveLength(3);
+
+    // 7. Reading progress + last_read_desc sort
+    const progRes = await app.inject({
+      method: 'PUT',
+      url: `/api/books/${book1.id}/progress`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { chapterIndex: 2, scrollRatio: 0.42 },
+    });
+    expect(progRes.statusCode).toBe(200);
+    expect(progRes.json<ReadingProgress>()).toMatchObject({
+      chapterIndex: 2,
+      scrollRatio: 0.42,
+    });
+
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book1.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(detailRes.json<Book>().readingProgress?.chapterIndex).toBe(2);
+
+    const lastReadSort = await app.inject({
+      method: 'GET',
+      url: '/api/books?sort=last_read_desc',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(lastReadSort.json<BookListResponse>().items[0]?.id).toBe(book1.id);
+
+    // 8. Download streams UTF-8 content with Content-Disposition
+    const dlRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book2.id}/download`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(dlRes.statusCode).toBe(200);
+    expect(dlRes.headers['content-disposition']).toContain('attachment;');
+    expect(dlRes.body).toContain('塔罗会');
+
+    // 9. PATCH metadata & tags
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/books/${book1.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { title: '仙逆（精校版）', tags: ['仙侠', '经典'] },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json<Book>().title).toBe('仙逆（精校版）');
+    expect(patchRes.json<Book>().tags.sort()).toEqual(['仙侠', '经典'].sort());
+
+    // 10. Multi-user isolation: User B gets 404 on User A's book & sees empty list
+    const listB = await app.inject({
+      method: 'GET',
+      url: '/api/books',
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    expect(listB.json<BookListResponse>().total).toBe(0);
+
+    for (const reqSpec of [
+      { method: 'GET' as const, url: `/api/books/${book1.id}` },
+      { method: 'GET' as const, url: `/api/books/${book1.id}/chapters` },
+      { method: 'GET' as const, url: `/api/books/${book1.id}/chapters/0` },
+      { method: 'GET' as const, url: `/api/books/${book1.id}/search?q=王林` },
+      { method: 'GET' as const, url: `/api/books/${book1.id}/download` },
+      { method: 'PATCH' as const, url: `/api/books/${book1.id}`, payload: { title: 'hack' } },
+      { method: 'PUT' as const, url: `/api/books/${book1.id}/progress`, payload: { chapterIndex: 0 } },
+      { method: 'DELETE' as const, url: `/api/books/${book1.id}` },
+    ]) {
+      const r = await app.inject({
+        ...reqSpec,
+        headers: { authorization: `Bearer ${tokenB}` },
+      });
+      expect(r.statusCode).toBe(404);
+    }
+
+    // 11. Cover confirm rejects keys from another user/book
+    const badCover = await app.inject({
+      method: 'POST',
+      url: `/api/books/${book1.id}/cover/confirm`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { key: `covers/${userAId}/${book2.id}/11111111-1111-4111-8111-111111111111.jpg` },
+    });
+    expect(badCover.statusCode).toBe(400);
+
+    // 12. Reusable ingestNormalizedBook helper for Wave 2 sync worker (create + update existingBookId)
+    const synced = await ingestNormalizedBook({
+      userId: userAId,
+      title: '同步测试小说',
+      author: '测试作者',
+      tags: ['同步'],
+      utf8Content: '第一章 开始\n这是第一章内容。\n\n第二章 继续\n这是第二章内容。',
+      sourceId: 'demo-source',
+      sourceUrl: 'https://example.com/book/1',
+    });
+    expect(synced.chapterCount).toBe(2);
+    expect(synced.lastSyncedAt).toBeTruthy();
+
+    const resynced = await ingestNormalizedBook({
+      userId: userAId,
+      existingBookId: synced.id,
+      utf8Content:
+        '第一章 开始\n这是第一章内容。\n\n第二章 继续\n这是第二章内容。\n\n第三章 更新\n新增章节。',
+      sourceId: 'demo-source',
+      sourceUrl: 'https://example.com/book/1',
+    });
+    expect(resynced.id).toBe(synced.id);
+    expect(resynced.chapterCount).toBe(3);
+
+    // 13. DELETE removes DB row and local disk file
+    const diskPath = path.join(tempDataDir, 'books', userAId, book1.id, 'book.txt');
+    expect(existsSync(diskPath)).toBe(true);
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/books/${book1.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(delRes.statusCode).toBe(204);
+    expect(existsSync(diskPath)).toBe(false);
+  });
+});

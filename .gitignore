@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build outputs
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+
+# env & secrets
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# runtime data & logs
+data/
+logs/
+*.log
+coverage/
+
+# os / editor
+.DS_Store
+.vscode/
+.idea/

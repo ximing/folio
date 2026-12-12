@@ -1,0 +1,355 @@
+[
+  {
+    "id": "bqg-info",
+    "name": "笔趣阁info",
+    "homepage": "https://www.bqg.info/",
+    "hosts": ["bqg.info", "www.bqg.info"],
+    "enabled": true,
+    "delay": 0.35,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "搜索是 GET。目录在详情页 dl#newlist。章节正文常分成 123.html 和 123_2.html，只跟随同一章。",
+    "search": {
+      "url": "https://www.bqg.info/search/?searchkey={keyword}",
+      "method": "GET",
+      "list": "div.book-coverlist",
+      "name": "h4 a",
+      "link": "h4 a",
+      "intro": "p"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content",
+      "intro": "#bookIntro"
+    },
+    "toc": {
+      "list": "dl#newlist > dd > a"
+    },
+    "chapter": {
+      "title": "h1.readTitle",
+      "content": "#booktxt",
+      "paragraphs": "p",
+      "next": "#linkNext",
+      "nextMode": "same-chapter",
+      "drop": [
+        "\\[笔趣阁信息\\]",
+        "本章未完",
+        "^\\(本章完\\)$",
+        "超级好记"
+      ]
+    }
+  },
+  {
+    "id": "biquge365",
+    "name": "笔趣阁365",
+    "homepage": "https://www.biquge365.net/",
+    "hosts": ["biquge365.net", "www.biquge365.net"],
+    "enabled": true,
+    "delay": 0.8,
+    "timeout": 10,
+    "retries": 2,
+    "budget": 16,
+    "concurrency": 2,
+    "note": "搜索是 POST，站点要求间隔，所以更慢。目录在 /newbook/{id}/ 的 ul.info，不要用页面顶部的最新章节块。",
+    "search": {
+      "url": "https://www.biquge365.net/s.php",
+      "method": "POST",
+      "data": {"type": "articlename", "s": "{keyword}"},
+      "list": "ul.search > li",
+      "name": "span.name > a",
+      "author": "span.zuo > a",
+      "latest": "span.jie > a",
+      "link": "span.name > a",
+      "skipNames": ["书名"]
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content"
+    },
+    "toc": {
+      "url": "https://www.biquge365.net/newbook/{id}/",
+      "idFrom": "/book/(\\d+)/",
+      "list": "ul.info > li > a"
+    },
+    "chapter": {
+      "title": "#neirong h1",
+      "content": "#txt",
+      "remove": ["script", "style"],
+      "drop": ["^\\(本章完\\)$", "本章未完"]
+    }
+  },
+  {
+    "id": "d8zw",
+    "name": "第八中文网",
+    "homepage": "https://www.d8zw.com/",
+    "hosts": ["d8zw.com", "www.d8zw.com"],
+    "enabled": true,
+    "delay": 0.4,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "和 xbiquge-info 是同一套页面。书名搜索偏模糊。目录分页是 index_1.html、index_2.html。",
+    "search": {
+      "url": "https://www.d8zw.com/search.php?q={keyword}",
+      "method": "GET",
+      "list": ".box.hot dl",
+      "name": "dd > h3 > a",
+      "nameClean": "^\\[[^\\]]*\\]",
+      "author": "dd.book_other span:nth-of-type(1)",
+      "link": "dd > h3 > a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content",
+      "intro": "#intro_pc"
+    },
+    "toc": {
+      "url": "https://www.d8zw.com/{id}/index_1.html",
+      "idFrom": "/(\\d+/\\d+)/",
+      "list": ".book_list2 ul li a",
+      "next": ".pagination li.page-item.active + li a"
+    },
+    "chapter": {
+      "title": "h1",
+      "titleClean": "-《[^》]*》\\s*$",
+      "content": "article.font_max",
+      "next": "#next",
+      "nextMode": "same-chapter",
+      "remove": ["script", "style"],
+      "drop": ["正在手打中", "请记住本书首发域名", "天才一秒记住", "内容更新后，请重新刷新页面", "^第\\s*\\(\\d+/\\d+\\)\\s*页$"]
+    }
+  },
+  {
+    "id": "xbiquge-info",
+    "name": "新笔趣阁",
+    "homepage": "https://www.xbiquge.info/",
+    "hosts": ["xbiquge.info", "www.xbiquge.info"],
+    "enabled": true,
+    "delay": 0.4,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "页面结构和第八中文网相同，域名不同。站点偶发 502，失败再跑同一条命令会续传。",
+    "search": {
+      "url": "https://www.xbiquge.info/search.php?q={keyword}",
+      "method": "GET",
+      "list": ".box.hot dl",
+      "name": "dd > h3 > a",
+      "nameClean": "^\\[[^\\]]*\\]",
+      "author": "dd.book_other span:nth-of-type(1)",
+      "link": "dd > h3 > a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content",
+      "intro": "#intro_pc"
+    },
+    "toc": {
+      "url": "https://www.xbiquge.info/{id}/index_1.html",
+      "idFrom": "/(\\d+/\\d+)/",
+      "list": ".book_list2 ul li a",
+      "next": ".pagination li.page-item.active + li a"
+    },
+    "chapter": {
+      "title": "h1",
+      "titleClean": "-《[^》]*》\\s*$",
+      "content": "article.font_max",
+      "next": "#next",
+      "nextMode": "same-chapter",
+      "remove": ["script", "style"],
+      "drop": ["正在手打中", "请记住本书首发域名", "天才一秒记住", "内容更新后，请重新刷新页面"]
+    }
+  },
+  {
+    "id": "ibiqugu",
+    "name": "香书小说",
+    "homepage": "http://www.ibiqugu.net/",
+    "hosts": ["ibiqugu.net", "www.ibiqugu.net"],
+    "enabled": true,
+    "delay": 0.45,
+    "timeout": 10,
+    "retries": 2,
+    "budget": 16,
+    "concurrency": 3,
+    "note": "老式笔趣阁。目录里「最新章节」和正文在同一个 dl，选择器取第二个 dt 之后的链接。这台服务器走美国代理时首页会超时，必须直连。",
+    "search": {
+      "url": "http://www.ibiqugu.net/modules/article/waps.php",
+      "method": "POST",
+      "data": {"searchkey": "{keyword}"},
+      "list": "table.grid tr",
+      "name": "td.even a",
+      "author": "td:nth-child(3)",
+      "latest": "td.odd a",
+      "link": "td.even a"
+    },
+    "book": {
+      "name": "#info h1",
+      "author": ["#info p:nth-of-type(1)", "#info p"]
+    },
+    "toc": {
+      "list": ["#list dl > dt:nth-of-type(2) ~ dd > a", "#list dd > a"]
+    },
+    "chapter": {
+      "title": ".bookname h1",
+      "content": "#content",
+      "remove": ["script", "style"],
+      "drop": [
+        "一秒记住",
+        "天才一秒记住",
+        "天才壹秒記住",
+        "手机版阅读网址",
+        "高速全文字在线阅读",
+        "^\\(本章完\\)$"
+      ]
+    }
+  },
+  {
+    "id": "xbiquwk",
+    "name": "笔尖中文",
+    "homepage": "http://www.xbiquwk.com/",
+    "hosts": ["xbiquwk.com", "www.xbiquwk.com"],
+    "enabled": true,
+    "delay": 0.4,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "搜索 POST。目录在详情页，从第一章开始。2026-12-09 直连搜到耳根《仙逆》。",
+    "search": {
+      "url": "http://www.xbiquwk.com/modules/article/search.php",
+      "method": "POST",
+      "data": {"searchkey": "{keyword}"},
+      "list": "#wrapper table tr",
+      "name": "td:nth-child(1) a",
+      "author": "td:nth-child(3)",
+      "latest": "td:nth-child(2) a",
+      "link": "td:nth-child(1) a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content"
+    },
+    "toc": {
+      "list": "#list dd a"
+    },
+    "chapter": {
+      "title": ".bookname h1",
+      "content": "#content",
+      "remove": ["script", "style"],
+      "drop": ["请大家收藏", "一秒记住", "^\\(本章完\\)$"]
+    }
+  },
+  {
+    "id": "ujxsw",
+    "name": "悠久小说网",
+    "homepage": "http://www.ujxsw.org/",
+    "hosts": ["ujxsw.org", "www.ujxsw.org"],
+    "enabled": true,
+    "delay": 0.4,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "详情页和目录不是同一页，目录在 /read/{id}/。",
+    "search": {
+      "url": "http://www.ujxsw.org/searchbooks.php",
+      "method": "POST",
+      "data": {"searchkey": "{keyword}"},
+      "list": "#main div.shulist ul",
+      "name": "li.three a",
+      "author": "li.four a",
+      "link": "li.three a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content"
+    },
+    "toc": {
+      "url": "http://www.ujxsw.org/read/{id}/",
+      "idFrom": "/book/(\\d+)/",
+      "list": "#readerlist ul li a"
+    },
+    "chapter": {
+      "title": "#mlfy_main_text h3",
+      "content": "#mlfy_main_text .read-content",
+      "remove": ["script", "style"],
+      "drop": ["悠久小说网", "UJXSW", "牢记网址", "^\\(本章完\\)$"]
+    }
+  },
+  {
+    "id": "99wx",
+    "name": "鸟书网",
+    "homepage": "http://www.99wx.info/",
+    "hosts": ["99wx.info", "www.99wx.info"],
+    "enabled": true,
+    "delay": 0.4,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "目录按卷分成多个 dt。选择器从第二卷标题之后取，会跳过最上面的「最新章节」，后面各卷仍在。",
+    "search": {
+      "url": "http://www.99wx.info/read/search/",
+      "method": "POST",
+      "data": {"searchkey": "{keyword}"},
+      "list": "div.bookinfo",
+      "name": "h4 a",
+      "author": ".author",
+      "authorClean": "^作者[:：]\\s*",
+      "link": "h4 a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content"
+    },
+    "toc": {
+      "list": ["dl > dt:nth-of-type(2) ~ dd > a", "dl dd a"]
+    },
+    "chapter": {
+      "title": ".content h1",
+      "content": "#content",
+      "remove": ["script", "style"],
+      "drop": ["请记住本书首发域名", "鸟书网手机版", "7017k", "^\\(本章完\\)$"]
+    }
+  },
+  {
+    "id": "mcxs",
+    "name": "梦书中文",
+    "homepage": "http://www.mcxs.la/",
+    "hosts": ["mcxs.la", "www.mcxs.la"],
+    "enabled": true,
+    "delay": 0.45,
+    "timeout": 8,
+    "retries": 2,
+    "budget": 12,
+    "concurrency": 3,
+    "note": "搜索字段是 name，不是 searchkey。目录同样跳过最新章节块。",
+    "search": {
+      "url": "http://www.mcxs.la/search.html",
+      "method": "POST",
+      "data": {"name": "{keyword}"},
+      "list": ".novelslist2 ul li",
+      "name": "span.s2 a",
+      "author": "span.s4 a",
+      "latest": "span.s3 a",
+      "link": "span.s2 a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content"
+    },
+    "toc": {
+      "list": ["#list dl > dt:nth-of-type(2) ~ dd > a", "#list dd > a"]
+    },
+    "chapter": {
+      "title": ".bookname h1",
+      "content": "#content",
+      "remove": ["script", "style"],
+      "drop": ["天才一秒记住", "高速全文字在线阅读", "一秒记住", "^\\(本章完\\)$"]
+    }
+  }
+]

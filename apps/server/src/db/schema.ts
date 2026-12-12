@@ -1,0 +1,192 @@
+import {
+  bigint,
+  bigserial,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  email: varchar('email', { length: 255 }).notNull().unique(),
+  passwordHash: varchar('password_hash', { length: 255 }),
+  displayName: varchar('display_name', { length: 64 }),
+  avatarKey: varchar('avatar_key', { length: 512 }),
+  sessionVersion: integer('session_version').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type UserRow = typeof users.$inferSelect;
+export type NewUserRow = typeof users.$inferInsert;
+
+export const oidcIdentities = pgTable(
+  'oidc_identities',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    issuer: varchar('issuer', { length: 512 }).notNull(),
+    sub: varchar('sub', { length: 255 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('oidc_identities_issuer_sub_uidx').on(t.issuer, t.sub),
+    uniqueIndex('oidc_identities_user_issuer_uidx').on(t.userId, t.issuer),
+  ],
+);
+
+export type OidcIdentityRow = typeof oidcIdentities.$inferSelect;
+
+export const accessTokens = pgTable(
+  'access_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 64 }).notNull(),
+    tokenPrefix: varchar('token_prefix', { length: 24 }).notNull(),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('access_tokens_user_id_idx').on(t.userId)],
+);
+
+export type AccessTokenRow = typeof accessTokens.$inferSelect;
+
+export const books = pgTable(
+  'books',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 200 }).notNull(),
+    author: varchar('author', { length: 120 }).notNull().default(''),
+    description: text('description'),
+    format: varchar('format', { length: 16 }).notNull().default('txt'),
+    visibility: varchar('visibility', { length: 16 }).notNull().default('private'),
+    fileRelPath: varchar('file_rel_path', { length: 512 }).notNull(),
+    originalFilename: varchar('original_filename', { length: 255 }),
+    fileSizeBytes: bigint('file_size_bytes', { mode: 'number' }).notNull().default(0),
+    wordCount: integer('word_count').notNull().default(0),
+    chapterCount: integer('chapter_count').notNull().default(0),
+    contentSha256: varchar('content_sha256', { length: 64 }).notNull(),
+    coverKey: varchar('cover_key', { length: 512 }),
+    sourceId: varchar('source_id', { length: 64 }),
+    sourceUrl: varchar('source_url', { length: 1000 }),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('books_user_updated_idx').on(t.userId, t.updatedAt.desc()),
+    index('books_user_sha256_idx').on(t.userId, t.contentSha256),
+  ],
+);
+
+export type BookRow = typeof books.$inferSelect;
+export type NewBookRow = typeof books.$inferInsert;
+
+export const bookTags = pgTable(
+  'book_tags',
+  {
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tag: varchar('tag', { length: 32 }).notNull(),
+    tagLower: varchar('tag_lower', { length: 32 }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bookId, t.tagLower] }),
+    index('book_tags_user_tag_lower_idx').on(t.userId, t.tagLower),
+  ],
+);
+
+export type BookTagRow = typeof bookTags.$inferSelect;
+
+export const bookChapters = pgTable(
+  'book_chapters',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    chapterIndex: integer('chapter_index').notNull(),
+    title: varchar('title', { length: 255 }).notNull(),
+    wordCount: integer('word_count').notNull().default(0),
+    byteOffset: bigint('byte_offset', { mode: 'number' }).notNull(),
+    byteLength: integer('byte_length').notNull(),
+  },
+  (t) => [uniqueIndex('book_chapters_book_index_uidx').on(t.bookId, t.chapterIndex)],
+);
+
+export type BookChapterRow = typeof bookChapters.$inferSelect;
+
+export const readingProgress = pgTable(
+  'reading_progress',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    chapterIndex: integer('chapter_index').notNull().default(0),
+    scrollRatio: doublePrecision('scroll_ratio').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.bookId] })],
+);
+
+export type ReadingProgressRow = typeof readingProgress.$inferSelect;
+
+export const syncJobs = pgTable(
+  'sync_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id').references(() => books.id, { onDelete: 'set null' }),
+    sourceId: varchar('source_id', { length: 64 }),
+    sourceName: varchar('source_name', { length: 120 }),
+    sourceUrl: varchar('source_url', { length: 1000 }).notNull(),
+    title: varchar('title', { length: 200 }),
+    author: varchar('author', { length: 120 }),
+    tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
+    maxChapters: integer('max_chapters'),
+    status: varchar('status', { length: 24 }).notNull().default('pending'),
+    totalChapters: integer('total_chapters').notNull().default(0),
+    fetchedChapters: integer('fetched_chapters').notNull().default(0),
+    failedChapters: integer('failed_chapters').notNull().default(0),
+    errorMessage: text('error_message'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('sync_jobs_user_created_idx').on(t.userId, t.createdAt.desc()),
+    index('sync_jobs_status_created_idx').on(t.status, t.createdAt),
+  ],
+);
+
+export type SyncJobRow = typeof syncJobs.$inferSelect;
