@@ -4,7 +4,11 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeBody,
   encodeFormBody,
+  getSourceLimiter,
   HttpClient,
+  resetSourceLimiters,
+  SourceCircuitOpenError,
+  SourceRateLimiter,
   SourceUnavailableError,
   type RawHttpTransport,
 } from '../http-client.js';
@@ -189,5 +193,109 @@ describe('http-client', () => {
     );
     expect(calls).toBe(1);
     await client.close();
+  });
+
+  it('attaches whitespace-normalized responseSnippet (<=300 chars) on HTTP 4xx/5xx errors', async () => {
+    const longBody = `<html><body>\n  Rate   limit\t exceeded! ${'x'.repeat(400)}</body></html>`;
+    const transport: RawHttpTransport = async () => ({
+      status: 403,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      body: Buffer.from(longBody, 'utf-8'),
+    });
+
+    const client = new HttpClient({
+      transport,
+      delay: 0,
+      retries: 0,
+      timeout: 2,
+      budget: 5,
+    });
+
+    let caught: unknown;
+    try {
+      await client.get('https://example.com/blocked');
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(SourceUnavailableError);
+    const err = caught as SourceUnavailableError;
+    expect(err.statusCode).toBe(403);
+    expect(err.responseSnippet).toBeDefined();
+    expect(err.responseSnippet?.length).toBeLessThanOrEqual(300);
+    expect(err.responseSnippet).toContain('Rate limit exceeded!');
+    expect(err.responseSnippet).not.toContain('\n');
+    await client.close();
+  });
+
+  it('opens circuit breaker after threshold failures, cools down, and resets cleanly', () => {
+    const limiter = new SourceRateLimiter('test-source', {
+      jitterRatio: 0,
+      circuitThreshold: 3,
+      circuitCooldownMs: 60_000,
+      maxBackoffMultiplier: 4,
+      successesToDecay: 2,
+    });
+
+    const t0 = 1_000_000;
+    expect(limiter.isCircuitOpen(t0)).toBe(false);
+    expect(limiter.getBackoffMultiplier()).toBe(1);
+
+    limiter.recordFailure({ backoff: true, now: t0 });
+    expect(limiter.getBackoffMultiplier()).toBe(2);
+    expect(limiter.isCircuitOpen(t0)).toBe(false);
+
+    limiter.recordFailure({ backoff: true, now: t0 + 100 });
+    expect(limiter.getBackoffMultiplier()).toBe(4);
+    expect(limiter.isCircuitOpen(t0 + 100)).toBe(false);
+
+    // 3rd consecutive failure trips circuit and caps backoff at 4x
+    limiter.recordFailure({ backoff: true, now: t0 + 200 });
+    expect(limiter.getBackoffMultiplier()).toBe(4);
+    expect(limiter.isCircuitOpen(t0 + 200)).toBe(true);
+    expect(limiter.getRetryAfterMs(t0 + 200)).toBe(60_000);
+
+    expect(() => limiter.checkCircuit(t0 + 1000)).toThrow(SourceCircuitOpenError);
+
+    // After cooldown expires, checkCircuit recovers
+    expect(() => limiter.checkCircuit(t0 + 60_200)).not.toThrow();
+    expect(limiter.isCircuitOpen(t0 + 60_200)).toBe(false);
+    expect(limiter.getConsecutiveFailures()).toBe(0);
+
+    // Consecutive successes decay backoff multiplier back down
+    limiter.recordSuccess();
+    expect(limiter.getBackoffMultiplier()).toBe(4);
+    limiter.recordSuccess();
+    expect(limiter.getBackoffMultiplier()).toBe(2);
+    limiter.recordSuccess();
+    limiter.recordSuccess();
+    expect(limiter.getBackoffMultiplier()).toBe(1);
+
+    // Reset clears everything
+    limiter.recordFailure({ backoff: true, now: t0 });
+    limiter.recordFailure({ backoff: true, now: t0 });
+    limiter.recordFailure({ backoff: true, now: t0 });
+    expect(limiter.isCircuitOpen(t0)).toBe(true);
+    limiter.reset();
+    expect(limiter.isCircuitOpen(t0)).toBe(false);
+    expect(limiter.getBackoffMultiplier()).toBe(1);
+    expect(limiter.getConsecutiveFailures()).toBe(0);
+  });
+
+  it('paces search requests independently via paceSearch and manages registry via getSourceLimiter/resetSourceLimiters', async () => {
+    resetSourceLimiters();
+    const a = getSourceLimiter('biquge365', { jitterRatio: 0 });
+    const b = getSourceLimiter('biquge365');
+    expect(a).toBe(b);
+
+    const start = Date.now();
+    await a.paceSearch(35);
+    await a.paceSearch(35);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(25);
+
+    resetSourceLimiters();
+    const c = getSourceLimiter('biquge365');
+    expect(c).not.toBe(a);
+    resetSourceLimiters();
   });
 });

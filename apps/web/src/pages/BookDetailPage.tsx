@@ -1,11 +1,23 @@
-import type { Book, ChapterSummary, InBookSearchResponse, SyncJob } from '@folio/dto';
+import {
+  BOOK_CATEGORIES,
+  type BookCategory,
+  type BookDetail,
+  type BookSerialStatus,
+  type ChapterSummary,
+  type InBookSearchResponse,
+  type SyncJob,
+  type SyncJobChapterFailure,
+} from '@folio/dto';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   Check,
   Download,
+  ExternalLink,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Pencil,
   RefreshCw,
@@ -29,15 +41,24 @@ import {
 
 type DetailTab = 'chapters' | 'search';
 
+const SERIAL_STATUS_META: Record<BookSerialStatus, { label: string; badgeClass: string }> = {
+  ongoing: { label: '连载', badgeClass: 'badge-accent' },
+  completed: { label: '完结', badgeClass: 'badge-success' },
+  unknown: { label: '未知状态', badgeClass: '' },
+};
+
 export function BookDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { notify } = useToast();
   const coverInputRef = useRef<HTMLInputElement>(null);
 
-  const [book, setBook] = useState<Book | null>(null);
+  const [book, setBook] = useState<BookDetail | null>(null);
   const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [allTags, setAllTags] = useState<string[]>([]);
+  const [missingChapters, setMissingChapters] = useState<SyncJobChapterFailure[]>([]);
+  const [missingLoading, setMissingLoading] = useState(false);
+  const [retryingMissing, setRetryingMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,6 +68,8 @@ export function BookDetailPage() {
   const [editAuthor, setEditAuthor] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editTags, setEditTags] = useState<string[]>([]);
+  const [editCategory, setEditCategory] = useState<BookCategory | ''>('');
+  const [editSerialStatus, setEditSerialStatus] = useState<BookSerialStatus>('unknown');
   const [savingMeta, setSavingMeta] = useState(false);
 
   // Cover ops
@@ -85,6 +108,19 @@ export function BookDetailPage() {
       setEditAuthor(bookData.author);
       setEditDescription(bookData.description ?? '');
       setEditTags(bookData.tags);
+      setEditCategory(bookData.category ?? '');
+      setEditSerialStatus(bookData.serialStatus);
+
+      if (bookData.missingChapterCount > 0) {
+        setMissingLoading(true);
+        api
+          .listBookMissingChapters(bookData.id)
+          .then((items) => setMissingChapters(items))
+          .catch(() => setMissingChapters([]))
+          .finally(() => setMissingLoading(false));
+      } else {
+        setMissingChapters([]);
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '加载书籍详情失败。');
     } finally {
@@ -102,6 +138,8 @@ export function BookDetailPage() {
     setEditAuthor(book.author);
     setEditDescription(book.description ?? '');
     setEditTags(book.tags);
+    setEditCategory(book.category ?? '');
+    setEditSerialStatus(book.serialStatus);
     setEditing(true);
   };
 
@@ -119,8 +157,13 @@ export function BookDetailPage() {
         author: editAuthor.trim(),
         description: editDescription.trim() || null,
         tags: editTags,
+        category: editCategory || null,
+        serialStatus: editSerialStatus,
       });
-      setBook(updated);
+      setBook((prev) => ({
+        ...updated,
+        sources: updated.sources ?? prev?.sources ?? [],
+      }));
       setEditing(false);
       notify('书籍信息已保存', 'success');
     } catch (err) {
@@ -135,7 +178,10 @@ export function BookDetailPage() {
     setCoverBusy(true);
     try {
       const updated = await api.uploadBookCover(book.id, file);
-      setBook(updated);
+      setBook((prev) => ({
+        ...updated,
+        sources: updated.sources ?? prev?.sources ?? [],
+      }));
       notify('封面已更新', 'success');
     } catch (err) {
       notify(err instanceof ApiError ? err.message : '封面上传失败', 'error');
@@ -150,12 +196,37 @@ export function BookDetailPage() {
     setCoverBusy(true);
     try {
       const updated = await api.deleteBookCover(book.id);
-      setBook(updated);
+      setBook((prev) => ({
+        ...updated,
+        sources: updated.sources ?? prev?.sources ?? [],
+      }));
       notify('已移除封面', 'success');
     } catch (err) {
       notify(err instanceof ApiError ? err.message : '移除封面失败', 'error');
     } finally {
       setCoverBusy(false);
+    }
+  };
+
+  const handleRetryMissingChapters = async () => {
+    const jobId = missingChapters[0]?.jobId;
+    if (!jobId) {
+      if (book?.sourceUrl) {
+        await handleSyncUpdate();
+      } else {
+        navigate('/sources');
+      }
+      return;
+    }
+    setRetryingMissing(true);
+    try {
+      const job = await api.retrySyncJob(jobId, { mode: 'failed_chapters_only' });
+      setLastSyncJob(job);
+      notify('已提交缺章补抓任务', 'success');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : '发起补抓缺章失败', 'error');
+    } finally {
+      setRetryingMissing(false);
     }
   };
 
@@ -308,6 +379,42 @@ export function BookDetailPage() {
                       </div>
                     </div>
 
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                      <div className="field">
+                        <label className="field-label" htmlFor="edit-book-category">
+                          分类
+                        </label>
+                        <select
+                          id="edit-book-category"
+                          className="select"
+                          value={editCategory}
+                          onChange={(e) => setEditCategory(e.target.value as BookCategory | '')}
+                        >
+                          <option value="">未分类</option>
+                          {BOOK_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="edit-book-serial">
+                          连载状态
+                        </label>
+                        <select
+                          id="edit-book-serial"
+                          className="select"
+                          value={editSerialStatus}
+                          onChange={(e) => setEditSerialStatus(e.target.value as BookSerialStatus)}
+                        >
+                          <option value="ongoing">连载</option>
+                          <option value="completed">完结</option>
+                          <option value="unknown">未知</option>
+                        </select>
+                      </div>
+                    </div>
+
                     <div className="field">
                       <label className="field-label" htmlFor="edit-book-desc">
                         简介
@@ -347,7 +454,27 @@ export function BookDetailPage() {
                     <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
                       <div>
                         <h1 className="detail-title">{book.title}</h1>
-                        <div className="detail-author">{book.author || '佚名'}</div>
+                        <div className="detail-author" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                          <span>{book.author || '佚名'}</span>
+                          <span
+                            className={`badge ${book.category ? 'badge-accent' : ''}`}
+                            title={
+                              book.rawCategory && book.rawCategory !== book.category
+                                ? `源站原始分类：${book.rawCategory}`
+                                : undefined
+                            }
+                          >
+                            {book.category ?? '未分类'}
+                          </span>
+                          <span className={`badge ${SERIAL_STATUS_META[book.serialStatus].badgeClass}`}>
+                            {SERIAL_STATUS_META[book.serialStatus].label}
+                          </span>
+                          {book.missingChapterCount > 0 && (
+                            <span className="badge badge-warning">
+                              缺 {book.missingChapterCount} 章
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <button type="button" className="btn btn-secondary btn-sm" onClick={startEditing}>
                         <Pencil size={13} />
@@ -379,6 +506,32 @@ export function BookDetailPage() {
                       <p style={{ color: 'var(--text-tertiary)', margin: '10px 0 14px' }}>
                         暂无作品简介，可点击「编辑信息」补充。
                       </p>
+                    )}
+
+                    {book.sources && book.sources.length > 0 && (
+                      <div className="source-link-list">
+                        <span className="source-link-label">
+                          <Link2 size={13} />
+                          <span>关联书源：</span>
+                        </span>
+                        {book.sources.map((src) => (
+                          <a
+                            key={src.id}
+                            href={src.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`source-link-item ${src.isPrimary ? 'primary' : ''}`}
+                            title={src.sourceUrl}
+                          >
+                            <span>{src.sourceName || src.sourceId || '自定义来源'}</span>
+                            {src.isPrimary && <span className="source-primary-tag">主源</span>}
+                            {src.lastChapterCount !== null && (
+                              <span style={{ opacity: 0.7 }}>{src.lastChapterCount}章</span>
+                            )}
+                            <ExternalLink size={11} />
+                          </a>
+                        ))}
+                      </div>
                     )}
 
                     {book.readingProgress && (
@@ -467,6 +620,63 @@ export function BookDetailPage() {
                         </div>
                       )}
                     </div>
+
+                    {book.missingChapterCount > 0 && (
+                      <div className="missing-chapters-box" style={{ marginTop: 14 }}>
+                        <div className="missing-chapters-header">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <AlertTriangle size={15} />
+                            <strong>存在 {book.missingChapterCount} 个缺失章节</strong>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={retryingMissing}
+                              onClick={() => void handleRetryMissingChapters()}
+                            >
+                              {retryingMissing ? (
+                                <Loader2 size={13} className="spinner" />
+                              ) : (
+                                <RefreshCw size={13} />
+                              )}
+                              <span>补抓缺章</span>
+                            </button>
+                            <Link to="/sources" className="btn btn-secondary btn-sm">
+                              前往同步任务
+                            </Link>
+                          </div>
+                        </div>
+
+                        {missingLoading ? (
+                          <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
+                            正在加载缺章明细…
+                          </div>
+                        ) : missingChapters.length > 0 ? (
+                          <ul className="failure-list">
+                            {missingChapters.slice(0, 12).map((item) => (
+                              <li key={item.id} className="failure-item">
+                                <span className="failure-item-title">
+                                  第 {item.chapterIndex + 1} 章 · {item.chapterTitle}
+                                </span>
+                                <span className="failure-item-err">
+                                  {item.errorMessage}（已试 {item.attempts} 次）
+                                </span>
+                              </li>
+                            ))}
+                            {missingChapters.length > 12 && (
+                              <li className="failure-item" style={{ color: 'var(--text-secondary)' }}>
+                                其余 {missingChapters.length - 12} 章请前往书源同步页查看完整明细。
+                              </li>
+                            )}
+                          </ul>
+                        ) : (
+                          <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
+                            可点击「补抓缺章」或前往书源同步页查看并重试失败章节。
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {lastSyncJob && (
                       <div className="alert alert-info" style={{ marginTop: 14 }}>

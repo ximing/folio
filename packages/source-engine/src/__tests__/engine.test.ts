@@ -4,14 +4,17 @@ import {
   downloadBook,
   fetchBookToc,
   searchSources,
+  type BookTocResult,
+  type DownloadedChapter,
   type DownloadProgress,
 } from '../engine.js';
-import type { RawHttpTransport } from '../http-client.js';
+import { SourceRateLimitedError, type RawHttpTransport } from '../http-client.js';
 import { getSourceById, loadSources, type SourceRule } from '../rules.js';
 
 const allBuiltin = loadSources();
 const bqg = getSourceById(allBuiltin, 'bqg-info')!;
 const d8zw = getSourceById(allBuiltin, 'd8zw')!;
+const shuhaige = getSourceById(allBuiltin, 'shuhaige')!;
 
 function htmlResponse(html: string, status = 200) {
   return {
@@ -38,7 +41,7 @@ describe('engine', () => {
       delay: 0,
       retries: 0,
       search: {
-        ...d8zw.search,
+        ...d8zw.search!,
         url: 'https://bad502.example.com/search?q={keyword}',
       },
     };
@@ -65,7 +68,7 @@ describe('engine', () => {
     };
 
     const res = await searchSources(
-      [healthySource, failing404Source, failing502Source, disabledSource],
+      [healthySource, failing404Source, failing502Source, disabledSource, shuhaige],
       '仙逆',
       { transport },
     );
@@ -283,5 +286,156 @@ describe('engine', () => {
     expect(statuses).toContain('fetching-toc');
     expect(statuses).toContain('downloading');
     expect(statuses[statuses.length - 1]).toBe('cancelled');
+  });
+
+  it('reuses prefetchedToc and existingChapters, emits onChapterResult, and exposes metadata fields', async () => {
+    const source: SourceRule = {
+      ...bqg,
+      delay: 0,
+      retries: 0,
+      concurrency: 1,
+    };
+
+    const requestedUrls: string[] = [];
+    const transport: RawHttpTransport = async (req) => {
+      requestedUrls.push(req.url);
+      if (req.url === 'https://www.bqg.info/read/9/101.html') {
+        return htmlResponse(`
+          <h1 class="readTitle">第二章 补抓</h1>
+          <div id="booktxt"><p>第二章正文。</p></div>
+        `);
+      }
+      if (req.url === 'https://www.bqg.info/read/9/102.html') {
+        return htmlResponse('Missing chapter', 404);
+      }
+      throw new Error(`Unexpected URL fetch: ${req.url}`);
+    };
+
+    const prefetchedToc: BookTocResult = {
+      title: '仙逆',
+      author: '耳根',
+      description: '修仙大作',
+      category: '仙侠修真',
+      rawCategory: '修真小说',
+      serialStatus: 'completed',
+      coverUrl: 'https://www.bqg.info/cover/9.jpg',
+      tocUrl: 'https://www.bqg.info/book/9/',
+      chapters: [
+        { title: '第一章 已缓存', url: 'https://www.bqg.info/read/9/100.html' },
+        { title: '第二章 补抓', url: 'https://www.bqg.info/read/9/101.html' },
+        { title: '第三章 失败', url: 'https://www.bqg.info/read/9/102.html' },
+      ],
+    };
+
+    const existingChapters = new Map<number, DownloadedChapter>([
+      [
+        0,
+        {
+          index: 0,
+          title: '第一章 已缓存',
+          url: 'https://www.bqg.info/read/9/100.html',
+          content: '缓存的第一章正文。',
+          status: 'fetched',
+        },
+      ],
+      [
+        1,
+        {
+          index: 1,
+          title: '第二章 补抓',
+          url: 'https://www.bqg.info/read/9/101.html',
+          content: '',
+          status: 'failed',
+          error: 'previous timeout',
+        },
+      ],
+    ]);
+
+    const chapterEvents: DownloadedChapter[] = [];
+
+    const result = await downloadBook(source, 'https://www.bqg.info/book/9/', {
+      concurrency: 1,
+      delay: 0,
+      transport,
+      prefetchedToc,
+      existingChapters,
+      onChapterResult: (ch) => {
+        chapterEvents.push({ ...ch });
+      },
+    });
+
+    // TOC URL and already-fetched chapter 0 were never requested over HTTP
+    expect(requestedUrls).toEqual([
+      'https://www.bqg.info/read/9/101.html',
+      'https://www.bqg.info/read/9/102.html',
+    ]);
+    expect(result.category).toBe('仙侠修真');
+    expect(result.rawCategory).toBe('修真小说');
+    expect(result.serialStatus).toBe('completed');
+    expect(result.coverUrl).toBe('https://www.bqg.info/cover/9.jpg');
+    expect(result.fetchedChapters).toBe(2);
+    expect(result.failedChapters).toBe(1);
+    expect(result.chapters[0].content).toBe('缓存的第一章正文。');
+    expect(result.chapters[1].content).toBe('第二章正文。');
+    expect(result.chapters[2].status).toBe('failed');
+
+    // onChapterResult fired for newly fetched and newly failed chapters
+    expect(chapterEvents.map((c) => [c.index, c.status])).toEqual([
+      [1, 'fetched'],
+      [2, 'failed'],
+    ]);
+  });
+
+  it('aborts early with SourceRateLimitedError after maxConsecutiveFailures', async () => {
+    const source: SourceRule = {
+      ...bqg,
+      delay: 0,
+      retries: 0,
+      concurrency: 1,
+    };
+
+    let fetchCount = 0;
+    const transport: RawHttpTransport = async () => {
+      fetchCount += 1;
+      return htmlResponse('Too Many Requests', 429);
+    };
+
+    const prefetchedToc: BookTocResult = {
+      title: '仙逆',
+      author: '耳根',
+      description: '',
+      category: null,
+      rawCategory: null,
+      serialStatus: 'unknown',
+      coverUrl: null,
+      tocUrl: 'https://www.bqg.info/book/9/',
+      chapters: Array.from({ length: 10 }, (_, idx) => ({
+        title: `第${idx + 1}章`,
+        url: `https://www.bqg.info/read/9/${100 + idx}.html`,
+      })),
+    };
+
+    const checkpointed: DownloadedChapter[] = [];
+
+    await expect(
+      downloadBook(source, 'https://www.bqg.info/book/9/', {
+        concurrency: 1,
+        delay: 0,
+        transport,
+        prefetchedToc,
+        maxConsecutiveFailures: 3,
+        onChapterResult: (ch) => {
+          checkpointed.push(ch);
+        },
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SourceRateLimitedError &&
+        err.consecutiveFailures === 3 &&
+        err.statusCode === 429,
+    );
+
+    expect(fetchCount).toBe(3);
+    expect(checkpointed).toHaveLength(3);
   });
 });

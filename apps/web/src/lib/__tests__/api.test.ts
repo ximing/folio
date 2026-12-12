@@ -99,6 +99,7 @@ describe('Web API client', () => {
       id: 'j-1',
       userId: 'u-1',
       bookId: null,
+      batchId: null,
       sourceId: 'src-1',
       sourceName: '测试书源',
       sourceUrl: 'https://example.com/book/1',
@@ -106,10 +107,18 @@ describe('Web API client', () => {
       author: '作者',
       tags: [],
       status: 'pending',
+      duplicatePolicy: 'upgrade_if_better',
+      maxChapters: null,
       totalChapters: 0,
       fetchedChapters: 0,
       failedChapters: 0,
+      attemptCount: 0,
+      maxRetries: 3,
+      nextRetryAt: null,
+      errorCode: null,
       errorMessage: null,
+      errorSnippet: null,
+      skippedReason: null,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
       startedAt: null,
@@ -127,5 +136,168 @@ describe('Web API client', () => {
 
     expect(created.id).toBe('j-1');
     expect(fetched.id).toBe('j-1');
+  });
+
+  it('passes category, serialStatus, and hasMissingChapters in listBooks and fetches categories & missing chapters', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [], total: 0, limit: 24, offset: 0 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [
+            { category: '玄幻奇幻', count: 5 },
+            { category: 'uncategorized', count: 2 },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [
+            {
+              id: 1,
+              jobId: 'j-1',
+              bookId: 'b-1',
+              chapterIndex: 4,
+              chapterTitle: '第五章',
+              chapterUrl: 'https://example.com/c/5',
+              errorMessage: 'HTTP 503',
+              attempts: 3,
+              resolvedAt: null,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        }),
+      );
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    await client.listBooks({
+      category: '玄幻奇幻',
+      serialStatus: 'ongoing',
+      hasMissingChapters: true,
+    });
+    const categories = await client.listCategories();
+    const missing = await client.listBookMissingChapters('b-1');
+
+    const booksUrl = String(fetchMock.mock.calls[0]![0]);
+    expect(booksUrl).toContain('category=%E7%8E%84%E5%B9%BB%E5%A5%87%E5%B9%BB');
+    expect(booksUrl).toContain('serialStatus=ongoing');
+    expect(booksUrl).toContain('hasMissingChapters=true');
+
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/books/categories');
+    expect(categories).toHaveLength(2);
+
+    expect(fetchMock.mock.calls[2]![0]).toBe('/api/books/b-1/missing-chapters');
+    expect(missing).toHaveLength(1);
+    expect(missing[0]!.chapterTitle).toBe('第五章');
+  });
+
+  it('supports paginated listSyncJobs, listSyncJobFailures, retrySyncJob, and sync batches', async () => {
+    const sampleJob = {
+      id: 'j-2',
+      userId: 'u-1',
+      bookId: 'b-1',
+      batchId: 'batch-1',
+      sourceId: 'src-1',
+      sourceName: '测试书源',
+      sourceUrl: 'https://example.com/book/2',
+      title: '测试小说',
+      author: '作者',
+      tags: [],
+      status: 'partial_completed',
+      duplicatePolicy: 'upgrade_if_better',
+      maxChapters: null,
+      totalChapters: 100,
+      fetchedChapters: 98,
+      failedChapters: 2,
+      attemptCount: 1,
+      maxRetries: 3,
+      nextRetryAt: null,
+      errorCode: 'http_5xx',
+      errorMessage: '2 chapters failed',
+      errorSnippet: null,
+      skippedReason: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+
+    const sampleBatch = {
+      id: 'batch-1',
+      userId: 'u-1',
+      name: '周末书单',
+      totalItems: 2,
+      queuedCount: 1,
+      pendingCount: 1,
+      runningCount: 0,
+      completedCount: 0,
+      partialCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      unresolvedItems: [{ title: '不存在的书', reason: '未找到匹配书源' }],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      jobs: [sampleJob],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ items: [sampleJob], total: 42, page: 2, pageSize: 20 }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ items: [] }))
+      .mockResolvedValueOnce(jsonResponse({ ...sampleJob, status: 'pending' }))
+      .mockResolvedValueOnce(jsonResponse(sampleBatch, 201))
+      .mockResolvedValueOnce(jsonResponse({ items: [sampleBatch] }))
+      .mockResolvedValueOnce(jsonResponse(sampleBatch));
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+
+    const jobsPage = await client.listSyncJobs({
+      status: 'partial_completed',
+      sourceId: 'src-1',
+      batchId: 'batch-1',
+      page: 2,
+      pageSize: 20,
+    });
+    expect(jobsPage.total).toBe(42);
+    expect(jobsPage.page).toBe(2);
+    expect(jobsPage.items).toHaveLength(1);
+    const jobsUrl = String(fetchMock.mock.calls[0]![0]);
+    expect(jobsUrl).toContain('status=partial_completed');
+    expect(jobsUrl).toContain('sourceId=src-1');
+    expect(jobsUrl).toContain('batchId=batch-1');
+    expect(jobsUrl).toContain('page=2');
+    expect(jobsUrl).toContain('pageSize=20');
+
+    const failures = await client.listSyncJobFailures('j-2');
+    expect(failures).toEqual([]);
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/sources/sync-jobs/j-2/failures');
+
+    const retried = await client.retrySyncJob('j-2', { mode: 'failed_chapters_only' });
+    expect(retried.status).toBe('pending');
+    expect(fetchMock.mock.calls[2]![0]).toBe('/api/sources/sync-jobs/j-2/retry');
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      mode: 'failed_chapters_only',
+    });
+
+    const createdBatch = await client.createSyncBatch({
+      name: '周末书单',
+      items: [{ url: 'https://example.com/book/2' }, { title: '不存在的书' }],
+    });
+    expect(createdBatch.queuedCount).toBe(1);
+    expect(fetchMock.mock.calls[3]![0]).toBe('/api/sources/sync-batches');
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1]?.body))).toMatchObject({
+      duplicatePolicy: 'upgrade_if_better',
+    });
+
+    const batches = await client.listSyncBatches();
+    expect(batches).toHaveLength(1);
+    expect(fetchMock.mock.calls[4]![0]).toBe('/api/sources/sync-batches');
+
+    const fetchedBatch = await client.getSyncBatch('batch-1');
+    expect(fetchedBatch.id).toBe('batch-1');
+    expect(fetchMock.mock.calls[5]![0]).toBe('/api/sources/sync-batches/batch-1');
   });
 });

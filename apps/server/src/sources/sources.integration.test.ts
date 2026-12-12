@@ -1,16 +1,25 @@
 import type {
   Book,
+  BookDetail,
+  BookListResponse,
+  CategoryCount,
   ChapterDetail,
   ChapterListResponse,
   InBookSearchResponse,
   SourceInfo,
+  SyncBatchDetail,
+  SyncBatchListResponse,
   SyncJob,
+  SyncJobChapterFailureListResponse,
   SyncJobListResponse,
 } from '@folio/dto';
 import {
   createAbortError,
+  SourceUnavailableError,
+  type BookTocResult,
   type DownloadBookOptions,
   type DownloadBookResult,
+  type DownloadedChapter,
   type SourceRule,
 } from '@folio/source-engine';
 import { eq } from 'drizzle-orm';
@@ -23,8 +32,10 @@ import { buildApp } from '../app.js';
 import { config } from '../config.js';
 import { setDb } from '../db/index.js';
 import { syncJobs } from '../db/schema.js';
+import { loadSyncChapters } from '../storage/sync-cache.js';
 import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
 import { parseSourceIdsFilter, searchAcrossSources } from './sources.service.js';
+import { createSyncBatch } from './sync-jobs.service.js';
 import {
   processOneSyncJob,
   recoverStuckSyncJobs,
@@ -79,6 +90,10 @@ describe('sources service helpers (unit)', () => {
     expect(capturedSourceIds).toEqual(['bqg-info', 'd8zw']);
     expect(res.results).toHaveLength(1);
     expect(res.results[0]?.title).toBe('诡秘之主');
+
+    await expect(
+      searchAcrossSources({ keyword: '诡秘之主', sources: 'shuhaige' }),
+    ).rejects.toMatchObject({ code: 'SOURCE_NOT_SEARCHABLE' });
   });
 });
 
@@ -125,7 +140,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     await closeIsolatedDb(iso);
   });
 
-  it('lists 9 builtin sources and loads custom rules from DATA_DIR/sources', async () => {
+  it('lists 12 builtin sources (7 enabled) and loads custom rules from DATA_DIR/sources', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/sources',
@@ -133,9 +148,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     });
     expect(res.statusCode).toBe(200);
     const body = res.json<{ items: SourceInfo[] }>();
-    expect(body.items).toHaveLength(9);
+    expect(body.items).toHaveLength(12);
+    expect(body.items.filter((s) => s.enabled)).toHaveLength(7);
     expect(body.items.every((s) => s.builtin)).toBe(true);
     expect(body.items.some((s) => s.id === 'bqg-info')).toBe(true);
+    expect(body.items.find((s) => s.id === 'shuhaige')?.searchable).toBe(false);
 
     // Adding a custom JSON rule under DATA_DIR/sources/*.json should be discovered automatically
     const customDir = path.join(tempDataDir, 'sources');
@@ -168,16 +185,15 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     });
     expect(resWithCustom.statusCode).toBe(200);
     const itemsWithCustom = resWithCustom.json<{ items: SourceInfo[] }>().items;
-    expect(itemsWithCustom).toHaveLength(10);
+    expect(itemsWithCustom).toHaveLength(13);
     const custom = itemsWithCustom.find((s) => s.id === 'custom-demo');
     expect(custom).toBeDefined();
     expect(custom?.builtin).toBe(false);
 
-    // Clean up custom rule file so subsequent tests see clean builtin list
     await rm(customFile, { force: true });
   });
 
-  it('validates sync job creation, enforces multi-user isolation, processes sync & in-place re-sync, and handles cancellation & failure', async () => {
+  it('validates sync job creation, enforces multi-user isolation, processes sync & in-place re-sync, and handles cancellation, retries & recovery', async () => {
     // 1. Unsupported URL returns 400 UNSUPPORTED_SOURCE_URL
     const badUrlRes = await app.inject({
       method: 'POST',
@@ -223,6 +239,19 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(job1.userId).toBe(userAId);
     expect(job1.bookId).toBeNull();
     expect(job1.tags).toEqual(['玄幻', '追更']);
+    expect(job1.duplicatePolicy).toBe('upgrade_if_better');
+
+    // Job-level dedup: same URL while pending returns existing job
+    const dupCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/1001/',
+      },
+    });
+    expect(dupCreateRes.statusCode).toBe(201);
+    expect(dupCreateRes.json<SyncJob>().id).toBe(job1.id);
 
     // 3. Multi-user isolation: User B cannot view, list, or cancel User A's sync job
     const listB = await app.inject({
@@ -232,6 +261,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     });
     expect(listB.statusCode).toBe(200);
     expect(listB.json<SyncJobListResponse>().items).toHaveLength(0);
+    expect(listB.json<SyncJobListResponse>().total).toBe(0);
 
     const getB = await app.inject({
       method: 'GET',
@@ -277,7 +307,6 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         status: 'downloading',
       });
 
-      // Verify progress was persisted in DB while running
       const midRes = await app.inject({
         method: 'GET',
         url: `/api/sources/sync-jobs/${job1.id}`,
@@ -313,6 +342,10 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         title: '问剑苍穹',
         author: '青衫客',
         description: '热血剑修成长史',
+        category: '仙侠修真',
+        rawCategory: '古典仙侠',
+        serialStatus: 'ongoing',
+        coverUrl: null,
         txtContent,
         totalChapters: 2,
         fetchedChapters: 2,
@@ -342,11 +375,10 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(observedProgressInDb!.totalChapters).toBe(2);
     expect(observedProgressInDb!.fetchedChapters).toBe(1);
 
-    // Queue is now empty
     const emptyPoll = await processOneSyncJob({ downloadBookFn: mockDownloadV1 });
     expect(emptyPoll).toBeNull();
 
-    // User A can immediately inspect the book, read chapters, and search inside it!
+    // User A can immediately inspect book detail (with sources, category, serialStatus), chapters, and search
     const syncedBookId = processed1!.bookId!;
     const bookRes = await app.inject({
       method: 'GET',
@@ -354,13 +386,21 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       headers: { authorization: `Bearer ${tokenA}` },
     });
     expect(bookRes.statusCode).toBe(200);
-    const syncedBook = bookRes.json<Book>();
+    const syncedBook = bookRes.json<BookDetail>();
     expect(syncedBook.title).toBe('问剑苍穹');
     expect(syncedBook.author).toBe('青衫客');
     expect(syncedBook.description).toBe('热血剑修成长史');
+    expect(syncedBook.category).toBe('仙侠修真');
+    expect(syncedBook.rawCategory).toBe('古典仙侠');
+    expect(syncedBook.categoryLocked).toBe(false);
+    expect(syncedBook.serialStatus).toBe('ongoing');
+    expect(syncedBook.missingChapterCount).toBe(0);
     expect(syncedBook.tags.sort()).toEqual(['玄幻', '追更'].sort());
     expect(syncedBook.sourceId).toBe('bqg-info');
     expect(syncedBook.sourceUrl).toBe('https://www.bqg.info/book/1001/');
+    expect(syncedBook.sources).toHaveLength(1);
+    expect(syncedBook.sources[0]?.sourceUrl).toBe('https://www.bqg.info/book/1001/');
+    expect(syncedBook.sources[0]?.isPrimary).toBe(true);
     expect(syncedBook.lastSyncedAt).toBeTruthy();
 
     const chaptersRes = await app.inject({
@@ -420,6 +460,10 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         title: '问剑苍穹',
         author: '青衫客',
         description: '',
+        category: null,
+        rawCategory: null,
+        serialStatus: 'completed',
+        coverUrl: null,
         txtContent: [
           '书名：问剑苍穹',
           '作者：青衫客',
@@ -452,12 +496,13 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: `/api/books/${syncedBookId}`,
       headers: { authorization: `Bearer ${tokenA}` },
     });
-    const updatedBook = updatedBookRes.json<Book>();
+    const updatedBook = updatedBookRes.json<BookDetail>();
     expect(updatedBook.id).toBe(syncedBookId);
     expect(updatedBook.chapterCount).toBe(3);
-    // Existing tags & description preserved when re-sync didn't override them
     expect(updatedBook.tags.sort()).toEqual(['玄幻', '追更'].sort());
     expect(updatedBook.description).toBe('热血剑修成长史');
+    expect(updatedBook.category).toBe('仙侠修真');
+    expect(updatedBook.serialStatus).toBe('completed');
 
     const ch2Res = await app.inject({
       method: 'GET',
@@ -489,7 +534,6 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(cancelledJob.status).toBe('cancelled');
     expect(cancelledJob.finishedAt).toBeTruthy();
 
-    // Cancelled job is not claimed by worker
     const afterCancelPoll = await processOneSyncJob({ downloadBookFn: mockDownloadV1 });
     expect(afterCancelPoll).toBeNull();
 
@@ -518,7 +562,6 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
           status: 'downloading',
         });
 
-        // Simulate user clicking Cancel while job is running
         const midCancel = await app.inject({
           method: 'POST',
           url: `/api/sources/sync-jobs/${runningJob.id}/cancel`,
@@ -549,49 +592,97 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(processedCancelled?.status).toBe('cancelled');
     expect(processedCancelled?.bookId).toBeNull();
 
-    // 9. Download failure marks job failed with safe errorMessage
+    // 9. Retryable 503 error auto-schedules retry when maxRetries > 0, and fails when exhausted
     const failCreate = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
         url: 'https://www.bqg.info/book/4004/',
+        maxRetries: 1,
       },
     });
     const failJob = failCreate.json<SyncJob>();
 
-    const processedFailed = await processOneSyncJob({
+    const firstAttempt = await processOneSyncJob({
       downloadBookFn: async () => {
-        throw new Error('Upstream 503 Service Unavailable');
+        throw new SourceUnavailableError('Upstream 503 Service Unavailable', {
+          statusCode: 503,
+          responseSnippet: '<html>503 Service Temporarily Unavailable</html>',
+        });
       },
     });
-    expect(processedFailed?.id).toBe(failJob.id);
-    expect(processedFailed?.status).toBe('failed');
-    expect(processedFailed?.errorMessage).toContain('Upstream 503');
-    expect(processedFailed?.finishedAt).toBeTruthy();
+    expect(firstAttempt?.id).toBe(failJob.id);
+    expect(firstAttempt?.status).toBe('pending');
+    expect(firstAttempt?.attemptCount).toBe(1);
+    expect(firstAttempt?.errorCode).toBe('http_5xx');
+    expect(firstAttempt?.errorSnippet).toContain('503 Service Temporarily Unavailable');
+    expect(firstAttempt?.nextRetryAt).toBeTruthy();
 
-    // 10. Stuck running job recovery (>30 min old) marks job failed with timeout message
+    // Force nextRetryAt into the past so worker claims it for final attempt
+    await iso.db
+      .update(syncJobs)
+      .set({ nextRetryAt: new Date(Date.now() - 1000) })
+      .where(eq(syncJobs.id, failJob.id));
+
+    const exhaustedAttempt = await processOneSyncJob({
+      downloadBookFn: async () => {
+        throw new SourceUnavailableError('Upstream 503 Service Unavailable', {
+          statusCode: 503,
+          responseSnippet: '<html>503 again</html>',
+        });
+      },
+    });
+    expect(exhaustedAttempt?.id).toBe(failJob.id);
+    expect(exhaustedAttempt?.status).toBe('failed');
+    expect(exhaustedAttempt?.attemptCount).toBe(2);
+    expect(exhaustedAttempt?.errorCode).toBe('http_5xx');
+    expect(exhaustedAttempt?.errorMessage).toContain('Upstream 503');
+    expect(exhaustedAttempt?.finishedAt).toBeTruthy();
+
+    // 10. Stuck running job recovery (>10 min old): requeues if retries remain, fails if exhausted
     const staleCreate = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
         url: 'https://www.bqg.info/book/5005/',
+        maxRetries: 1,
       },
     });
     const staleJob = staleCreate.json<SyncJob>();
-    const oldTime = new Date(Date.now() - 45 * 60 * 1000);
+    const oldTime = new Date(Date.now() - 20 * 60 * 1000);
     await iso.db
       .update(syncJobs)
       .set({
         status: 'running',
+        attemptCount: 0,
         startedAt: oldTime,
         updatedAt: oldTime,
       })
       .where(eq(syncJobs.id, staleJob.id));
 
-    const recoveredCount = await recoverStuckSyncJobs();
-    expect(recoveredCount).toBe(1);
+    expect(await recoverStuckSyncJobs()).toBe(1);
+
+    const requeuedRes = await app.inject({
+      method: 'GET',
+      url: `/api/sources/sync-jobs/${staleJob.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(requeuedRes.json<SyncJob>().status).toBe('pending');
+    expect(requeuedRes.json<SyncJob>().attemptCount).toBe(1);
+
+    // Exhausted stuck job marks failed
+    await iso.db
+      .update(syncJobs)
+      .set({
+        status: 'running',
+        attemptCount: 1,
+        updatedAt: oldTime,
+      })
+      .where(eq(syncJobs.id, staleJob.id));
+
+    expect(await recoverStuckSyncJobs()).toBe(1);
 
     const recoveredRes = await app.inject({
       method: 'GET',
@@ -603,15 +694,786 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(recoveredJob.errorMessage).toBe(STUCK_JOB_ERROR_MESSAGE);
     expect(recoveredJob.finishedAt).toBeTruthy();
 
-    // 11. List sync jobs for User A returns jobs ordered by createdAt desc
+    // 11. List sync jobs supports pagination & status filtering
     const listA = await app.inject({
       method: 'GET',
-      url: '/api/sources/sync-jobs',
+      url: '/api/sources/sync-jobs?page=1&pageSize=10',
       headers: { authorization: `Bearer ${tokenA}` },
     });
     expect(listA.statusCode).toBe(200);
-    const itemsA = listA.json<SyncJobListResponse>().items;
-    expect(itemsA.length).toBe(6);
-    expect(itemsA[0]?.id).toBe(staleJob.id);
+    const listBody = listA.json<SyncJobListResponse>();
+    expect(listBody.total).toBe(6);
+    expect(listBody.page).toBe(1);
+    expect(listBody.pageSize).toBe(10);
+    expect(listBody.items[0]?.id).toBe(staleJob.id);
+
+    const failedList = await app.inject({
+      method: 'GET',
+      url: '/api/sources/sync-jobs?status=failed',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(failedList.json<SyncJobListResponse>().total).toBe(2);
+  });
+
+  it('supports cross-source dedup (skip_existing, upgrade_if_better, keep_both) and records book_sources', async () => {
+    const baseTxt = [
+      '书名：星辰破晓',
+      '作者：月下舟',
+      '',
+      '第一章 觉醒',
+      '',
+      '少年仰望星空，星辰之力涌入经脉。',
+      '',
+      '第二章 试炼',
+      '',
+      '星辉试炼塔第一层轰然开启。',
+      '',
+    ].join('\n');
+
+    // Seed original book from bqg-info (2 chapters)
+    const j1Res = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/dedup-1/' },
+    });
+    expect(j1Res.statusCode).toBe(201);
+
+    const p1 = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '星辰破晓',
+        author: '月下舟',
+        description: '星辰大陆传奇',
+        category: '玄幻奇幻',
+        rawCategory: '东方玄幻',
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        txtContent: baseTxt,
+        totalChapters: 2,
+        fetchedChapters: 2,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+    expect(p1?.status).toBe('completed');
+    const origBookId = p1!.bookId!;
+
+    // 1) skip_existing from alternate source d8zw skips BEFORE download and records book_sources link
+    const skipRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.d8zw.com/1/1001/',
+        duplicatePolicy: 'skip_existing',
+      },
+    });
+    expect(skipRes.statusCode).toBe(201);
+
+    let downloadCalledOnSkip = false;
+    const pSkip = await processOneSyncJob({
+      fetchBookTocFn: async (): Promise<BookTocResult> => ({
+        title: '《星辰破晓》（精校版）',
+        author: '作者：月下舟',
+        description: '',
+        category: '玄幻奇幻',
+        rawCategory: '玄幻',
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        tocUrl: 'https://www.d8zw.com/1/1001/index_1.html',
+        chapters: [
+          { title: '第一章 觉醒', url: 'https://www.d8zw.com/1/1001/1.html' },
+          { title: '第二章 试炼', url: 'https://www.d8zw.com/1/1001/2.html' },
+          { title: '第三章 进阶', url: 'https://www.d8zw.com/1/1001/3.html' },
+        ],
+      }),
+      downloadBookFn: async () => {
+        downloadCalledOnSkip = true;
+        throw new Error('Should not download when skipped');
+      },
+    });
+    expect(downloadCalledOnSkip).toBe(false);
+    expect(pSkip?.status).toBe('skipped');
+    expect(pSkip?.bookId).toBe(origBookId);
+    expect(pSkip?.skippedReason).toContain('跨源去重跳过');
+
+    // Verify book_sources now has BOTH bqg-info (primary) and d8zw (alternate)
+    const detailAfterSkip = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${origBookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(detailAfterSkip.sources).toHaveLength(2);
+    expect(detailAfterSkip.sources.find((s) => s.sourceId === 'bqg-info')?.isPrimary).toBe(true);
+    expect(detailAfterSkip.sources.find((s) => s.sourceId === 'd8zw')?.isPrimary).toBe(false);
+
+    // 2) upgrade_if_better with fewer/equal chapters (2 <= 2) skips
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.xbiquge.info/2/2002/',
+        duplicatePolicy: 'upgrade_if_better',
+      },
+    });
+    const pSkipEqual = await processOneSyncJob({
+      fetchBookTocFn: async (): Promise<BookTocResult> => ({
+        title: '星辰破晓',
+        author: '月下舟',
+        description: '',
+        category: '玄幻奇幻',
+        rawCategory: null,
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        tocUrl: 'https://www.xbiquge.info/2/2002/index_1.html',
+        chapters: [
+          { title: '第一章 觉醒', url: 'https://www.xbiquge.info/2/2002/1.html' },
+          { title: '第二章 试炼', url: 'https://www.xbiquge.info/2/2002/2.html' },
+        ],
+      }),
+      downloadBookFn: async () => {
+        throw new Error('Should not download when existing is equally complete');
+      },
+    });
+    expect(pSkipEqual?.status).toBe('skipped');
+    expect(pSkipEqual?.skippedReason).toContain('现有版本已更完整');
+
+    // 3) upgrade_if_better with MORE chapters (3 > 2) upgrades existing book in-place
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.d8zw.com/1/1001/',
+        duplicatePolicy: 'upgrade_if_better',
+      },
+    });
+    const upgradedTxt = `${baseTxt}\n第三章 进阶\n\n星光破晓，少年正式踏入星海境。\n`;
+    const pUpgrade = await processOneSyncJob({
+      fetchBookTocFn: async (): Promise<BookTocResult> => ({
+        title: '星辰破晓',
+        author: '月下舟',
+        description: '',
+        category: '玄幻奇幻',
+        rawCategory: '玄幻',
+        serialStatus: 'completed',
+        coverUrl: null,
+        tocUrl: 'https://www.d8zw.com/1/1001/index_1.html',
+        chapters: [
+          { title: '第一章 觉醒', url: 'https://www.d8zw.com/1/1001/1.html' },
+          { title: '第二章 试炼', url: 'https://www.d8zw.com/1/1001/2.html' },
+          { title: '第三章 进阶', url: 'https://www.d8zw.com/1/1001/3.html' },
+        ],
+      }),
+      downloadBookFn: async () => ({
+        title: '星辰破晓',
+        author: '月下舟',
+        description: '',
+        category: '玄幻奇幻',
+        rawCategory: '玄幻',
+        serialStatus: 'completed',
+        coverUrl: null,
+        txtContent: upgradedTxt,
+        totalChapters: 3,
+        fetchedChapters: 3,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+    expect(pUpgrade?.status).toBe('completed');
+    expect(pUpgrade?.bookId).toBe(origBookId);
+
+    const detailAfterUpgrade = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${origBookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(detailAfterUpgrade.chapterCount).toBe(3);
+    expect(detailAfterUpgrade.sources.find((s) => s.sourceId === 'd8zw')?.isPrimary).toBe(true);
+    expect(detailAfterUpgrade.sources.find((s) => s.sourceId === 'bqg-info')?.isPrimary).toBe(false);
+
+    // 4) keep_both creates a brand-new book copy even with identical content
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.fsshu.com/biquge/9_9001/',
+        duplicatePolicy: 'keep_both',
+      },
+    });
+    const pKeep = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '星辰破晓',
+        author: '月下舟',
+        description: '副本',
+        category: '玄幻奇幻',
+        rawCategory: null,
+        serialStatus: 'completed',
+        coverUrl: null,
+        txtContent: upgradedTxt,
+        totalChapters: 3,
+        fetchedChapters: 3,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+    expect(pKeep?.status).toBe('completed');
+    expect(pKeep?.bookId).toBeTruthy();
+    expect(pKeep?.bookId).not.toBe(origBookId);
+  });
+
+  it('enforces per-source concurrency serialization while allowing different sources concurrently', async () => {
+    // Queue 2 jobs on bqg-info and 1 job on d8zw
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/conc-1/' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/conc-2/' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.d8zw.com/5/5001/' },
+    });
+
+    const activeBySource = new Map<string, number>();
+    const maxBySource = new Map<string, number>();
+    let activeTotal = 0;
+    let maxTotal = 0;
+
+    const slowDownload = async (source: SourceRule, bookUrl: string): Promise<DownloadBookResult> => {
+      activeTotal += 1;
+      maxTotal = Math.max(maxTotal, activeTotal);
+      const curSrc = (activeBySource.get(source.id) ?? 0) + 1;
+      activeBySource.set(source.id, curSrc);
+      maxBySource.set(source.id, Math.max(maxBySource.get(source.id) ?? 0, curSrc));
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      activeTotal -= 1;
+      activeBySource.set(source.id, (activeBySource.get(source.id) ?? 1) - 1);
+
+      const suffix = bookUrl.split('/').filter(Boolean).pop() ?? 'x';
+      return {
+        title: `并发测试-${source.id}-${suffix}`,
+        author: '并发作者',
+        description: '',
+        category: '科幻未来',
+        rawCategory: null,
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        txtContent: `书名：并发测试-${source.id}-${suffix}\n作者：并发作者\n\n第一章 开端\n\n正文内容一二三四五。\n`,
+        totalChapters: 1,
+        fetchedChapters: 1,
+        failedChapters: 0,
+        chapters: [],
+      };
+    };
+
+    // Launch 3 concurrent slots: slot 1 takes bqg-info#1, slot 2 skips bqg-info#2 and takes d8zw#1, slot 3 gets null!
+    const [r1, r2, r3] = await Promise.all([
+      processOneSyncJob({ downloadBookFn: slowDownload }),
+      processOneSyncJob({ downloadBookFn: slowDownload }),
+      processOneSyncJob({ downloadBookFn: slowDownload }),
+    ]);
+
+    const finishedBatch = [r1, r2, r3].filter(Boolean);
+    expect(finishedBatch).toHaveLength(2);
+    expect(maxTotal).toBe(2);
+    expect(maxBySource.get('bqg-info')).toBe(1);
+    expect(maxBySource.get('d8zw')).toBe(1);
+
+    // Remaining bqg-info#2 can now run
+    const r4 = await processOneSyncJob({ downloadBookFn: slowDownload });
+    expect(r4?.status).toBe('completed');
+    expect(r4?.sourceId).toBe('bqg-info');
+  });
+
+  it('checkpoints downloaded chapters on shutdown abort and resumes from disk cache', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/checkpoint-1/' },
+    });
+    const job = createRes.json<SyncJob>();
+
+    const shutdownCtrl = new AbortController();
+    const interrupted = await processOneSyncJob({
+      signal: shutdownCtrl.signal,
+      downloadBookFn: async (_source, _url, options) => {
+        await options?.onChapterResult?.({
+          index: 0,
+          title: '第一章 断点',
+          url: 'https://www.bqg.info/book/checkpoint-1/1.html',
+          content: '第一章正文已经落盘缓存。',
+          status: 'fetched',
+        });
+        shutdownCtrl.abort(new Error('SIGTERM'));
+        throw createAbortError(shutdownCtrl.signal);
+      },
+    });
+
+    // Must reset to pending (NOT failed) and preserve disk cache
+    expect(interrupted?.status).toBe('pending');
+    const cachedAfterAbort = await loadSyncChapters(job.id);
+    expect(cachedAfterAbort.size).toBe(1);
+    expect(cachedAfterAbort.get(0)?.title).toBe('第一章 断点');
+
+    // Resume: worker passes cached chapter 0 via existingChapters
+    let observedCachedCount = 0;
+    const resumed = await processOneSyncJob({
+      downloadBookFn: async (_source, _url, options) => {
+        observedCachedCount = options?.existingChapters?.size ?? 0;
+        const ch0 = options?.existingChapters?.get(0);
+        expect(ch0?.status).toBe('fetched');
+        const ch1: DownloadedChapter = {
+          index: 1,
+          title: '第二章 续传',
+          url: 'https://www.bqg.info/book/checkpoint-1/2.html',
+          content: '第二章正文在重启后继续完成。',
+          status: 'fetched',
+        };
+        await options?.onChapterResult?.(ch1);
+        return {
+          title: '断点续传测试',
+          author: '续传作者',
+          description: '',
+          category: '都市现实',
+          rawCategory: '都市',
+          serialStatus: 'ongoing',
+          coverUrl: null,
+          txtContent: `书名：断点续传测试\n作者：续传作者\n\n${ch0!.title}\n\n${ch0!.content}\n\n${ch1.title}\n\n${ch1.content}\n`,
+          totalChapters: 2,
+          fetchedChapters: 2,
+          failedChapters: 0,
+          chapters: [ch0!, ch1],
+        };
+      },
+    });
+
+    expect(observedCachedCount).toBe(1);
+    expect(resumed?.status).toBe('completed');
+    expect(resumed?.bookId).toBeTruthy();
+    // Disk cache is cleaned up on full completion
+    expect((await loadSyncChapters(job.id)).size).toBe(0);
+  });
+
+  it('persists partial_completed chapter failures and resolves them via POST /retry (failed_chapters_only)', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/partial-1/' },
+    });
+    const job = createRes.json<SyncJob>();
+
+    // Cannot retry a pending job -> 409 SYNC_JOB_NOT_RETRYABLE
+    const badRetry = await app.inject({
+      method: 'POST',
+      url: `/api/sources/sync-jobs/${job.id}/retry`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { mode: 'resume' },
+    });
+    expect(badRetry.statusCode).toBe(409);
+    expect(badRetry.json<{ error: { code: string } }>().error.code).toBe('SYNC_JOB_NOT_RETRYABLE');
+
+    const ch0: DownloadedChapter = {
+      index: 0,
+      title: '第一章 正常',
+      url: 'https://www.bqg.info/book/partial-1/0.html',
+      content: '秋风吹过长街，少年收起折扇步入茶楼，静听众人议论江湖旧事。',
+      status: 'fetched',
+    };
+    const ch1Failed: DownloadedChapter = {
+      index: 1,
+      title: '第二章 缺章',
+      url: 'https://www.bqg.info/book/partial-1/1.html',
+      content: '',
+      status: 'failed',
+      error: 'HTTP 502 Bad Gateway',
+    };
+    const ch2: DownloadedChapter = {
+      index: 2,
+      title: '第三章 正常',
+      url: 'https://www.bqg.info/book/partial-1/2.html',
+      content: '夜色渐深，城外竹林中剑光一闪，黑衣来客终于显露身形。',
+      status: 'fetched',
+    };
+
+    const partialResult = await processOneSyncJob({
+      downloadBookFn: async (_source, _url, options) => {
+        await options?.onChapterResult?.(ch0);
+        await options?.onChapterResult?.(ch1Failed);
+        await options?.onChapterResult?.(ch2);
+        return {
+          title: '缺章修复记',
+          author: '补全者',
+          description: '',
+          category: '历史军事',
+          rawCategory: '架空历史',
+          serialStatus: 'ongoing',
+          coverUrl: null,
+          txtContent: `书名：缺章修复记\n作者：补全者\n\n${ch0.title}\n\n${ch0.content}\n\n${ch2.title}\n\n${ch2.content}\n`,
+          totalChapters: 3,
+          fetchedChapters: 2,
+          failedChapters: 1,
+          chapters: [ch0, ch1Failed, ch2],
+        };
+      },
+    });
+
+    expect(partialResult?.status).toBe('partial_completed');
+    expect(partialResult?.fetchedChapters).toBe(2);
+    expect(partialResult?.failedChapters).toBe(1);
+    const partialBookId = partialResult!.bookId!;
+
+    // Disk cache must still be preserved for partial_completed jobs
+    expect((await loadSyncChapters(job.id)).size).toBe(3);
+
+    // Job failures & book missing-chapters endpoints report the missing chapter
+    const failuresRes = await app.inject({
+      method: 'GET',
+      url: `/api/sources/sync-jobs/${job.id}/failures`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(failuresRes.statusCode).toBe(200);
+    const failures = failuresRes.json<SyncJobChapterFailureListResponse>().items;
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.chapterIndex).toBe(1);
+    expect(failures[0]?.errorMessage).toContain('HTTP 502');
+    expect(failures[0]?.resolvedAt).toBeNull();
+
+    const missingRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${partialBookId}/missing-chapters`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(missingRes.statusCode).toBe(200);
+    expect(missingRes.json<SyncJobChapterFailureListResponse>().items).toHaveLength(1);
+
+    // Filter books by hasMissingChapters=true
+    const missingBooks = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/books?hasMissingChapters=true',
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookListResponse>();
+    expect(missingBooks.items.some((b) => b.id === partialBookId)).toBe(true);
+
+    // Retry failed chapters only
+    const retryRes = await app.inject({
+      method: 'POST',
+      url: `/api/sources/sync-jobs/${job.id}/retry`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { mode: 'failed_chapters_only' },
+    });
+    expect(retryRes.statusCode).toBe(200);
+    expect(retryRes.json<SyncJob>().status).toBe('pending');
+    expect(retryRes.json<SyncJob>().attemptCount).toBe(0);
+
+    // Worker re-runs with cached chapters 0 & 2 intact, and now fetches chapter 1
+    const healed = await processOneSyncJob({
+      downloadBookFn: async (_source, _url, options) => {
+        expect(options?.existingChapters?.get(0)?.status).toBe('fetched');
+        expect(options?.existingChapters?.get(2)?.status).toBe('fetched');
+        const ch1Fixed: DownloadedChapter = {
+          index: 1,
+          title: '第二章 缺章',
+          url: 'https://www.bqg.info/book/partial-1/1.html',
+          content: '茶楼掌柜取出泛黄的密信，上面赫然记着三十年前的秘辛。',
+          status: 'fetched',
+        };
+        return {
+          title: '缺章修复记',
+          author: '补全者',
+          description: '',
+          category: '历史军事',
+          rawCategory: '架空历史',
+          serialStatus: 'ongoing',
+          coverUrl: null,
+          txtContent: `书名：缺章修复记\n作者：补全者\n\n${ch0.title}\n\n${ch0.content}\n\n${ch1Fixed.title}\n\n${ch1Fixed.content}\n\n${ch2.title}\n\n${ch2.content}\n`,
+          totalChapters: 3,
+          fetchedChapters: 3,
+          failedChapters: 0,
+          chapters: [ch0, ch1Fixed, ch2],
+        };
+      },
+    });
+
+    expect(healed?.status).toBe('completed');
+    expect(healed?.failedChapters).toBe(0);
+
+    const bookAfterHeal = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${partialBookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(bookAfterHeal.missingChapterCount).toBe(0);
+    expect(bookAfterHeal.chapterCount).toBe(3);
+
+    const missingAfterHeal = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${partialBookId}/missing-chapters`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<SyncJobChapterFailureListResponse>();
+    expect(missingAfterHeal.items).toHaveLength(0);
+
+    const failuresAfterHeal = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/sources/sync-jobs/${job.id}/failures`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<SyncJobChapterFailureListResponse>();
+    expect(failuresAfterHeal.items).toHaveLength(1);
+    expect(failuresAfterHeal.items[0]?.resolvedAt).toBeTruthy();
+  });
+
+  it('creates sync batches, resolves title items via search, archives unresolved items, and enforces batch isolation', async () => {
+    // 1. Service-level batch with mocked search (1 URL, 1 resolved title, 1 unresolved title)
+    const batch = await createSyncBatch(
+      userAId,
+      {
+        name: '周末补书清单',
+        duplicatePolicy: 'upgrade_if_better',
+        tags: ['书单'],
+        items: [
+          { url: 'https://www.shuhaige.net/12345/', title: '书海阁直链' },
+          { title: '凡人修仙传', author: '忘语' },
+          { title: '完全不存在的神秘孤本', author: '无名氏' },
+        ],
+      },
+      {
+        searchSourcesFn: async (_rules, keyword) => {
+          if (keyword === '凡人修仙传') {
+            return {
+              keyword,
+              results: [
+                {
+                  sourceId: 'bqg-info',
+                  sourceName: '笔趣阁info',
+                  title: '凡人修仙传',
+                  author: '忘语',
+                  url: 'https://www.bqg.info/book/fanren-1/',
+                },
+              ],
+              errors: [],
+            };
+          }
+          return { keyword, results: [], errors: [] };
+        },
+      },
+    );
+
+    expect(batch.name).toBe('周末补书清单');
+    expect(batch.totalItems).toBe(3);
+    expect(batch.queuedCount).toBe(2);
+    expect(batch.pendingCount).toBe(2);
+    expect(batch.jobs).toHaveLength(2);
+    expect(batch.jobs[0]?.sourceId).toBe('shuhaige');
+    expect(batch.jobs[1]?.sourceId).toBe('bqg-info');
+    expect(batch.unresolvedItems).toHaveLength(1);
+    expect(batch.unresolvedItems[0]?.title).toBe('完全不存在的神秘孤本');
+
+    // 2. HTTP endpoints for batches + User B isolation
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/sources/sync-batches',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json<SyncBatchListResponse>().items.some((b) => b.id === batch.id)).toBe(true);
+
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/sources/sync-batches/${batch.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(detailRes.statusCode).toBe(200);
+    expect(detailRes.json<SyncBatchDetail>().jobs).toHaveLength(2);
+
+    const userBDetail = await app.inject({
+      method: 'GET',
+      url: `/api/sources/sync-batches/${batch.id}`,
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    expect(userBDetail.statusCode).toBe(404);
+
+    // 3. HTTP POST /api/sources/sync-batches with URL items (1 valid, 1 unsupported URL archived)
+    const httpBatchRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-batches',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        name: '直链批次',
+        items: [
+          { url: 'https://www.suduguu.com/book/8888/' },
+          { url: 'https://unsupported.example.net/book/9/', title: '未知站点书' },
+        ],
+      },
+    });
+    expect(httpBatchRes.statusCode).toBe(201);
+    const httpBatch = httpBatchRes.json<SyncBatchDetail>();
+    expect(httpBatch.queuedCount).toBe(1);
+    expect(httpBatch.unresolvedItems).toHaveLength(1);
+    expect(httpBatch.unresolvedItems[0]?.title).toBe('未知站点书');
+
+    // Cancel those queued batch jobs so they don't interfere with later tests
+    for (const j of [...batch.jobs, ...httpBatch.jobs]) {
+      await app.inject({
+        method: 'POST',
+        url: `/api/sources/sync-jobs/${j.id}/cancel`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      });
+    }
+  });
+
+  it('preserves user-locked category on re-sync and supports category & serialStatus filtering and aggregation', async () => {
+    // Create a synced book with crawler-inferred category
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/cat-lock-1/' },
+    });
+
+    const p1 = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '分类锁定测试',
+        author: '分类作者',
+        description: '',
+        category: '仙侠修真',
+        rawCategory: '修真文明',
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        txtContent: '书名：分类锁定测试\n作者：分类作者\n\n第一章 序幕\n\n修真世界初启。\n',
+        totalChapters: 1,
+        fetchedChapters: 1,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+    const bookId = p1!.bookId!;
+
+    // User manually overrides category -> categoryLocked becomes true
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/books/${bookId}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { category: '科幻未来', serialStatus: 'completed' },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    const patched = patchRes.json<Book>();
+    expect(patched.category).toBe('科幻未来');
+    expect(patched.categoryLocked).toBe(true);
+    expect(patched.serialStatus).toBe('completed');
+
+    // Re-sync from crawler claiming '都市现实' must NOT overwrite locked category
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/cat-lock-1/', bookId },
+    });
+    await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '分类锁定测试',
+        author: '分类作者',
+        description: '',
+        category: '都市现实',
+        rawCategory: '都市生活',
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        txtContent: '书名：分类锁定测试\n作者：分类作者\n\n第一章 序幕\n\n修真世界初启。\n\n第二章 后续\n\n继续冒险。\n',
+        totalChapters: 2,
+        fetchedChapters: 2,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+
+    const afterResync = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${bookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(afterResync.category).toBe('科幻未来');
+    expect(afterResync.categoryLocked).toBe(true);
+
+    // Create an uncategorized book to test category=uncategorized & GET /api/books/categories
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.shuhaige.net/99999/' },
+    });
+    const pUncat = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '无分类测试书',
+        author: '佚名',
+        description: '',
+        category: null,
+        rawCategory: null,
+        serialStatus: 'unknown',
+        coverUrl: null,
+        txtContent: '书名：无分类测试书\n作者：佚名\n\n第一章 引子\n\n无分类正文内容。\n',
+        totalChapters: 1,
+        fetchedChapters: 1,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+    const uncatBookId = pUncat!.bookId!;
+
+    const categoriesRes = await app.inject({
+      method: 'GET',
+      url: '/api/books/categories',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(categoriesRes.statusCode).toBe(200);
+    const categories = categoriesRes.json<{ items: CategoryCount[] }>().items;
+    expect(categories.some((c) => c.category === '科幻未来' && c.count >= 1)).toBe(true);
+    expect(categories.some((c) => c.category === 'uncategorized' && c.count >= 1)).toBe(true);
+
+    const sciFiList = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books?category=${encodeURIComponent('科幻未来')}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookListResponse>();
+    expect(sciFiList.items.some((b) => b.id === bookId)).toBe(true);
+    expect(sciFiList.items.every((b) => b.category === '科幻未来')).toBe(true);
+
+    const uncatList = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/books?category=uncategorized',
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookListResponse>();
+    expect(uncatList.items.some((b) => b.id === uncatBookId)).toBe(true);
+    expect(uncatList.items.every((b) => b.category === null)).toBe(true);
   });
 });

@@ -1,13 +1,27 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { Command, InvalidArgumentError } from 'commander';
 import {
+  BOOK_CATEGORIES,
+  BOOK_SERIAL_STATUSES,
+  bookCategorySchema,
+  bookSerialStatusSchema,
   bookSortSchema,
+  retrySyncJobInputSchema,
+  syncDuplicatePolicySchema,
+  syncJobStatusSchema,
   type Book,
+  type BookCategory,
+  type BookSerialStatus,
   type BookSort,
+  type RetrySyncJobInput,
+  type SyncBatchItemInput,
+  type SyncDuplicatePolicy,
   type SyncJob,
+  type SyncJobStatus,
 } from '@folio/dto';
 import {
   FolioApiClient,
@@ -35,12 +49,26 @@ export interface CliRuntimeDeps {
 }
 
 const VALID_DUPLICATE_POLICIES = new Set<OnDuplicatePolicy>(['error', 'replace', 'keep']);
-const TERMINAL_SYNC_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+const TERMINAL_SYNC_STATUSES = new Set<SyncJobStatus>([
+  'completed',
+  'partial_completed',
+  'failed',
+  'cancelled',
+  'skipped',
+]);
 
 function parsePositiveInt(value: string, label: string): number {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 0) {
     throw new InvalidArgumentError(`${label} must be a non-negative integer`);
+  }
+  return num;
+}
+
+function parseStrictPositiveInt(value: string, label: string): number {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1) {
+    throw new InvalidArgumentError(`${label} must be a positive integer (>= 1)`);
   }
   return num;
 }
@@ -53,6 +81,113 @@ function parseBookSort(value: string): BookSort {
     );
   }
   return parsed.data;
+}
+
+function parseBookCategoryFilter(value: string): BookCategory | 'uncategorized' {
+  if (value === 'uncategorized') {
+    return 'uncategorized';
+  }
+  const parsed = bookCategorySchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      `Invalid category "${value}". Expected one of: ${BOOK_CATEGORIES.join(', ')}, uncategorized`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseBookCategory(value: string): BookCategory {
+  const parsed = bookCategorySchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      `Invalid category "${value}". Expected one of: ${BOOK_CATEGORIES.join(', ')}`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseSerialStatus(value: string): BookSerialStatus {
+  const parsed = bookSerialStatusSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      `Invalid status "${value}". Expected one of: ${BOOK_SERIAL_STATUSES.join(', ')}`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseSyncDuplicatePolicy(value: string): SyncDuplicatePolicy {
+  const parsed = syncDuplicatePolicySchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      `Invalid duplicate policy "${value}". Expected one of: upgrade_if_better, skip_existing, keep_both`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseSyncJobStatus(value: string): SyncJobStatus {
+  const parsed = syncJobStatusSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      `Invalid job status "${value}". Expected one of: pending, running, completed, partial_completed, failed, cancelled, skipped`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseRetryMode(value: string): RetrySyncJobInput['mode'] {
+  const parsed = retrySyncJobInputSchema.shape.mode.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      `Invalid retry mode "${value}". Expected one of: resume, failed_chapters_only, full`,
+    );
+  }
+  return parsed.data;
+}
+
+export function parseBatchFileLines(
+  content: string,
+  defaults?: { category?: BookCategory; duplicatePolicy?: SyncDuplicatePolicy },
+): SyncBatchItemInput[] {
+  const items: SyncBatchItemInput[] = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    const common = {
+      ...(defaults?.category ? { category: defaults.category } : {}),
+      ...(defaults?.duplicatePolicy ? { duplicatePolicy: defaults.duplicatePolicy } : {}),
+    };
+
+    if (/^https?:\/\//i.test(line)) {
+      items.push({ url: line, ...common });
+      continue;
+    }
+
+    if (line.includes('\t')) {
+      const [titlePart, ...rest] = line.split('\t');
+      const title = titlePart?.trim() ?? '';
+      const author = rest.join(' ').trim();
+      if (title) {
+        items.push(author ? { title, author, ...common } : { title, ...common });
+      }
+      continue;
+    }
+
+    const doubleSpaceMatch = line.match(/^(.+?)\s{2,}(.+)$/);
+    if (doubleSpaceMatch) {
+      const title = doubleSpaceMatch[1]!.trim();
+      const author = doubleSpaceMatch[2]!.trim();
+      if (title) {
+        items.push(author ? { title, author, ...common } : { title, ...common });
+      }
+      continue;
+    }
+
+    items.push({ title: line, ...common });
+  }
+  return items;
 }
 
 function parseDuplicatePolicy(value: string): OnDuplicatePolicy {
@@ -71,15 +206,34 @@ function formatBytes(bytes: number): string {
 }
 
 function formatBookLine(book: Book): string {
+  const category = book.category ? ` {${book.category}}` : '';
+  const status =
+    book.serialStatus === 'ongoing'
+      ? ' [连载]'
+      : book.serialStatus === 'completed'
+        ? ' [完结]'
+        : '';
+  const missing = book.missingChapterCount > 0 ? ` [missing: ${book.missingChapterCount} ch]` : '';
   const tags = book.tags.length > 0 ? ` [${book.tags.join(', ')}]` : '';
   const author = book.author ? ` — ${book.author}` : '';
-  return `${book.id}  ${book.title}${author} (${book.chapterCount} ch, ${book.wordCount} words, ${formatBytes(book.fileSizeBytes)})${tags}`;
+  return `${book.id}  ${book.title}${author}${category}${status} (${book.chapterCount} ch, ${book.wordCount} words, ${formatBytes(book.fileSizeBytes)})${missing}${tags}`;
 }
 
 function formatSyncProgress(job: SyncJob): string {
   const base = `[${job.status}] ${job.fetchedChapters}/${job.totalChapters} chapters`;
   const failedPart = job.failedChapters > 0 ? ` (failed: ${job.failedChapters})` : '';
   return `${base}${failedPart}`;
+}
+
+function formatSyncJobLine(job: SyncJob): string {
+  const label = job.title || job.sourceUrl;
+  const source = job.sourceName || job.sourceId || 'auto';
+  const progress = `${job.fetchedChapters}/${job.totalChapters} ch`;
+  const failed = job.failedChapters > 0 ? `, failed=${job.failedChapters}` : '';
+  const retries = job.attemptCount > 0 ? `, retry=${job.attemptCount}/${job.maxRetries}` : '';
+  const errCode = job.errorCode ? `, code=${job.errorCode}` : '';
+  const skipped = job.skippedReason ? ` — ${job.skippedReason}` : '';
+  return `${job.id}  [${job.status}] ${label} (${source}, ${progress}${failed}${retries}${errCode})${skipped}`;
 }
 
 async function defaultConfirmDelete(bookId: string): Promise<boolean> {
@@ -310,6 +464,12 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
     .option('--title <title>', 'Filter by title')
     .option('--author <author>', 'Filter by author')
     .option('--tag <tag>', 'Filter by tag')
+    .option('--category <cat>', 'Filter by category (or "uncategorized")', parseBookCategoryFilter)
+    .option(
+      '--status <status>',
+      'Filter by serial status (ongoing|completed|unknown)',
+      parseSerialStatus,
+    )
     .option('--sort <sort>', 'Sort order (updated_desc|created_desc|title_asc|last_read_desc)', parseBookSort)
     .option('--limit <n>', 'Page size (1-100)', (v) => parsePositiveInt(v, '--limit'))
     .option('--offset <n>', 'Offset (>= 0)', (v) => parsePositiveInt(v, '--offset'))
@@ -319,6 +479,8 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
         title?: string;
         author?: string;
         tag?: string;
+        category?: BookCategory | 'uncategorized';
+        status?: BookSerialStatus;
         sort?: BookSort;
         limit?: number;
         offset?: number;
@@ -330,6 +492,8 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
           title: opts.title,
           author: opts.author,
           tag: opts.tag,
+          category: opts.category,
+          serialStatus: opts.status,
           sort: opts.sort,
           limit: opts.limit,
           offset: opts.offset,
@@ -457,18 +621,25 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
     );
 
   sourceCmd
-    .command('sync <url>')
-    .description('Start a sync job from a book source URL')
+    .command('sync [url]')
+    .description('Start a sync job from a book source URL, or submit a batch file via --file')
     .option('--source <id>', 'Source ID override')
     .option('--title <title>', 'Book title override')
     .option('--author <author>', 'Author override')
     .option('--tags <a,b>', 'Comma-separated tags')
     .option('--book-id <uuid>', 'Existing book ID to update')
     .option('--max-chapters <n>', 'Maximum chapters to fetch', (v) => parsePositiveInt(v, '--max-chapters'))
+    .option(
+      '--duplicate-policy <policy>',
+      'Duplicate handling policy: upgrade_if_better, skip_existing, or keep_both',
+      parseSyncDuplicatePolicy,
+    )
+    .option('--category <cat>', 'Book category override', parseBookCategory)
+    .option('--file <path>', 'Batch file (each non-empty non-# line: URL, Title, Title\\tAuthor, or Title  Author)')
     .option('--watch', 'Poll sync job progress every 2 seconds until completion')
     .action(
       async (
-        url: string,
+        url: string | undefined,
         opts: {
           source?: string;
           title?: string;
@@ -476,20 +647,70 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
           tags?: string;
           bookId?: string;
           maxChapters?: number;
+          duplicatePolicy?: SyncDuplicatePolicy;
+          category?: BookCategory;
+          file?: string;
           watch?: boolean;
         },
       ) => {
         const globals = getGlobals();
+
+        if (!url && !opts.file) {
+          throw new Error('Provide either a <url> argument or --file <path>');
+        }
+        if (url && opts.file) {
+          throw new Error('Cannot specify both <url> and --file');
+        }
+
         const client = createApiClientFromGlobals(globals, deps);
 
+        if (opts.file) {
+          const content = await readFile(opts.file, 'utf8');
+          const items = parseBatchFileLines(content, {
+            category: opts.category,
+            duplicatePolicy: opts.duplicatePolicy,
+          });
+          if (items.length === 0) {
+            throw new Error(`No valid items found in batch file: ${opts.file}`);
+          }
+
+          const batch = await client.createSyncBatch({
+            items,
+            duplicatePolicy: opts.duplicatePolicy ?? 'upgrade_if_better',
+            tags: parseTagsCsv(opts.tags),
+            preferredSourceIds: opts.source ? [opts.source] : undefined,
+          });
+
+          if (globals.json) {
+            out(JSON.stringify(batch, null, 2));
+            return;
+          }
+
+          out(
+            `Sync batch created: ${batch.id} (total=${batch.totalItems}, queued=${batch.queuedCount}, unresolved=${batch.unresolvedItems.length})`,
+          );
+          for (const job of batch.jobs) {
+            out(`  queued: ${formatSyncJobLine(job)}`);
+          }
+          if (batch.unresolvedItems.length > 0) {
+            for (const item of batch.unresolvedItems) {
+              const authorPart = item.author ? ` — ${item.author}` : '';
+              errOut(`  unresolved: ${item.title}${authorPart} (${item.reason})`);
+            }
+          }
+          return;
+        }
+
         let job = await client.createSyncJob({
-          url,
+          url: url!,
           sourceId: opts.source,
           title: opts.title,
           author: opts.author,
           tags: parseTagsCsv(opts.tags),
           bookId: opts.bookId,
           maxChapters: opts.maxChapters,
+          duplicatePolicy: opts.duplicatePolicy,
+          category: opts.category,
         });
 
         if (!opts.watch) {
@@ -528,6 +749,9 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
           if (job.bookId) {
             out(`Book ID: ${job.bookId}`);
           }
+          if (job.skippedReason) {
+            out(`Skipped: ${job.skippedReason}`);
+          }
           if (job.errorMessage) {
             errOut(`Error: ${job.errorMessage}`);
           }
@@ -538,6 +762,118 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
         }
       },
     );
+
+  sourceCmd
+    .command('jobs')
+    .description('List sync jobs with optional status filtering and pagination')
+    .option(
+      '--status <status>',
+      'Filter by status (pending|running|completed|partial_completed|failed|cancelled|skipped)',
+      parseSyncJobStatus,
+    )
+    .option('--source <id>', 'Filter by source ID')
+    .option('--batch <batchId>', 'Filter by batch ID')
+    .option('--page <n>', 'Page number (>= 1)', (v) => parseStrictPositiveInt(v, '--page'))
+    .option('--page-size <n>', 'Page size (1-100)', (v) => parseStrictPositiveInt(v, '--page-size'))
+    .action(
+      async (opts: {
+        status?: SyncJobStatus;
+        source?: string;
+        batch?: string;
+        page?: number;
+        pageSize?: number;
+      }) => {
+        const globals = getGlobals();
+        const client = createApiClientFromGlobals(globals, deps);
+        const res = await client.listSyncJobs({
+          status: opts.status,
+          sourceId: opts.source,
+          batchId: opts.batch,
+          page: opts.page,
+          pageSize: opts.pageSize,
+        });
+
+        if (globals.json) {
+          out(JSON.stringify(res, null, 2));
+          return;
+        }
+
+        if (res.items.length === 0) {
+          out('No sync jobs found.');
+          return;
+        }
+
+        for (const job of res.items) {
+          out(formatSyncJobLine(job));
+        }
+        out(`Showing ${res.items.length} of ${res.total} (page=${res.page}, pageSize=${res.pageSize})`);
+      },
+    );
+
+  sourceCmd
+    .command('retry <jobId>')
+    .description('Retry a failed, cancelled, or partially completed sync job')
+    .option(
+      '--mode <mode>',
+      'Retry mode: resume, failed_chapters_only, or full',
+      parseRetryMode,
+      'resume',
+    )
+    .option('--url <url>', 'Override source URL for retry')
+    .option('--source <id>', 'Override source ID for retry')
+    .action(
+      async (
+        jobId: string,
+        opts: {
+          mode: RetrySyncJobInput['mode'];
+          url?: string;
+          source?: string;
+        },
+      ) => {
+        const globals = getGlobals();
+        const client = createApiClientFromGlobals(globals, deps);
+        const job = await client.retrySyncJob(jobId, {
+          mode: opts.mode,
+          url: opts.url,
+          sourceId: opts.source,
+        });
+
+        if (globals.json) {
+          out(JSON.stringify(job, null, 2));
+          return;
+        }
+
+        out(`Sync job retried: ${job.id}`);
+        out(`Mode:   ${opts.mode}`);
+        out(`Status: ${job.status}`);
+        out(`URL:    ${job.sourceUrl}`);
+      },
+    );
+
+  sourceCmd
+    .command('failures <jobId>')
+    .description('List failed chapters for a sync job')
+    .action(async (jobId: string) => {
+      const globals = getGlobals();
+      const client = createApiClientFromGlobals(globals, deps);
+      const failures = await client.listSyncJobFailures(jobId);
+
+      if (globals.json) {
+        out(JSON.stringify({ items: failures }, null, 2));
+        return;
+      }
+
+      if (failures.length === 0) {
+        out(`No chapter failures found for job ${jobId}.`);
+        return;
+      }
+
+      for (const f of failures) {
+        out(`#${f.chapterIndex + 1} ${f.chapterTitle} (attempts: ${f.attempts}) — ${f.errorMessage}`);
+        out(`  ${f.chapterUrl}`);
+      }
+      out(`Total failures: ${failures.length}`);
+    });
 
   return program;
 }

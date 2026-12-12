@@ -1,23 +1,72 @@
-import type { SyncJob } from '@folio/dto';
+import type {
+  BookCategory,
+  SyncJob,
+  SyncJobErrorCode,
+  SyncJobStatus,
+} from '@folio/dto';
 import {
   downloadBook,
+  fetchBookToc,
   isAbortError,
+  SourceCircuitOpenError,
+  SourceRateLimitedError,
+  SourceUnavailableError,
+  type BookTocResult,
   type DownloadProgress,
 } from '@folio/source-engine';
-import { and, eq, lt, sql } from 'drizzle-orm';
-import { ingestNormalizedBook } from '../books/books.service.js';
+import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import {
+  findBookByIdentity,
+  findBookBySourceUrl,
+  ingestNormalizedBook,
+  upsertBookSourceLink,
+} from '../books/books.service.js';
+import { config } from '../config.js';
 import { getDb } from '../db/index.js';
-import { syncJobs, type SyncJobRow } from '../db/schema.js';
+import {
+  syncJobChapterFailures,
+  syncJobs,
+  type BookRow,
+  type SyncJobRow,
+} from '../db/schema.js';
 import { AppError } from '../errors.js';
+import {
+  clearSyncCache,
+  loadSyncChapters,
+  loadSyncManifest,
+  saveSyncChapter,
+  saveSyncManifest,
+} from '../storage/sync-cache.js';
 import { resolveSourceForJob } from './sources.service.js';
 import { toSyncJobDto } from './sync-jobs.service.js';
 
-export const STUCK_JOB_TIMEOUT_MS = 30 * 60 * 1000;
+export const STUCK_JOB_TIMEOUT_MS = 10 * 60 * 1000;
 export const STUCK_JOB_ERROR_MESSAGE = '同步任务超时中断，请重新发起';
 
 const DEFAULT_PROGRESS_THROTTLE_MS = 1500;
 const DEFAULT_PROGRESS_THROTTLE_CHAPTERS = 5;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const MAX_ERROR_MESSAGE_LENGTH = 1000;
+const MAX_ERROR_SNIPPET_LENGTH = 500;
+const BASE_RETRY_BACKOFF_MS = 2 * 60 * 1000;
+const MAX_RETRY_BACKOFF_MS = 30 * 60 * 1000;
+
+let claimMutex: Promise<void> = Promise.resolve();
+
+function withClaimLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = claimMutex;
+  let release!: () => void;
+  claimMutex = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return prev.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  });
+}
 
 export interface SyncWorkerLogger {
   info?: (msg: string, meta?: Record<string, unknown>) => void;
@@ -27,11 +76,17 @@ export interface SyncWorkerLogger {
 
 export interface ProcessOneSyncJobOptions {
   downloadBookFn?: typeof downloadBook;
+  fetchBookTocFn?: typeof fetchBookToc;
   customSourcesDir?: string;
   signal?: AbortSignal;
   progressThrottleMs?: number;
   progressThrottleChapters?: number;
+  heartbeatIntervalMs?: number;
   logger?: SyncWorkerLogger;
+}
+
+function truncateText(value: string, maxLen: number): string {
+  return [...value.trim()].slice(0, maxLen).join('');
 }
 
 function toSafeErrorMessage(err: unknown): string {
@@ -47,7 +102,88 @@ function toSafeErrorMessage(err: unknown): string {
   if (!normalized) {
     return '同步失败';
   }
-  return [...normalized].slice(0, MAX_ERROR_MESSAGE_LENGTH).join('');
+  return truncateText(normalized, MAX_ERROR_MESSAGE_LENGTH);
+}
+
+interface ClassifiedError {
+  code: SyncJobErrorCode;
+  message: string;
+  snippet: string | null;
+  retryable: boolean;
+  retryAfterMs?: number;
+}
+
+function classifySyncError(err: unknown): ClassifiedError {
+  const message = toSafeErrorMessage(err);
+
+  if (err instanceof SourceCircuitOpenError) {
+    return {
+      code: 'rate_limited',
+      message,
+      snippet: err.responseSnippet ? truncateText(err.responseSnippet, MAX_ERROR_SNIPPET_LENGTH) : null,
+      retryable: true,
+      retryAfterMs: err.retryAfterMs,
+    };
+  }
+
+  if (err instanceof SourceRateLimitedError) {
+    return {
+      code: 'rate_limited',
+      message,
+      snippet: err.responseSnippet ? truncateText(err.responseSnippet, MAX_ERROR_SNIPPET_LENGTH) : null,
+      retryable: true,
+    };
+  }
+
+  if (err instanceof SourceUnavailableError) {
+    const snippet = err.responseSnippet
+      ? truncateText(err.responseSnippet, MAX_ERROR_SNIPPET_LENGTH)
+      : null;
+    if (err.statusCode === 429) {
+      return { code: 'rate_limited', message, snippet, retryable: true };
+    }
+    if (err.statusCode === 408 || /timeout|timed out/i.test(message)) {
+      return { code: 'timeout', message, snippet, retryable: true };
+    }
+    if (err.statusCode && err.statusCode >= 500) {
+      return { code: 'http_5xx', message, snippet, retryable: true };
+    }
+    if (err.statusCode && err.statusCode >= 400) {
+      return { code: 'http_4xx', message, snippet, retryable: false };
+    }
+    return { code: 'source_unavailable', message, snippet, retryable: true };
+  }
+
+  if (err instanceof AppError) {
+    if (err.code === 'BOOK_EMPTY') {
+      return { code: 'empty_content', message, snippet: null, retryable: false };
+    }
+    return { code: 'unknown', message, snippet: null, retryable: false };
+  }
+
+  if (/failed to parse toc|toc.*empty/i.test(message)) {
+    return { code: 'toc_empty', message, snippet: null, retryable: false };
+  }
+  if (/empty chapter content/i.test(message)) {
+    return { code: 'empty_content', message, snippet: null, retryable: false };
+  }
+  if (/timeout|timed out|ETIMEDOUT/i.test(message)) {
+    return { code: 'timeout', message, snippet: null, retryable: true };
+  }
+  if (/\b429\b|rate.?limit/i.test(message)) {
+    return { code: 'rate_limited', message, snippet: null, retryable: true };
+  }
+  if (/\b50[0234]\b|\b5\d\d\b|service unavailable|bad gateway/i.test(message)) {
+    return { code: 'http_5xx', message, snippet: null, retryable: true };
+  }
+  if (/\b40[0134]\b/i.test(message)) {
+    return { code: 'http_4xx', message, snippet: null, retryable: false };
+  }
+  if (/parse|selector|syntax/i.test(message)) {
+    return { code: 'parse_error', message, snippet: null, retryable: false };
+  }
+
+  return { code: 'unknown', message, snippet: null, retryable: false };
 }
 
 async function fetchSyncJobById(jobId: string): Promise<SyncJobRow | null> {
@@ -60,71 +196,174 @@ async function fetchSyncJobById(jobId: string): Promise<SyncJobRow | null> {
 }
 
 /**
- * Resets any `running` job whose `updated_at` is older than `staleAfterMs`
- * (default 30 minutes) to `failed` so crashed workers never leave jobs stuck.
+ * Recovers any `running` job whose `updated_at` is older than `staleAfterMs`
+ * (default 10 minutes). Jobs with remaining retries are reset to `pending` so
+ * they resume automatically from disk checkpoints; exhausted jobs are marked `failed`.
  */
 export async function recoverStuckSyncJobs(opts?: {
   staleAfterMs?: number;
   now?: Date;
 }): Promise<number> {
+  const db = getDb();
   const now = opts?.now ?? new Date();
   const staleAfterMs = opts?.staleAfterMs ?? STUCK_JOB_TIMEOUT_MS;
   const cutoff = new Date(now.getTime() - staleAfterMs);
 
-  const recovered = await getDb()
+  const requeued = await db
+    .update(syncJobs)
+    .set({
+      status: 'pending',
+      attemptCount: sql`${syncJobs.attemptCount} + 1`,
+      nextRetryAt: null,
+      errorCode: 'timeout',
+      errorMessage: STUCK_JOB_ERROR_MESSAGE,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(syncJobs.status, 'running'),
+        lt(syncJobs.updatedAt, cutoff),
+        sql`${syncJobs.attemptCount} < ${syncJobs.maxRetries}`,
+      ),
+    )
+    .returning({ id: syncJobs.id });
+
+  const failed = await db
     .update(syncJobs)
     .set({
       status: 'failed',
+      attemptCount: sql`${syncJobs.attemptCount} + 1`,
+      errorCode: 'timeout',
       errorMessage: STUCK_JOB_ERROR_MESSAGE,
       finishedAt: now,
       updatedAt: now,
     })
-    .where(and(eq(syncJobs.status, 'running'), lt(syncJobs.updatedAt, cutoff)))
+    .where(
+      and(
+        eq(syncJobs.status, 'running'),
+        lt(syncJobs.updatedAt, cutoff),
+        sql`${syncJobs.attemptCount} >= ${syncJobs.maxRetries}`,
+      ),
+    )
     .returning({ id: syncJobs.id });
 
-  return recovered.length;
+  return requeued.length + failed.length;
 }
 
 /**
- * Atomically claims the oldest `pending` sync job using PostgreSQL
- * `FOR UPDATE SKIP LOCKED` and transitions it to `running`.
+ * Atomically claims the oldest eligible `pending` sync job using PostgreSQL
+ * `FOR UPDATE SKIP LOCKED` while enforcing per-source serialization
+ * (at most one `running` job per `source_id` at a time).
  */
 export async function claimNextPendingSyncJob(): Promise<SyncJobRow | null> {
-  const db = getDb();
-  return db.transaction(async (tx) => {
-    const claimed = await tx.execute<{ id: string }>(sql`
-      SELECT id
-      FROM sync_jobs
-      WHERE status = 'pending'
-      ORDER BY created_at ASC
-      FOR UPDATE SKIP LOCKED
-      LIMIT 1
-    `);
+  return withClaimLock(async () => {
+    const db = getDb();
+    return db.transaction(async (tx) => {
+      const claimed = await tx.execute<{ id: string }>(sql`
+        SELECT j.id
+        FROM sync_jobs j
+        WHERE j.status = 'pending'
+          AND (j.next_retry_at IS NULL OR j.next_retry_at <= NOW())
+          AND (
+            j.source_id IS NULL
+            OR NOT EXISTS (
+              SELECT 1 FROM sync_jobs r
+              WHERE r.status = 'running' AND r.source_id = j.source_id
+            )
+          )
+        ORDER BY j.created_at ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      `);
 
-    const jobId = claimed.rows[0]?.id;
-    if (!jobId) {
-      return null;
-    }
+      const jobId = claimed.rows[0]?.id;
+      if (!jobId) {
+        return null;
+      }
 
-    const now = new Date();
-    const [updated] = await tx
-      .update(syncJobs)
-      .set({
-        status: 'running',
-        startedAt: now,
-        updatedAt: now,
-        errorMessage: null,
-      })
-      .where(and(eq(syncJobs.id, jobId), eq(syncJobs.status, 'pending')))
-      .returning();
+      const now = new Date();
+      const [updated] = await tx
+        .update(syncJobs)
+        .set({
+          status: 'running',
+          startedAt: sql`COALESCE(${syncJobs.startedAt}, ${now})`,
+          updatedAt: now,
+          nextRetryAt: null,
+          errorCode: null,
+          errorMessage: null,
+          errorSnippet: null,
+        })
+        .where(and(eq(syncJobs.id, jobId), eq(syncJobs.status, 'pending')))
+        .returning();
 
-    return updated ?? null;
+      return updated ?? null;
+    });
   });
+}
+
+async function resolveDuplicateDecision(params: {
+  job: SyncJobRow;
+  sourceId: string;
+  sourceName: string;
+  title: string;
+  author: string;
+  targetChapterCount: number;
+}): Promise<
+  | { action: 'skip'; book: BookRow; reason: string }
+  | { action: 'upgrade'; book: BookRow }
+  | { action: 'create' }
+> {
+  const { job, sourceId, sourceName, title, author, targetChapterCount } = params;
+  if (job.bookId || job.duplicatePolicy === 'keep_both') {
+    return { action: 'create' };
+  }
+
+  const existingBook =
+    (await findBookBySourceUrl(job.userId, job.sourceUrl)) ??
+    (await findBookByIdentity(job.userId, title, author));
+
+  if (!existingBook) {
+    return { action: 'create' };
+  }
+
+  // Record this alternate source URL against the existing book even if skipped.
+  await upsertBookSourceLink({
+    userId: job.userId,
+    bookId: existingBook.id,
+    sourceId,
+    sourceName,
+    sourceUrl: job.sourceUrl,
+    isPrimary: false,
+    lastChapterCount: targetChapterCount,
+    lastSyncedAt: new Date(),
+  });
+
+  if (job.duplicatePolicy === 'skip_existing' && existingBook.missingChapterCount === 0) {
+    return {
+      action: 'skip',
+      book: existingBook,
+      reason: '书库已存在完整版本（跨源去重跳过）',
+    };
+  }
+
+  if (
+    job.duplicatePolicy === 'upgrade_if_better' &&
+    existingBook.missingChapterCount === 0 &&
+    existingBook.chapterCount >= targetChapterCount
+  ) {
+    return {
+      action: 'skip',
+      book: existingBook,
+      reason: `现有版本已更完整（已有 ${existingBook.chapterCount} 章 >= 当前源 ${targetChapterCount} 章）`,
+    };
+  }
+
+  return { action: 'upgrade', book: existingBook };
 }
 
 /**
  * Claims and executes at most one pending sync job.
- * Returns the final `SyncJob` DTO if a job was processed, or `null` if the queue was empty.
+ * Returns the final `SyncJob` DTO if a job was processed, or `null` if no eligible job exists.
  */
 export async function processOneSyncJob(
   opts: ProcessOneSyncJobOptions = {},
@@ -136,12 +375,24 @@ export async function processOneSyncJob(
 
   const db = getDb();
   const downloadFn = opts.downloadBookFn ?? downloadBook;
+  const fetchTocFn = opts.fetchBookTocFn ?? fetchBookToc;
+  const shouldFetchTocSeparately = !opts.downloadBookFn || Boolean(opts.fetchBookTocFn);
   const throttleMs = opts.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS;
   const throttleChapters = opts.progressThrottleChapters ?? DEFAULT_PROGRESS_THROTTLE_CHAPTERS;
+  const heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
 
   const jobController = new AbortController();
   const onExternalAbort = (): void => {
-    jobController.abort(opts.signal?.reason ?? new Error('Worker shutting down'));
+    const reason = opts.signal?.reason;
+    if (isAbortError(reason)) {
+      jobController.abort(reason);
+    } else {
+      const abortErr = new Error(
+        reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : 'Worker shutting down',
+      );
+      abortErr.name = 'AbortError';
+      jobController.abort(abortErr);
+    }
   };
   if (opts.signal) {
     if (opts.signal.aborted) {
@@ -156,6 +407,29 @@ export async function processOneSyncJob(
   let lastFlushedCompleted = -1;
   let lastFlushedTotal = -1;
   let progressChain: Promise<void> = Promise.resolve();
+
+  const touchHeartbeat = (): void => {
+    if (cancelledInDb) return;
+    void db
+      .update(syncJobs)
+      .set({ updatedAt: new Date() })
+      .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
+      .returning({ id: syncJobs.id })
+      .then((rows) => {
+        if (rows.length === 0) {
+          cancelledInDb = true;
+          if (!jobController.signal.aborted) {
+            jobController.abort(new Error('Sync job cancelled'));
+          }
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  const heartbeatTimer =
+    heartbeatIntervalMs > 0
+      ? setInterval(touchHeartbeat, heartbeatIntervalMs)
+      : null;
 
   const flushProgress = (progress: DownloadProgress): Promise<void> => {
     progressChain = progressChain
@@ -217,12 +491,118 @@ export async function processOneSyncJob(
     const source = resolveSourceForJob(job.sourceId, job.sourceUrl, {
       customSourcesDir: opts.customSourcesDir,
     });
+    const proxy = source.proxyRequired ? config.SOURCE_PROXY_URL : undefined;
+
+    const existingChapters = await loadSyncChapters(job.id);
+    let prefetchedToc: BookTocResult | undefined;
+    let targetBookId: string | undefined = job.bookId ?? undefined;
+
+    if (shouldFetchTocSeparately) {
+      const cachedManifest = await loadSyncManifest(job.id);
+      if (cachedManifest && cachedManifest.chapters.length > 0) {
+        prefetchedToc = {
+          title: cachedManifest.title,
+          author: cachedManifest.author,
+          description: cachedManifest.description,
+          category: cachedManifest.category ?? null,
+          rawCategory: cachedManifest.rawCategory ?? null,
+          serialStatus: cachedManifest.serialStatus ?? 'unknown',
+          coverUrl: cachedManifest.coverUrl ?? null,
+          tocUrl: cachedManifest.tocUrl,
+          chapters: cachedManifest.chapters,
+        };
+      } else {
+        await onProgress({
+          totalChapters: 0,
+          completedChapters: 0,
+          fetchedChapters: 0,
+          failedChapters: 0,
+          currentChapterIndex: 0,
+          currentChapterTitle: '',
+          status: 'fetching-toc',
+        });
+
+        const toc = await fetchTocFn(source, job.sourceUrl, {
+          proxy,
+          signal: jobController.signal,
+          sourceKey: source.id,
+        });
+        if (toc.chapters.length === 0) {
+          throw new Error(`${source.name}: failed to parse TOC from ${job.sourceUrl}`);
+        }
+        prefetchedToc = toc;
+        await saveSyncManifest(job.id, {
+          title: toc.title,
+          author: toc.author,
+          description: toc.description,
+          category: toc.category,
+          rawCategory: toc.rawCategory,
+          serialStatus: toc.serialStatus,
+          coverUrl: toc.coverUrl,
+          tocUrl: toc.tocUrl,
+          chapters: toc.chapters,
+        });
+      }
+
+      const tocTitle = (job.title?.trim() || prefetchedToc.title.trim()).trim();
+      const tocAuthor = (job.author !== null && job.author.trim()
+        ? job.author.trim()
+        : prefetchedToc.author.trim());
+      const targetChapterCount =
+        job.maxChapters && job.maxChapters > 0
+          ? Math.min(prefetchedToc.chapters.length, job.maxChapters)
+          : prefetchedToc.chapters.length;
+
+      const dedup = await resolveDuplicateDecision({
+        job,
+        sourceId: source.id,
+        sourceName: source.name,
+        title: tocTitle,
+        author: tocAuthor,
+        targetChapterCount,
+      });
+
+      if (dedup.action === 'skip') {
+        const finishedAt = new Date();
+        const [skippedRow] = await db
+          .update(syncJobs)
+          .set({
+            status: 'skipped',
+            bookId: dedup.book.id,
+            title: dedup.book.title,
+            author: dedup.book.author,
+            totalChapters: targetChapterCount,
+            skippedReason: dedup.reason,
+            errorCode: null,
+            errorMessage: null,
+            errorSnippet: null,
+            nextRetryAt: null,
+            finishedAt,
+            updatedAt: finishedAt,
+          })
+          .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
+          .returning();
+        await clearSyncCache(job.id);
+        return toSyncJobDto(skippedRow ?? (await fetchSyncJobById(job.id)) ?? job);
+      }
+
+      if (dedup.action === 'upgrade') {
+        targetBookId = dedup.book.id;
+      }
+    }
 
     const downloaded = await downloadFn(source, job.sourceUrl, {
+      prefetchedToc,
+      existingChapters: existingChapters.size > 0 ? existingChapters : undefined,
       maxChapters: job.maxChapters ?? undefined,
       titleHint: job.title ?? undefined,
       authorHint: job.author ?? undefined,
+      proxy,
+      sourceKey: source.id,
       signal: jobController.signal,
+      onChapterResult: async (chapter) => {
+        await saveSyncChapter(job.id, chapter);
+      },
       onProgress,
     });
 
@@ -233,16 +613,72 @@ export async function processOneSyncJob(
       return toSyncJobDto(currentBeforeIngest ?? job);
     }
 
+    if (downloaded.fetchedChapters === 0) {
+      throw new SourceUnavailableError('所有章节抓取失败（0 章成功）');
+    }
+
     const finalTitle = (job.title?.trim() || downloaded.title.trim() || '未命名书籍').trim();
     const finalAuthor = job.author !== null ? job.author : downloaded.author;
+
+    // If separate TOC pre-check was skipped (e.g. direct mocked downloadBookFn in tests),
+    // still enforce cross-source dedup before ingestion.
+    if (!shouldFetchTocSeparately && !targetBookId) {
+      const dedup = await resolveDuplicateDecision({
+        job,
+        sourceId: source.id,
+        sourceName: source.name,
+        title: finalTitle,
+        author: finalAuthor,
+        targetChapterCount: downloaded.totalChapters,
+      });
+
+      if (dedup.action === 'skip') {
+        const finishedAt = new Date();
+        const [skippedRow] = await db
+          .update(syncJobs)
+          .set({
+            status: 'skipped',
+            bookId: dedup.book.id,
+            title: dedup.book.title,
+            author: dedup.book.author,
+            totalChapters: downloaded.totalChapters,
+            skippedReason: dedup.reason,
+            errorCode: null,
+            errorMessage: null,
+            errorSnippet: null,
+            nextRetryAt: null,
+            finishedAt,
+            updatedAt: finishedAt,
+          })
+          .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
+          .returning();
+        await clearSyncCache(job.id);
+        return toSyncJobDto(skippedRow ?? (await fetchSyncJobById(job.id)) ?? job);
+      }
+
+      if (dedup.action === 'upgrade') {
+        targetBookId = dedup.book.id;
+      }
+    }
+
+    const failedList = downloaded.chapters.filter((ch) => ch.status === 'failed');
+    const succeededIndices = downloaded.chapters
+      .filter((ch) => ch.status === 'fetched')
+      .map((ch) => ch.index);
+    const failedCount = Math.max(downloaded.failedChapters, failedList.length);
+
     const tagsToApply =
-      job.bookId && job.tagsJson.length === 0 ? undefined : job.tagsJson;
+      targetBookId && job.tagsJson.length === 0 ? undefined : job.tagsJson;
     const descriptionToApply =
       downloaded.description && downloaded.description.trim().length > 0
         ? downloaded.description
-        : job.bookId
+        : targetBookId
           ? undefined
           : null;
+
+    const categoryToApply: BookCategory | undefined = job.category
+      ? (job.category as BookCategory)
+      : (downloaded.category ?? undefined);
 
     const ingestedBook = await ingestNormalizedBook({
       userId: job.userId,
@@ -250,31 +686,109 @@ export async function processOneSyncJob(
       author: finalAuthor,
       description: descriptionToApply,
       tags: tagsToApply,
+      category: categoryToApply,
+      rawCategory: downloaded.rawCategory ?? undefined,
+      forceCategory: Boolean(job.category),
+      serialStatus: downloaded.serialStatus,
+      missingChapterCount: failedCount,
       utf8Content: downloaded.txtContent,
       originalFilename: `${finalTitle}.txt`,
       sourceId: source.id,
+      sourceName: source.name,
       sourceUrl: job.sourceUrl,
-      existingBookId: job.bookId ?? undefined,
-      onDuplicate: 'replace',
+      existingBookId: targetBookId,
+      onDuplicate: job.duplicatePolicy === 'keep_both' && !targetBookId ? 'keep' : 'replace',
     });
 
+    const now = new Date();
+
+    // Persist chapter failures & mark recovered chapters as resolved
+    for (const ch of failedList) {
+      await db
+        .insert(syncJobChapterFailures)
+        .values({
+          jobId: job.id,
+          bookId: ingestedBook.id,
+          userId: job.userId,
+          chapterIndex: ch.index,
+          chapterTitle: truncateText(ch.title || `第 ${ch.index + 1} 章`, 255),
+          chapterUrl: ch.url,
+          errorMessage: truncateText(ch.error || '章节抓取失败', MAX_ERROR_MESSAGE_LENGTH),
+          attempts: 1,
+          resolvedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [syncJobChapterFailures.jobId, syncJobChapterFailures.chapterIndex],
+          set: {
+            bookId: ingestedBook.id,
+            chapterTitle: truncateText(ch.title || `第 ${ch.index + 1} 章`, 255),
+            chapterUrl: ch.url,
+            errorMessage: truncateText(ch.error || '章节抓取失败', MAX_ERROR_MESSAGE_LENGTH),
+            attempts: sql`${syncJobChapterFailures.attempts} + 1`,
+            resolvedAt: null,
+            updatedAt: now,
+          },
+        });
+    }
+
+    if (failedCount === 0) {
+      await db
+        .update(syncJobChapterFailures)
+        .set({ resolvedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(syncJobChapterFailures.userId, job.userId),
+            isNull(syncJobChapterFailures.resolvedAt),
+            or(
+              eq(syncJobChapterFailures.jobId, job.id),
+              eq(syncJobChapterFailures.bookId, ingestedBook.id),
+            ),
+          ),
+        );
+    } else if (succeededIndices.length > 0) {
+      await db
+        .update(syncJobChapterFailures)
+        .set({ resolvedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(syncJobChapterFailures.userId, job.userId),
+            isNull(syncJobChapterFailures.resolvedAt),
+            inArray(syncJobChapterFailures.chapterIndex, succeededIndices),
+            or(
+              eq(syncJobChapterFailures.jobId, job.id),
+              eq(syncJobChapterFailures.bookId, ingestedBook.id),
+            ),
+          ),
+        );
+    }
+
+    const finalStatus: SyncJobStatus = failedCount > 0 ? 'partial_completed' : 'completed';
     const finishedAt = new Date();
     const [completedRow] = await db
       .update(syncJobs)
       .set({
-        status: 'completed',
+        status: finalStatus,
         bookId: ingestedBook.id,
         title: ingestedBook.title,
         author: ingestedBook.author,
         totalChapters: downloaded.totalChapters,
         fetchedChapters: downloaded.fetchedChapters,
-        failedChapters: downloaded.failedChapters,
+        failedChapters: failedCount,
+        errorCode: null,
         errorMessage: null,
+        errorSnippet: null,
+        nextRetryAt: null,
         finishedAt,
         updatedAt: finishedAt,
       })
       .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
       .returning();
+
+    if (failedCount === 0) {
+      await clearSyncCache(job.id);
+    }
 
     if (completedRow) {
       return toSyncJobDto(completedRow);
@@ -290,30 +804,94 @@ export async function processOneSyncJob(
       return toSyncJobDto(latest ?? job);
     }
 
-    const errorMessage =
-      opts.signal?.aborted && isAbortError(err)
-        ? '同步任务因服务停止而中断，请重新发起'
-        : toSafeErrorMessage(err);
+    // Graceful worker shutdown / interrupt: reset to pending & preserve disk checkpoint
+    const isShutdownAbort =
+      Boolean(opts.signal?.aborted) &&
+      (isAbortError(err) || err === opts.signal?.reason || err === jobController.signal.reason);
+    if (isShutdownAbort) {
+      const now = new Date();
+      const [requeuedRow] = await db
+        .update(syncJobs)
+        .set({
+          status: 'pending',
+          nextRetryAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
+        .returning();
 
-    const finishedAt = new Date();
+      opts.logger?.info?.('sync job interrupted by shutdown; requeued with checkpoint', {
+        jobId: job.id,
+      });
+
+      return toSyncJobDto(requeuedRow ?? latest ?? job);
+    }
+
+    const classified = classifySyncError(err);
+    const nextAttempt = job.attemptCount + 1;
+    const now = new Date();
+
+    if (classified.retryable && nextAttempt <= job.maxRetries) {
+      const backoffMs =
+        classified.retryAfterMs !== undefined
+          ? Math.max(1000, classified.retryAfterMs)
+          : Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, job.attemptCount));
+      const nextRetryAt = new Date(now.getTime() + backoffMs);
+
+      const [scheduledRow] = await db
+        .update(syncJobs)
+        .set({
+          status: 'pending',
+          attemptCount: nextAttempt,
+          nextRetryAt,
+          errorCode: classified.code,
+          errorMessage: classified.message,
+          errorSnippet: classified.snippet,
+          finishedAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
+        .returning();
+
+      opts.logger?.warn?.('sync job failed with retryable error; scheduled retry', {
+        jobId: job.id,
+        attempt: nextAttempt,
+        maxRetries: job.maxRetries,
+        errorCode: classified.code,
+        nextRetryAt: nextRetryAt.toISOString(),
+        error: classified.message,
+      });
+
+      return toSyncJobDto(scheduledRow ?? latest ?? job);
+    }
+
     const [failedRow] = await db
       .update(syncJobs)
       .set({
         status: 'failed',
-        errorMessage,
-        finishedAt,
-        updatedAt: finishedAt,
+        attemptCount: nextAttempt,
+        nextRetryAt: null,
+        errorCode: classified.code,
+        errorMessage: classified.message,
+        errorSnippet: classified.snippet,
+        finishedAt: now,
+        updatedAt: now,
       })
       .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
       .returning();
 
     opts.logger?.error?.('sync job failed', {
       jobId: job.id,
-      error: errorMessage,
+      attempt: nextAttempt,
+      errorCode: classified.code,
+      error: classified.message,
     });
 
     return toSyncJobDto(failedRow ?? latest ?? job);
   } finally {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+    }
     if (opts.signal) {
       opts.signal.removeEventListener('abort', onExternalAbort);
     }

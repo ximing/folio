@@ -9,15 +9,30 @@ import {
   type Book,
   type BookListQuery,
   type BookListResponse,
+  type CategoryCount,
+  type CreateSyncBatchInput,
   type CreateSyncJobInput,
+  type RetrySyncJobInput,
   type SourceSearchQuery,
   type SourceSearchResponse,
+  type SyncBatch,
+  type SyncBatchDetail,
+  type SyncBatchListResponse,
+  type SyncDuplicatePolicy,
   type SyncJob,
+  type SyncJobChapterFailure,
+  type SyncJobChapterFailureListResponse,
+  type SyncJobListQuery,
+  type SyncJobListResponse,
   type User,
 } from '@folio/dto';
 import { normalizeServerUrl } from './config.js';
 
 export type OnDuplicatePolicy = 'error' | 'replace' | 'keep';
+
+export type CreateSyncBatchRequest = Omit<CreateSyncBatchInput, 'duplicatePolicy'> & {
+  duplicatePolicy?: SyncDuplicatePolicy;
+};
 
 export interface FolioClientOptions {
   baseUrl: string;
@@ -246,11 +261,24 @@ export class FolioApiClient {
         params.set('tags', query.tags);
       }
     }
+    if (query.category !== undefined) params.set('category', query.category);
+    if (query.serialStatus !== undefined) params.set('serialStatus', query.serialStatus);
+    if (query.hasMissingChapters !== undefined) {
+      params.set('hasMissingChapters', String(query.hasMissingChapters));
+    }
     if (query.sort !== undefined) params.set('sort', query.sort);
     if (query.limit !== undefined) params.set('limit', String(query.limit));
     if (query.offset !== undefined) params.set('offset', String(query.offset));
 
     return this.requestJson<BookListResponse>('GET', '/api/books', { params });
+  }
+
+  async listCategories(): Promise<CategoryCount[]> {
+    const data = await this.requestJson<{ items: CategoryCount[] } | CategoryCount[]>(
+      'GET',
+      '/api/books/categories',
+    );
+    return Array.isArray(data) ? data : (data.items ?? []);
   }
 
   async uploadBook(input: UploadBookInput): Promise<Book> {
@@ -372,6 +400,35 @@ export class FolioApiClient {
     return this.requestJson<SourceSearchResponse>('GET', '/api/sources/search', { params });
   }
 
+  async listSyncJobs(query: Partial<SyncJobListQuery> = {}): Promise<SyncJobListResponse> {
+    const params = new URLSearchParams();
+    if (query.status !== undefined) params.set('status', query.status);
+    if (query.sourceId !== undefined && query.sourceId !== '') params.set('sourceId', query.sourceId);
+    if (query.batchId !== undefined && query.batchId !== '') params.set('batchId', query.batchId);
+    if (query.page !== undefined) params.set('page', String(query.page));
+    if (query.pageSize !== undefined) params.set('pageSize', String(query.pageSize));
+
+    const data = await this.requestJson<SyncJobListResponse | SyncJob[]>(
+      'GET',
+      '/api/sources/sync-jobs',
+      { params },
+    );
+    if (Array.isArray(data)) {
+      return {
+        items: data,
+        total: data.length,
+        page: query.page ?? 1,
+        pageSize: query.pageSize ?? Math.max(data.length, 50),
+      };
+    }
+    return {
+      items: data.items ?? [],
+      total: data.total ?? (data.items?.length ?? 0),
+      page: data.page ?? query.page ?? 1,
+      pageSize: data.pageSize ?? query.pageSize ?? 50,
+    };
+  }
+
   async createSyncJob(input: CreateSyncJobInput): Promise<SyncJob> {
     const data = await this.requestJson<SyncJob | { job: SyncJob }>(
       'POST',
@@ -396,5 +453,58 @@ export class FolioApiClient {
       return data.job;
     }
     return data as SyncJob;
+  }
+
+  async listSyncJobFailures(jobId: string): Promise<SyncJobChapterFailure[]> {
+    const data = await this.requestJson<
+      SyncJobChapterFailureListResponse | SyncJobChapterFailure[]
+    >('GET', `/api/sources/sync-jobs/${encodeURIComponent(jobId)}/failures`);
+    return Array.isArray(data) ? data : (data.items ?? []);
+  }
+
+  async retrySyncJob(jobId: string, input: Partial<RetrySyncJobInput> = {}): Promise<SyncJob> {
+    const payload: RetrySyncJobInput = {
+      mode: input.mode ?? 'resume',
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
+      ...(input.url ? { url: input.url } : {}),
+    };
+    const data = await this.requestJson<SyncJob | { job: SyncJob }>(
+      'POST',
+      `/api/sources/sync-jobs/${encodeURIComponent(jobId)}/retry`,
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+    if (data && typeof data === 'object' && 'job' in data && data.job) {
+      return data.job;
+    }
+    return data as SyncJob;
+  }
+
+  async createSyncBatch(input: CreateSyncBatchRequest): Promise<SyncBatchDetail> {
+    const payload: CreateSyncBatchInput = {
+      ...input,
+      duplicatePolicy: input.duplicatePolicy ?? 'upgrade_if_better',
+    };
+    return this.requestJson<SyncBatchDetail>('POST', '/api/sources/sync-batches', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async listSyncBatches(): Promise<SyncBatch[]> {
+    const data = await this.requestJson<SyncBatchListResponse | SyncBatch[]>(
+      'GET',
+      '/api/sources/sync-batches',
+    );
+    return Array.isArray(data) ? data : (data.items ?? []);
+  }
+
+  async getSyncBatch(batchId: string): Promise<SyncBatchDetail> {
+    return this.requestJson<SyncBatchDetail>(
+      'GET',
+      `/api/sources/sync-batches/${encodeURIComponent(batchId)}`,
+    );
   }
 }

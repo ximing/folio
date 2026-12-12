@@ -320,4 +320,116 @@ describe('FolioApiClient', () => {
       `https://folio.example.com/api/sources/sync-jobs/${jobPayload.id}`,
     );
   });
+
+  it('supports category/serialStatus listBooks filters, listCategories, paginated sync jobs, retry, failures, and batches', async () => {
+    const jobItem = {
+      id: '33333333-3333-4333-8333-333333333333',
+      userId: '11111111-1111-4111-8111-111111111111',
+      bookId: '22222222-2222-4222-8222-222222222222',
+      batchId: '66666666-6666-4666-8666-666666666666',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      sourceUrl: 'https://source.example.com/book/1',
+      title: '诡秘之主',
+      author: '爱潜水的乌贼',
+      tags: [],
+      status: 'partial_completed' as const,
+      duplicatePolicy: 'upgrade_if_better' as const,
+      maxChapters: null,
+      totalChapters: 50,
+      fetchedChapters: 48,
+      failedChapters: 2,
+      attemptCount: 1,
+      maxRetries: 3,
+      nextRetryAt: null,
+      errorCode: 'http_5xx' as const,
+      errorMessage: 'partial failure',
+      errorSnippet: null,
+      skippedReason: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+
+    const batchDetail = {
+      id: '66666666-6666-4666-8666-666666666666',
+      userId: '11111111-1111-4111-8111-111111111111',
+      name: 'batch',
+      totalItems: 1,
+      queuedCount: 1,
+      pendingCount: 1,
+      runningCount: 0,
+      completedCount: 0,
+      partialCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      unresolvedItems: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      jobs: [jobItem],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [], total: 0, limit: 24, offset: 0 }))
+      .mockResolvedValueOnce(jsonResponse({ items: [{ category: '玄幻奇幻', count: 3 }] }))
+      .mockResolvedValueOnce(jsonResponse({ items: [jobItem], total: 15, page: 2, pageSize: 10 }))
+      .mockResolvedValueOnce(jsonResponse({ items: [] }))
+      .mockResolvedValueOnce(jsonResponse({ ...jobItem, status: 'pending' }))
+      .mockResolvedValueOnce(jsonResponse(batchDetail, 201))
+      .mockResolvedValueOnce(jsonResponse({ items: [batchDetail] }))
+      .mockResolvedValueOnce(jsonResponse(batchDetail));
+
+    const client = new FolioApiClient({
+      baseUrl: 'https://folio.example.com',
+      apiKey: 'flo_key',
+      fetchImpl: fetchMock,
+    });
+
+    await client.listBooks({
+      category: '玄幻奇幻',
+      serialStatus: 'ongoing',
+      hasMissingChapters: true,
+    });
+    const booksUrl = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(booksUrl.searchParams.get('category')).toBe('玄幻奇幻');
+    expect(booksUrl.searchParams.get('serialStatus')).toBe('ongoing');
+    expect(booksUrl.searchParams.get('hasMissingChapters')).toBe('true');
+
+    const cats = await client.listCategories();
+    expect(cats).toEqual([{ category: '玄幻奇幻', count: 3 }]);
+
+    const jobsPage = await client.listSyncJobs({ status: 'partial_completed', page: 2, pageSize: 10 });
+    expect(jobsPage.total).toBe(15);
+    expect(jobsPage.items).toHaveLength(1);
+    const jobsUrl = new URL(String(fetchMock.mock.calls[2]![0]));
+    expect(jobsUrl.searchParams.get('status')).toBe('partial_completed');
+    expect(jobsUrl.searchParams.get('page')).toBe('2');
+    expect(jobsUrl.searchParams.get('pageSize')).toBe('10');
+
+    const failures = await client.listSyncJobFailures(jobItem.id);
+    expect(failures).toEqual([]);
+
+    const retried = await client.retrySyncJob(jobItem.id, {
+      mode: 'failed_chapters_only',
+      url: 'https://source.example.com/book/1',
+    });
+    expect(retried.status).toBe('pending');
+    expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
+      mode: 'failed_chapters_only',
+      url: 'https://source.example.com/book/1',
+    });
+
+    const createdBatch = await client.createSyncBatch({
+      items: [{ url: 'https://source.example.com/book/1' }],
+    });
+    expect(createdBatch.id).toBe(batchDetail.id);
+
+    const batches = await client.listSyncBatches();
+    expect(batches).toHaveLength(1);
+
+    const fetchedBatch = await client.getSyncBatch(batchDetail.id);
+    expect(fetchedBatch.jobs).toHaveLength(1);
+  });
 });

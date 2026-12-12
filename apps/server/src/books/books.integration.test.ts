@@ -1,6 +1,7 @@
 import type {
   Book,
   BookListResponse,
+  CategoryCount,
   ChapterDetail,
   ChapterListResponse,
   InBookSearchResponse,
@@ -310,16 +311,35 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     expect(dlRes.headers['content-disposition']).toContain('attachment;');
     expect(dlRes.body).toContain('塔罗会');
 
-    // 9. PATCH metadata & tags
+    // 9. PATCH metadata, tags, category & serialStatus + GET /api/books/categories
     const patchRes = await app.inject({
       method: 'PATCH',
       url: `/api/books/${book1.id}`,
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { title: '仙逆（精校版）', tags: ['仙侠', '经典'] },
+      payload: {
+        title: '仙逆（精校版）',
+        tags: ['仙侠', '经典'],
+        category: '仙侠修真',
+        serialStatus: 'completed',
+      },
     });
     expect(patchRes.statusCode).toBe(200);
-    expect(patchRes.json<Book>().title).toBe('仙逆（精校版）');
-    expect(patchRes.json<Book>().tags.sort()).toEqual(['仙侠', '经典'].sort());
+    const patchedBook = patchRes.json<Book>();
+    expect(patchedBook.title).toBe('仙逆（精校版）');
+    expect(patchedBook.tags.sort()).toEqual(['仙侠', '经典'].sort());
+    expect(patchedBook.category).toBe('仙侠修真');
+    expect(patchedBook.categoryLocked).toBe(true);
+    expect(patchedBook.serialStatus).toBe('completed');
+
+    const categoriesRes = await app.inject({
+      method: 'GET',
+      url: '/api/books/categories',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(categoriesRes.statusCode).toBe(200);
+    const categoryItems = categoriesRes.json<{ items: CategoryCount[] }>().items;
+    expect(categoryItems.find((c) => c.category === '仙侠修真')?.count).toBe(1);
+    expect(categoryItems.find((c) => c.category === 'uncategorized')?.count).toBe(1);
 
     // 10. Multi-user isolation: User B gets 404 on User A's book & sees empty list
     const listB = await app.inject({

@@ -1,16 +1,27 @@
-import { createSyncJobInputSchema, sourceSearchQuerySchema } from '@folio/dto';
+import {
+  createSyncBatchInputSchema,
+  createSyncJobInputSchema,
+  retrySyncJobInputSchema,
+  sourceSearchQuerySchema,
+  syncJobListQuerySchema,
+} from '@folio/dto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../auth/authenticate.js';
 import { listAvailableSources, searchAcrossSources } from './sources.service.js';
 import {
   cancelSyncJob,
+  createSyncBatch,
   createSyncJob,
+  getSyncBatch,
   getSyncJob,
+  listSyncBatches,
+  listSyncJobFailures,
   listSyncJobs,
+  retrySyncJob,
 } from './sync-jobs.service.js';
 
-const syncJobIdParamsSchema = z.object({ id: z.string().uuid() });
+const uuidIdParamsSchema = z.object({ id: z.string().uuid() });
 
 export function registerSourceRoutes(app: FastifyInstance): void {
   const auth = { preHandler: [app.authenticate] };
@@ -25,7 +36,8 @@ export function registerSourceRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/sources/sync-jobs', auth, async (req) => {
-    return listSyncJobs(requireUser(req).id);
+    const query = syncJobListQuerySchema.parse(req.query ?? {});
+    return listSyncJobs(requireUser(req).id, query);
   });
 
   app.post('/api/sources/sync-jobs', auth, async (req, reply) => {
@@ -35,12 +47,38 @@ export function registerSourceRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/sources/sync-jobs/:id', auth, async (req) => {
-    const { id } = syncJobIdParamsSchema.parse(req.params);
+    const { id } = uuidIdParamsSchema.parse(req.params);
     return getSyncJob(requireUser(req).id, id);
   });
 
   app.post('/api/sources/sync-jobs/:id/cancel', auth, async (req) => {
-    const { id } = syncJobIdParamsSchema.parse(req.params);
+    const { id } = uuidIdParamsSchema.parse(req.params);
     return cancelSyncJob(requireUser(req).id, id);
+  });
+
+  app.post('/api/sources/sync-jobs/:id/retry', auth, async (req) => {
+    const { id } = uuidIdParamsSchema.parse(req.params);
+    const input = retrySyncJobInputSchema.parse(req.body ?? {});
+    return retrySyncJob(requireUser(req).id, id, input);
+  });
+
+  app.get('/api/sources/sync-jobs/:id/failures', auth, async (req) => {
+    const { id } = uuidIdParamsSchema.parse(req.params);
+    return listSyncJobFailures(requireUser(req).id, id);
+  });
+
+  app.post('/api/sources/sync-batches', auth, async (req, reply) => {
+    const input = createSyncBatchInputSchema.parse(req.body ?? {});
+    const batch = await createSyncBatch(requireUser(req).id, input);
+    return reply.code(201).send(batch);
+  });
+
+  app.get('/api/sources/sync-batches', auth, async (req) => {
+    return listSyncBatches(requireUser(req).id);
+  });
+
+  app.get('/api/sources/sync-batches/:id', auth, async (req) => {
+    const { id } = uuidIdParamsSchema.parse(req.params);
+    return getSyncBatch(requireUser(req).id, id);
   });
 }

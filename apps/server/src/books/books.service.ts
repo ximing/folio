@@ -1,8 +1,15 @@
 import {
+  BOOK_CATEGORIES,
+  BOOK_SERIAL_STATUSES,
   tagsArraySchema,
   type Book,
+  type BookCategory,
+  type BookDetail,
   type BookListQuery,
   type BookListResponse,
+  type BookSerialStatus,
+  type BookSourceLink,
+  type CategoryCount,
   type ChapterDetail,
   type ChapterListResponse,
   type ConfirmCoverInput,
@@ -10,21 +17,26 @@ import {
   type CoverPresignResponse,
   type InBookSearchResponse,
   type ReadingProgress,
+  type SyncJobChapterFailureListResponse,
   type TagCount,
   type UpdateBookInput,
   type UpdateReadingProgressInput,
 } from '@folio/dto';
+import { normalizeBookAuthor, normalizeBookTitle } from '@folio/source-engine';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
   bookChapters,
   books,
+  bookSources,
   bookTags,
   readingProgress,
+  syncJobChapterFailures,
   type BookRow,
+  type BookSourceRow,
   type ReadingProgressRow,
 } from '../db/schema.js';
 import { AppError } from '../errors.js';
@@ -63,9 +75,15 @@ export interface IngestNormalizedBookInput {
   author?: string;
   description?: string | null;
   tags?: string[];
+  category?: BookCategory | null;
+  rawCategory?: string | null;
+  forceCategory?: boolean;
+  serialStatus?: BookSerialStatus;
+  missingChapterCount?: number;
   utf8Content: string;
   originalFilename?: string | null;
   sourceId?: string | null;
+  sourceName?: string | null;
   sourceUrl?: string | null;
   existingBookId?: string;
   onDuplicate?: OnDuplicatePolicy;
@@ -73,6 +91,31 @@ export interface IngestNormalizedBookInput {
 }
 
 const CHAPTER_INSERT_BATCH = 500;
+const BOOK_CATEGORY_SET = new Set<string>(BOOK_CATEGORIES);
+const BOOK_SERIAL_STATUS_SET = new Set<string>(BOOK_SERIAL_STATUSES);
+
+function toBookCategory(value: string | null | undefined): BookCategory | null {
+  if (!value) return null;
+  return BOOK_CATEGORY_SET.has(value) ? (value as BookCategory) : null;
+}
+
+function toBookSerialStatus(value: string | null | undefined): BookSerialStatus {
+  if (!value) return 'unknown';
+  return BOOK_SERIAL_STATUS_SET.has(value) ? (value as BookSerialStatus) : 'unknown';
+}
+
+function toBookSourceLinkDto(row: BookSourceRow): BookSourceLink {
+  return {
+    id: row.id,
+    sourceId: row.sourceId ?? null,
+    sourceName: row.sourceName ?? null,
+    sourceUrl: row.sourceUrl,
+    isPrimary: row.isPrimary,
+    lastChapterCount: row.lastChapterCount ?? null,
+    lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
@@ -99,6 +142,7 @@ async function toBookDto(
   row: BookRow,
   tags: string[],
   progress: ReadingProgress | null | undefined,
+  sources?: BookSourceLink[],
 ): Promise<Book> {
   const coverUrl = await signCoverUrl(row.coverKey ?? null);
   return {
@@ -117,13 +161,128 @@ async function toBookDto(
     coverKey: row.coverKey ?? null,
     coverUrl,
     tags,
+    category: toBookCategory(row.category),
+    rawCategory: row.rawCategory ?? null,
+    categoryLocked: row.categoryLocked,
+    serialStatus: toBookSerialStatus(row.serialStatus),
+    missingChapterCount: row.missingChapterCount,
     sourceId: row.sourceId ?? null,
     sourceUrl: row.sourceUrl ?? null,
     lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+    ...(sources !== undefined ? { sources } : {}),
     ...(progress !== undefined ? { readingProgress: progress } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+async function loadSourcesForBook(bookId: string): Promise<BookSourceLink[]> {
+  const rows = await getDb()
+    .select()
+    .from(bookSources)
+    .where(eq(bookSources.bookId, bookId))
+    .orderBy(desc(bookSources.isPrimary), desc(bookSources.lastSyncedAt), asc(bookSources.createdAt));
+  return rows.map(toBookSourceLinkDto);
+}
+
+export async function findBookBySourceUrl(
+  userId: string,
+  sourceUrl: string,
+): Promise<BookRow | null> {
+  const trimmed = sourceUrl.trim();
+  if (!trimmed) return null;
+  const db = getDb();
+  const [linked] = await db
+    .select({ book: books })
+    .from(bookSources)
+    .innerJoin(books, eq(bookSources.bookId, books.id))
+    .where(and(eq(bookSources.userId, userId), eq(bookSources.sourceUrl, trimmed)))
+    .limit(1);
+  if (linked) return linked.book;
+
+  const [direct] = await db
+    .select()
+    .from(books)
+    .where(and(eq(books.userId, userId), eq(books.sourceUrl, trimmed)))
+    .limit(1);
+  return direct ?? null;
+}
+
+export async function findBookByIdentity(
+  userId: string,
+  title: string,
+  author: string,
+): Promise<BookRow | null> {
+  const normTitle = truncateText(normalizeBookTitle(title), 200);
+  const normAuthor = truncateText(normalizeBookAuthor(author), 120);
+  if (!normTitle || !normAuthor) {
+    return null;
+  }
+
+  const [matched] = await getDb()
+    .select()
+    .from(books)
+    .where(
+      and(
+        eq(books.userId, userId),
+        eq(books.normTitle, normTitle),
+        eq(books.normAuthor, normAuthor),
+      ),
+    )
+    .orderBy(desc(books.chapterCount), desc(books.updatedAt))
+    .limit(1);
+
+  return matched ?? null;
+}
+
+export async function upsertBookSourceLink(params: {
+  userId: string;
+  bookId: string;
+  sourceId?: string | null;
+  sourceName?: string | null;
+  sourceUrl: string;
+  isPrimary?: boolean;
+  lastChapterCount?: number | null;
+  lastSyncedAt?: Date | null;
+}): Promise<void> {
+  const trimmedUrl = params.sourceUrl.trim();
+  if (!trimmedUrl) return;
+  const db = getDb();
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    if (params.isPrimary) {
+      await tx
+        .update(bookSources)
+        .set({ isPrimary: false })
+        .where(and(eq(bookSources.bookId, params.bookId), ne(bookSources.sourceUrl, trimmedUrl)));
+    }
+    await tx
+      .insert(bookSources)
+      .values({
+        bookId: params.bookId,
+        userId: params.userId,
+        sourceId: params.sourceId ?? null,
+        sourceName: params.sourceName ?? null,
+        sourceUrl: trimmedUrl,
+        isPrimary: params.isPrimary ?? false,
+        lastChapterCount: params.lastChapterCount ?? null,
+        lastSyncedAt: params.lastSyncedAt ?? now,
+        createdAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [bookSources.userId, bookSources.sourceUrl],
+        set: {
+          bookId: params.bookId,
+          ...(params.sourceId !== undefined ? { sourceId: params.sourceId } : {}),
+          ...(params.sourceName !== undefined ? { sourceName: params.sourceName } : {}),
+          ...(params.isPrimary ? { isPrimary: true } : {}),
+          ...(params.lastChapterCount !== undefined
+            ? { lastChapterCount: params.lastChapterCount }
+            : {}),
+          lastSyncedAt: params.lastSyncedAt ?? now,
+        },
+      });
+  });
 }
 
 async function getOwnedBookRow(userId: string, bookId: string): Promise<BookRow> {
@@ -253,11 +412,39 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
           input.description !== undefined ? input.description : targetBook.description;
         const nextCoverKey = uploadedCoverKey ?? targetBook.coverKey;
 
+        let nextCategory = targetBook.category;
+        let nextCategoryLocked = targetBook.categoryLocked;
+        if (input.category !== undefined) {
+          if (input.forceCategory) {
+            nextCategory = input.category;
+            nextCategoryLocked = input.category !== null;
+          } else if (!targetBook.categoryLocked && input.category !== null) {
+            nextCategory = input.category;
+          }
+        }
+
+        const nextRawCategory =
+          input.rawCategory !== undefined && input.rawCategory !== null && input.rawCategory.trim()
+            ? truncateText(input.rawCategory, 64)
+            : targetBook.rawCategory;
+
+        const nextSerialStatus =
+          input.serialStatus && input.serialStatus !== 'unknown'
+            ? input.serialStatus
+            : targetBook.serialStatus;
+
+        const nextMissingChapterCount =
+          input.missingChapterCount !== undefined
+            ? Math.max(0, Math.floor(input.missingChapterCount))
+            : targetBook.missingChapterCount;
+
         const [updated] = await tx
           .update(books)
           .set({
             title: nextTitle,
             author: nextAuthor,
+            normTitle: truncateText(normalizeBookTitle(nextTitle), 200),
+            normAuthor: truncateText(normalizeBookAuthor(nextAuthor), 120),
             description: nextDescription,
             fileRelPath,
             originalFilename:
@@ -269,6 +456,11 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             chapterCount: parsedChapters.length,
             contentSha256,
             coverKey: nextCoverKey,
+            category: nextCategory,
+            rawCategory: nextRawCategory,
+            categoryLocked: nextCategoryLocked,
+            serialStatus: nextSerialStatus,
+            missingChapterCount: nextMissingChapterCount,
             sourceId: input.sourceId !== undefined ? input.sourceId : targetBook.sourceId,
             sourceUrl: input.sourceUrl !== undefined ? input.sourceUrl : targetBook.sourceUrl,
             lastSyncedAt: isSourceSync ? now : targetBook.lastSyncedAt,
@@ -285,6 +477,8 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             userId: input.userId,
             title: resolvedTitle,
             author: resolvedAuthor,
+            normTitle: truncateText(normalizeBookTitle(resolvedTitle), 200),
+            normAuthor: truncateText(normalizeBookAuthor(resolvedAuthor), 120),
             description: input.description ?? null,
             format: 'txt',
             visibility: 'private',
@@ -295,6 +489,14 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             chapterCount: parsedChapters.length,
             contentSha256,
             coverKey: uploadedCoverKey,
+            category: input.category ?? null,
+            rawCategory:
+              input.rawCategory && input.rawCategory.trim()
+                ? truncateText(input.rawCategory, 64)
+                : null,
+            categoryLocked: Boolean(input.forceCategory && input.category !== null && input.category !== undefined),
+            serialStatus: input.serialStatus ?? 'unknown',
+            missingChapterCount: Math.max(0, Math.floor(input.missingChapterCount ?? 0)),
             sourceId: input.sourceId ?? null,
             sourceUrl: input.sourceUrl ?? null,
             lastSyncedAt: isSourceSync ? now : null,
@@ -306,6 +508,39 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
       }
 
       if (!row) throw AppError.of(500, 'INTERNAL_ERROR');
+
+      // Upsert primary book_sources link when sourceUrl is provided
+      const trimmedSourceUrl = input.sourceUrl?.trim();
+      if (trimmedSourceUrl) {
+        await tx
+          .update(bookSources)
+          .set({ isPrimary: false })
+          .where(and(eq(bookSources.bookId, bookId), ne(bookSources.sourceUrl, trimmedSourceUrl)));
+        await tx
+          .insert(bookSources)
+          .values({
+            bookId,
+            userId: input.userId,
+            sourceId: input.sourceId ?? null,
+            sourceName: input.sourceName ?? null,
+            sourceUrl: trimmedSourceUrl,
+            isPrimary: true,
+            lastChapterCount: parsedChapters.length,
+            lastSyncedAt: now,
+            createdAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [bookSources.userId, bookSources.sourceUrl],
+            set: {
+              bookId,
+              sourceId: input.sourceId ?? null,
+              ...(input.sourceName !== undefined ? { sourceName: input.sourceName } : {}),
+              isPrimary: true,
+              lastChapterCount: parsedChapters.length,
+              lastSyncedAt: now,
+            },
+          });
+      }
 
       // Replace chapters in chunks
       await tx.delete(bookChapters).where(eq(bookChapters.bookId, bookId));
@@ -406,6 +641,7 @@ export async function uploadBookFromBuffer(input: {
   author?: string;
   description?: string | null;
   tags?: string[];
+  category?: BookCategory;
   onDuplicate?: OnDuplicatePolicy;
   cover?: { buffer: Buffer; contentType: string } | null;
 }): Promise<Book> {
@@ -429,6 +665,8 @@ export async function uploadBookFromBuffer(input: {
     author: input.author,
     description: input.description,
     tags: input.tags,
+    category: input.category,
+    forceCategory: input.category !== undefined,
     utf8Content: decoded.text,
     originalFilename: input.originalFilename ?? null,
     onDuplicate: input.onDuplicate,
@@ -500,6 +738,22 @@ export async function listBooks(
           AND ${bookTags.tagLower} = ${tagLower}
       )`,
     );
+  }
+
+  if (query.category === 'uncategorized') {
+    conditions.push(isNull(books.category));
+  } else if (query.category) {
+    conditions.push(eq(books.category, query.category));
+  }
+
+  if (query.serialStatus) {
+    conditions.push(eq(books.serialStatus, query.serialStatus));
+  }
+
+  if (query.hasMissingChapters === true) {
+    conditions.push(gt(books.missingChapterCount, 0));
+  } else if (query.hasMissingChapters === false) {
+    conditions.push(eq(books.missingChapterCount, 0));
   }
 
   const whereClause = and(...conditions);
@@ -582,13 +836,74 @@ export async function listUserTags(userId: string): Promise<TagCount[]> {
   }));
 }
 
-export async function getBookDetail(userId: string, bookId: string): Promise<Book> {
+export async function listUserCategories(userId: string): Promise<CategoryCount[]> {
+  const rows = await getDb()
+    .select({
+      category: books.category,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(books)
+    .where(eq(books.userId, userId))
+    .groupBy(books.category)
+    .orderBy(sql`count(*) DESC`, asc(books.category));
+
+  return rows.map((row) => ({
+    category: row.category ?? 'uncategorized',
+    count: Number(row.count),
+  }));
+}
+
+export async function getBookDetail(userId: string, bookId: string): Promise<BookDetail> {
   const row = await getOwnedBookRow(userId, bookId);
-  const [tagsMap, progressMap] = await Promise.all([
+  const [tagsMap, progressMap, sources] = await Promise.all([
     loadTagsForBooks([row.id]),
     loadProgressForBooks(userId, [row.id]),
+    loadSourcesForBook(row.id),
   ]);
-  return toBookDto(row, tagsMap.get(row.id) ?? [], progressMap.get(row.id) ?? null);
+  const dto = await toBookDto(
+    row,
+    tagsMap.get(row.id) ?? [],
+    progressMap.get(row.id) ?? null,
+    sources,
+  );
+  return {
+    ...dto,
+    sources,
+  };
+}
+
+export async function listBookMissingChapters(
+  userId: string,
+  bookId: string,
+): Promise<SyncJobChapterFailureListResponse> {
+  await getOwnedBookRow(userId, bookId);
+  const rows = await getDb()
+    .select()
+    .from(syncJobChapterFailures)
+    .where(
+      and(
+        eq(syncJobChapterFailures.bookId, bookId),
+        eq(syncJobChapterFailures.userId, userId),
+        isNull(syncJobChapterFailures.resolvedAt),
+      ),
+    )
+    .orderBy(asc(syncJobChapterFailures.chapterIndex));
+
+  return {
+    items: rows.map((row) => ({
+      id: Number(row.id),
+      jobId: row.jobId,
+      bookId: row.bookId ?? null,
+      chapterIndex: row.chapterIndex,
+      chapterTitle: row.chapterTitle,
+      chapterUrl: row.chapterUrl,
+      errorMessage: row.errorMessage,
+      attempts: row.attempts,
+      resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    })),
+  };
 }
 
 export async function updateBook(
@@ -601,9 +916,24 @@ export async function updateBook(
 
   const updated = await getDb().transaction(async (tx) => {
     const patch: Partial<typeof books.$inferInsert> = { updatedAt: now };
-    if (input.title !== undefined) patch.title = truncateText(input.title, 200);
-    if (input.author !== undefined) patch.author = truncateText(input.author, 120);
+    if (input.title !== undefined) {
+      const nextTitle = truncateText(input.title, 200);
+      patch.title = nextTitle;
+      patch.normTitle = truncateText(normalizeBookTitle(nextTitle), 200);
+    }
+    if (input.author !== undefined) {
+      const nextAuthor = truncateText(input.author, 120);
+      patch.author = nextAuthor;
+      patch.normAuthor = truncateText(normalizeBookAuthor(nextAuthor), 120);
+    }
     if (input.description !== undefined) patch.description = input.description;
+    if (input.category !== undefined) {
+      patch.category = input.category;
+      patch.categoryLocked = input.category !== null;
+    }
+    if (input.serialStatus !== undefined) {
+      patch.serialStatus = input.serialStatus;
+    }
 
     const [row] = await tx
       .update(books)

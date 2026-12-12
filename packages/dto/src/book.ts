@@ -7,6 +7,39 @@ export type BookFormat = z.infer<typeof bookFormatSchema>;
 export const bookVisibilitySchema = z.enum(['private', 'public']);
 export type BookVisibility = z.infer<typeof bookVisibilitySchema>;
 
+export const BOOK_CATEGORIES = [
+  '玄幻奇幻',
+  '仙侠修真',
+  '都市现实',
+  '科幻未来',
+  '历史军事',
+  '悬疑灵异',
+  '游戏竞技',
+  '武侠',
+  '轻小说',
+  '言情女频',
+  '传统文学',
+  '其他',
+] as const;
+export const bookCategorySchema = z.enum(BOOK_CATEGORIES);
+export type BookCategory = z.infer<typeof bookCategorySchema>;
+
+export const BOOK_SERIAL_STATUSES = ['ongoing', 'completed', 'unknown'] as const;
+export const bookSerialStatusSchema = z.enum(BOOK_SERIAL_STATUSES);
+export type BookSerialStatus = z.infer<typeof bookSerialStatusSchema>;
+
+export const bookSourceLinkSchema = z.object({
+  id: z.string().uuid(),
+  sourceId: z.string().nullable(),
+  sourceName: z.string().nullable(),
+  sourceUrl: z.string(),
+  isPrimary: z.boolean(),
+  lastChapterCount: z.number().int().nonnegative().nullable(),
+  lastSyncedAt: isoDateSchema.nullable(),
+  createdAt: isoDateSchema,
+});
+export type BookSourceLink = z.infer<typeof bookSourceLinkSchema>;
+
 export const tagNameSchema = z
   .string()
   .trim()
@@ -53,14 +86,25 @@ export const bookSchema = z.object({
   coverKey: z.string().nullable(),
   coverUrl: z.string().url().nullable(),
   tags: z.array(z.string()),
+  category: bookCategorySchema.nullable(),
+  rawCategory: z.string().nullable(),
+  categoryLocked: z.boolean(),
+  serialStatus: bookSerialStatusSchema,
+  missingChapterCount: z.number().int().nonnegative(),
   sourceId: z.string().nullable(),
   sourceUrl: z.string().nullable(),
   lastSyncedAt: isoDateSchema.nullable(),
+  sources: z.array(bookSourceLinkSchema).optional(),
   readingProgress: readingProgressSchema.nullable().optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
 export type Book = z.infer<typeof bookSchema>;
+
+export const bookDetailSchema = bookSchema.extend({
+  sources: z.array(bookSourceLinkSchema).default([]),
+});
+export type BookDetail = z.infer<typeof bookDetailSchema>;
 
 export const bookSortSchema = z.enum([
   'updated_desc',
@@ -76,6 +120,12 @@ export const bookListQuerySchema = z.object({
   author: z.string().trim().max(120).optional(),
   tag: z.string().trim().max(32).optional(),
   tags: z.union([z.string(), z.array(z.string())]).optional(),
+  category: z.union([bookCategorySchema, z.literal('uncategorized')]).optional(),
+  serialStatus: bookSerialStatusSchema.optional(),
+  hasMissingChapters: z.preprocess(
+    (v) => (v === 'true' ? true : v === 'false' ? false : v),
+    z.boolean().optional(),
+  ),
   sort: bookSortSchema.default('updated_desc'),
   limit: z.coerce.number().int().min(1).max(100).default(24),
   offset: z.coerce.number().int().min(0).default(0),
@@ -95,6 +145,8 @@ export const updateBookInputSchema = z.object({
   author: z.string().trim().max(120).optional(),
   description: z.string().trim().max(4000).nullable().optional(),
   tags: tagsArraySchema.optional(),
+  category: bookCategorySchema.nullable().optional(),
+  serialStatus: bookSerialStatusSchema.optional(),
 });
 export type UpdateBookInput = z.infer<typeof updateBookInputSchema>;
 
@@ -160,6 +212,12 @@ export const tagCountSchema = z.object({
   count: z.number().int().nonnegative(),
 });
 export type TagCount = z.infer<typeof tagCountSchema>;
+
+export const categoryCountSchema = z.object({
+  category: z.string(),
+  count: z.number().int().nonnegative(),
+});
+export type CategoryCount = z.infer<typeof categoryCountSchema>;
 
 export const coverPresignInputSchema = z.object({
   contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),

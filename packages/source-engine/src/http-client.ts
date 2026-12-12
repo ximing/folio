@@ -10,17 +10,238 @@ export const DEFAULT_RETRIES = 2;
 export const DEFAULT_RETRY_DELAY = 0.5;
 export const DEFAULT_BUDGET = 12;
 export const DEFAULT_DELAY = 0.3;
+export const DEFAULT_JITTER_RATIO = 0.2;
+export const DEFAULT_CIRCUIT_THRESHOLD = 10;
+export const DEFAULT_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
+export const DEFAULT_MAX_BACKOFF_MULTIPLIER = 4;
 
 export const RETRY_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
+const BACKOFF_STATUS_CODES = new Set([429, 502, 503]);
 
 export class SourceUnavailableError extends Error {
   readonly statusCode?: number;
+  readonly responseSnippet?: string;
 
-  constructor(message: string, options?: { statusCode?: number; cause?: unknown }) {
+  constructor(
+    message: string,
+    options?: {
+      statusCode?: number;
+      responseSnippet?: string;
+      cause?: unknown;
+    },
+  ) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = 'SourceUnavailableError';
     this.statusCode = options?.statusCode;
+    this.responseSnippet = options?.responseSnippet;
   }
+}
+
+export class SourceCircuitOpenError extends SourceUnavailableError {
+  readonly sourceKey: string;
+  readonly retryAfterMs: number;
+
+  constructor(sourceKey: string, retryAfterMs: number) {
+    const retrySec = Math.max(1, Math.ceil(retryAfterMs / 1000));
+    super(`Source "${sourceKey}" circuit open; retry after ${retrySec}s`, {
+      statusCode: 503,
+    });
+    this.name = 'SourceCircuitOpenError';
+    this.sourceKey = sourceKey;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export class SourceRateLimitedError extends SourceUnavailableError {
+  readonly consecutiveFailures: number;
+
+  constructor(
+    message: string,
+    options?: {
+      consecutiveFailures?: number;
+      statusCode?: number;
+      responseSnippet?: string;
+      cause?: unknown;
+    },
+  ) {
+    super(message, {
+      statusCode: options?.statusCode ?? 429,
+      responseSnippet: options?.responseSnippet,
+      cause: options?.cause,
+    });
+    this.name = 'SourceRateLimitedError';
+    this.consecutiveFailures = options?.consecutiveFailures ?? 0;
+  }
+}
+
+export interface SourceRateLimiterOptions {
+  jitterRatio?: number;
+  circuitThreshold?: number;
+  circuitCooldownMs?: number;
+  maxBackoffMultiplier?: number;
+  successesToDecay?: number;
+}
+
+export class SourceRateLimiter {
+  readonly key: string;
+  readonly jitterRatio: number;
+  readonly circuitThreshold: number;
+  readonly circuitCooldownMs: number;
+  readonly maxBackoffMultiplier: number;
+  readonly successesToDecay: number;
+
+  private nextAllowedAt = 0;
+  private nextSearchAllowedAt = 0;
+  private backoffMultiplier = 1;
+  private consecutiveFailures = 0;
+  private consecutiveSuccesses = 0;
+  private circuitOpenUntil = 0;
+
+  constructor(key: string, options: SourceRateLimiterOptions = {}) {
+    this.key = key;
+    this.jitterRatio = Math.max(0, Math.min(1, options.jitterRatio ?? DEFAULT_JITTER_RATIO));
+    this.circuitThreshold = Math.max(
+      1,
+      Math.floor(options.circuitThreshold ?? DEFAULT_CIRCUIT_THRESHOLD),
+    );
+    this.circuitCooldownMs = Math.max(
+      0,
+      Math.floor(options.circuitCooldownMs ?? DEFAULT_CIRCUIT_COOLDOWN_MS),
+    );
+    this.maxBackoffMultiplier = Math.max(
+      1,
+      options.maxBackoffMultiplier ?? DEFAULT_MAX_BACKOFF_MULTIPLIER,
+    );
+    this.successesToDecay = Math.max(1, Math.floor(options.successesToDecay ?? 3));
+  }
+
+  checkCircuit(now = Date.now()): void {
+    if (this.circuitOpenUntil > now) {
+      throw new SourceCircuitOpenError(this.key, this.circuitOpenUntil - now);
+    }
+    if (this.circuitOpenUntil > 0 && now >= this.circuitOpenUntil) {
+      this.circuitOpenUntil = 0;
+      this.consecutiveFailures = 0;
+    }
+  }
+
+  isCircuitOpen(now = Date.now()): boolean {
+    return this.circuitOpenUntil > now;
+  }
+
+  getRetryAfterMs(now = Date.now()): number {
+    return Math.max(0, this.circuitOpenUntil - now);
+  }
+
+  getBackoffMultiplier(): number {
+    return this.backoffMultiplier;
+  }
+
+  getConsecutiveFailures(): number {
+    return this.consecutiveFailures;
+  }
+
+  private applyJitter(baseMs: number, jitterOverride?: number): number {
+    const ratio = jitterOverride ?? this.jitterRatio;
+    if (ratio <= 0 || baseMs <= 0) {
+      return Math.max(0, baseMs);
+    }
+    const factor = 1 + (Math.random() * 2 - 1) * ratio;
+    return Math.max(0, Math.round(baseMs * factor));
+  }
+
+  async pace(
+    baseDelayMs: number,
+    signal?: AbortSignal,
+    jitterRatioOverride?: number,
+  ): Promise<void> {
+    this.checkCircuit();
+    const effectiveDelayMs = baseDelayMs * this.backoffMultiplier;
+    if (effectiveDelayMs <= 0) {
+      return;
+    }
+    const stepMs = this.applyJitter(effectiveDelayMs, jitterRatioOverride);
+    const now = Date.now();
+    const scheduledAt = Math.max(now, this.nextAllowedAt);
+    this.nextAllowedAt = scheduledAt + stepMs;
+    const waitMs = scheduledAt - now;
+    if (waitMs > 0) {
+      await sleep(waitMs, signal);
+    }
+  }
+
+  async paceSearch(
+    searchDelayMs: number,
+    signal?: AbortSignal,
+    jitterRatioOverride?: number,
+  ): Promise<void> {
+    this.checkCircuit();
+    if (searchDelayMs <= 0) {
+      return;
+    }
+    const stepMs = this.applyJitter(searchDelayMs, jitterRatioOverride);
+    const now = Date.now();
+    const scheduledAt = Math.max(now, this.nextSearchAllowedAt);
+    this.nextSearchAllowedAt = scheduledAt + stepMs;
+    const waitMs = scheduledAt - now;
+    if (waitMs > 0) {
+      await sleep(waitMs, signal);
+    }
+  }
+
+  recordSuccess(): void {
+    this.consecutiveFailures = 0;
+    this.circuitOpenUntil = 0;
+    if (this.backoffMultiplier > 1) {
+      this.consecutiveSuccesses += 1;
+      if (this.consecutiveSuccesses >= this.successesToDecay) {
+        this.backoffMultiplier = Math.max(1, this.backoffMultiplier / 2);
+        this.consecutiveSuccesses = 0;
+      }
+    }
+  }
+
+  recordFailure(options?: { backoff?: boolean; now?: number }): void {
+    const now = options?.now ?? Date.now();
+    this.consecutiveSuccesses = 0;
+    this.consecutiveFailures += 1;
+    if (options?.backoff !== false) {
+      this.backoffMultiplier = Math.min(
+        this.maxBackoffMultiplier,
+        this.backoffMultiplier * 2,
+      );
+    }
+    if (this.consecutiveFailures >= this.circuitThreshold) {
+      this.circuitOpenUntil = now + this.circuitCooldownMs;
+    }
+  }
+
+  reset(): void {
+    this.nextAllowedAt = 0;
+    this.nextSearchAllowedAt = 0;
+    this.backoffMultiplier = 1;
+    this.consecutiveFailures = 0;
+    this.consecutiveSuccesses = 0;
+    this.circuitOpenUntil = 0;
+  }
+}
+
+const sourceLimiterRegistry = new Map<string, SourceRateLimiter>();
+
+export function getSourceLimiter(
+  key: string,
+  options?: SourceRateLimiterOptions,
+): SourceRateLimiter {
+  let limiter = sourceLimiterRegistry.get(key);
+  if (!limiter) {
+    limiter = new SourceRateLimiter(key, options);
+    sourceLimiterRegistry.set(key, limiter);
+  }
+  return limiter;
+}
+
+export function resetSourceLimiters(): void {
+  sourceLimiterRegistry.clear();
 }
 
 export interface RawHttpRequest {
@@ -50,6 +271,8 @@ export interface HttpClientOptions {
   encoding?: string;
   headers?: Record<string, string>;
   transport?: RawHttpTransport;
+  sourceKey?: string;
+  jitterRatio?: number;
 }
 
 export interface HttpRequestOptions {
@@ -133,6 +356,28 @@ export function decodeBody(
     return buf.toString('utf-8');
   }
   return iconv.decode(buf, resolvedEncoding);
+}
+
+function extractResponseSnippet(
+  body: Uint8Array | Buffer,
+  contentType?: string,
+  explicitEncoding?: string,
+): string | undefined {
+  if (!body || body.length === 0) {
+    return undefined;
+  }
+  try {
+    const rawBuf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+    const slice = rawBuf.subarray(0, 4096);
+    const decoded = decodeBody(slice, contentType, explicitEncoding);
+    const collapsed = decoded.replace(/\s+/g, ' ').trim();
+    if (!collapsed) {
+      return undefined;
+    }
+    return collapsed.slice(0, 300);
+  } catch {
+    return undefined;
+  }
 }
 
 function percentEncodeBuffer(buf: Buffer): string {
@@ -229,10 +474,13 @@ export class HttpClient {
   readonly retryDelayMs: number;
   readonly budgetMs: number;
   readonly encoding?: string;
+  readonly sourceKey?: string;
+  readonly jitterRatio: number;
   private readonly defaultHeaders: Record<string, string>;
   private readonly transport?: RawHttpTransport;
   private readonly dispatcher: Dispatcher;
   private readonly ownsDispatcher: boolean;
+  private readonly limiter?: SourceRateLimiter;
   private nextAllowedAt = 0;
 
   constructor(options: HttpClientOptions = {}) {
@@ -243,6 +491,21 @@ export class HttpClient {
     this.budgetMs = Math.max(100, (options.budget ?? DEFAULT_BUDGET) * 1000);
     this.encoding = options.encoding;
     this.transport = options.transport;
+    this.sourceKey = options.sourceKey;
+    this.jitterRatio =
+      options.jitterRatio !== undefined
+        ? Math.max(0, Math.min(1, options.jitterRatio))
+        : options.transport
+          ? 0
+          : DEFAULT_JITTER_RATIO;
+
+    // Only attach to the shared process-wide registry for real network clients
+    // so unit tests with mocked transports remain isolated and deterministic.
+    if (options.sourceKey && !options.transport) {
+      this.limiter = getSourceLimiter(options.sourceKey, {
+        jitterRatio: this.jitterRatio,
+      });
+    }
 
     this.defaultHeaders = {
       'User-Agent': DEFAULT_USER_AGENT,
@@ -267,12 +530,19 @@ export class HttpClient {
   }
 
   private async pace(signal?: AbortSignal): Promise<void> {
+    if (this.limiter) {
+      await this.limiter.pace(this.delayMs, signal, this.jitterRatio);
+      return;
+    }
     if (this.delayMs <= 0) {
       return;
     }
+    const factor =
+      this.jitterRatio > 0 ? 1 + (Math.random() * 2 - 1) * this.jitterRatio : 1;
+    const stepMs = Math.max(0, Math.round(this.delayMs * factor));
     const now = Date.now();
     const scheduledAt = Math.max(now, this.nextAllowedAt);
-    this.nextAllowedAt = scheduledAt + this.delayMs;
+    this.nextAllowedAt = scheduledAt + stepMs;
     const waitMs = scheduledAt - now;
     if (waitMs > 0) {
       await sleep(waitMs, signal);
@@ -337,6 +607,8 @@ export class HttpClient {
         throw createAbortError(externalSignal);
       }
 
+      this.limiter?.checkCircuit();
+
       const remainingBeforePace = deadline - Date.now();
       if (attempt > 0 && remainingBeforePace <= 50) {
         break;
@@ -381,11 +653,13 @@ export class HttpClient {
           throw createAbortError(externalSignal);
         }
         if (timeoutController.signal.aborted) {
+          this.limiter?.recordFailure({ backoff: true });
           lastError = new SourceUnavailableError(
             `Request timeout after ${attemptTimeoutMs}ms`,
             { cause: err },
           );
         } else {
+          this.limiter?.recordFailure({ backoff: false });
           lastError = err;
         }
         await this.waitBeforeRetry(attempt, maxAttempts, deadline, externalSignal);
@@ -394,28 +668,58 @@ export class HttpClient {
         clearTimeout(timeoutHandle);
       }
 
+      const contentType =
+        response.headers['content-type'] ?? response.headers['Content-Type'] ?? '';
+
       if (RETRY_STATUS_CODES.has(response.status)) {
+        const responseSnippet = extractResponseSnippet(
+          response.body,
+          contentType,
+          encoding,
+        );
+        this.limiter?.recordFailure({
+          backoff: BACKOFF_STATUS_CODES.has(response.status),
+        });
         lastError = new SourceUnavailableError(`HTTP ${response.status}`, {
           statusCode: response.status,
+          responseSnippet,
         });
         await this.waitBeforeRetry(attempt, maxAttempts, deadline, externalSignal);
         continue;
       }
 
       if (response.status >= 400) {
+        const responseSnippet = extractResponseSnippet(
+          response.body,
+          contentType,
+          encoding,
+        );
+        if (response.status >= 500) {
+          this.limiter?.recordFailure({ backoff: false });
+        }
         throw new SourceUnavailableError(`HTTP ${response.status}`, {
           statusCode: response.status,
+          responseSnippet,
         });
       }
 
-      const contentType =
-        response.headers['content-type'] ?? response.headers['Content-Type'] ?? '';
-      return decodeBody(response.body, contentType, encoding);
+      const decoded = decodeBody(response.body, contentType, encoding);
+      if (decoded.trim().length === 0) {
+        this.limiter?.recordFailure({ backoff: false });
+      } else {
+        this.limiter?.recordSuccess();
+      }
+      return decoded;
     }
+
+    const statusCode =
+      lastError instanceof SourceUnavailableError ? lastError.statusCode : undefined;
+    const responseSnippet =
+      lastError instanceof SourceUnavailableError ? lastError.responseSnippet : undefined;
 
     throw new SourceUnavailableError(
       `Unavailable after ${maxAttempts} attempt(s): ${shortReason(lastError)}`,
-      { cause: lastError },
+      { statusCode, responseSnippet, cause: lastError },
     );
   }
 

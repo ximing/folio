@@ -1,4 +1,5 @@
 import {
+  bookCategorySchema,
   bookListQuerySchema,
   confirmCoverInputSchema,
   coverPresignInputSchema,
@@ -6,6 +7,7 @@ import {
   tagsArraySchema,
   updateBookInputSchema,
   updateReadingProgressInputSchema,
+  type BookCategory,
 } from '@folio/dto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -20,7 +22,9 @@ import {
   getBookDetail,
   getBookDownload,
   listBookChapters,
+  listBookMissingChapters,
   listBooks,
+  listUserCategories,
   listUserTags,
   presignBookCover,
   searchBookContent,
@@ -90,6 +94,7 @@ export function registerBookRoutes(app: FastifyInstance): void {
     let title: string | undefined;
     let author: string | undefined;
     let description: string | null | undefined;
+    let categoryRaw: string | undefined;
     let onDuplicateRaw: string | undefined;
     const rawTags: string[] = [];
 
@@ -122,6 +127,9 @@ export function registerBookRoutes(app: FastifyInstance): void {
           case 'tags':
             rawTags.push(val);
             break;
+          case 'category':
+            if (val.trim().length > 0) categoryRaw = val.trim();
+            break;
           case 'onDuplicate':
             if (val.trim().length > 0) onDuplicateRaw = val.trim();
             break;
@@ -137,6 +145,9 @@ export function registerBookRoutes(app: FastifyInstance): void {
 
     const onDuplicate: OnDuplicatePolicy = onDuplicateSchema.parse(onDuplicateRaw);
     const tags = parseMultipartTags(rawTags);
+    const category: BookCategory | undefined = categoryRaw
+      ? bookCategorySchema.parse(categoryRaw)
+      : undefined;
 
     const book = await uploadBookFromBuffer({
       userId: requireUser(req).id,
@@ -146,6 +157,7 @@ export function registerBookRoutes(app: FastifyInstance): void {
       author,
       description,
       tags,
+      category,
       onDuplicate,
       cover,
     });
@@ -163,9 +175,19 @@ export function registerBookRoutes(app: FastifyInstance): void {
     return { tags };
   });
 
+  app.get('/api/books/categories', auth, async (req) => {
+    const items = await listUserCategories(requireUser(req).id);
+    return { items };
+  });
+
   app.get('/api/books/:id', auth, async (req) => {
     const { id } = bookIdParamsSchema.parse(req.params);
     return getBookDetail(requireUser(req).id, id);
+  });
+
+  app.get('/api/books/:id/missing-chapters', auth, async (req) => {
+    const { id } = bookIdParamsSchema.parse(req.params);
+    return listBookMissingChapters(requireUser(req).id, id);
   });
 
   app.patch('/api/books/:id', auth, async (req) => {

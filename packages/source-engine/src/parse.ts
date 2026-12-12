@@ -1,5 +1,10 @@
 import { load } from 'cheerio';
-import type { SourceSearchResult } from '@folio/dto';
+import type {
+  BookCategory,
+  BookSerialStatus,
+  SourceSearchResult,
+} from '@folio/dto';
+import { normalizeCategory, normalizeSerialStatus } from './normalize.js';
 import type { SourceRule } from './rules.js';
 import {
   extractParagraphLines,
@@ -16,6 +21,11 @@ export interface BookMeta {
   author: string;
   description: string;
   tocUrl: string | null;
+  category: BookCategory | null;
+  rawCategory: string | null;
+  rawStatus: string | null;
+  serialStatus: BookSerialStatus;
+  coverUrl: string | null;
 }
 
 export interface TocChapter {
@@ -34,7 +44,7 @@ export interface ChapterPageResult {
   nextPageUrl: string | null;
 }
 
-const CHAPTER_ID_RE = /(\d+)(?:_\d+)?\.html?$/i;
+const CHAPTER_ID_RE = /(\d+)(?:[_-]\d+)?\.html?$/i;
 
 export function extractChapterId(url: string): string {
   try {
@@ -139,6 +149,9 @@ export function parseSearchResults(
   keyword = '',
 ): SearchResult[] {
   const search = rule.search;
+  if (!search) {
+    return [];
+  }
   const $ = load(html);
   const root = $.root();
   const skip = new Set(search.skipNames ?? []);
@@ -234,11 +247,37 @@ export function parseBookMeta(
     tocUrl = rule.toc.url;
   }
 
+  const rawCategoryText = book.category
+    ? cleanText(readFirst($, root, book.category), book.categoryClean) ||
+      cleanText(readFirst($, root, "meta[property='og:novel:category']@content"))
+    : cleanText(readFirst($, root, "meta[property='og:novel:category']@content"));
+  const rawCategory = rawCategoryText || null;
+  const category = normalizeCategory(rawCategory);
+
+  const rawStatusText = book.status
+    ? cleanText(readFirst($, root, book.status), book.statusClean) ||
+      cleanText(readFirst($, root, "meta[property='og:novel:status']@content"))
+    : cleanText(readFirst($, root, "meta[property='og:novel:status']@content"));
+  const rawStatus = rawStatusText || null;
+  const serialStatus = normalizeSerialStatus(rawStatus);
+
+  const rawCover = book.cover
+    ? readFirst($, root, book.cover) ||
+      readFirst($, root, "meta[property='og:image']@content")
+    : readFirst($, root, "meta[property='og:image']@content");
+  const coverBase = inferredUrl || rule.homepage;
+  const coverUrl = rawCover && coverBase ? resolveUrl(coverBase, rawCover) : null;
+
   return {
     title,
     author,
     description,
     tocUrl,
+    category,
+    rawCategory,
+    rawStatus,
+    serialStatus,
+    coverUrl,
   };
 }
 

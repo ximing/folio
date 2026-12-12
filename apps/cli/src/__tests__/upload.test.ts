@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Book } from '@folio/dto';
 import { FolioApiError } from '../api-client.js';
-import { runCli } from '../cli.js';
+import { parseBatchFileLines, runCli } from '../cli.js';
 import { discoverUploadFiles, executeUpload, parseTagsCsv } from '../upload.js';
 
 const tempDirs: string[] = [];
@@ -39,6 +39,11 @@ function makeBook(title: string, id = 'book-1'): Book {
     coverKey: null,
     coverUrl: null,
     tags: [],
+    category: null,
+    rawCategory: null,
+    categoryLocked: false,
+    serialStatus: 'unknown',
+    missingChapterCount: 0,
     sourceId: null,
     sourceUrl: null,
     lastSyncedAt: null,
@@ -162,6 +167,7 @@ describe('upload discovery and batch execution', () => {
       id: '44444444-4444-4444-8444-444444444444',
       userId: '11111111-1111-4111-8111-111111111111',
       bookId: null as string | null,
+      batchId: null as string | null,
       sourceId: 'biquge',
       sourceName: '笔趣阁',
       sourceUrl: 'https://source.example.com/book/99',
@@ -169,10 +175,18 @@ describe('upload discovery and batch execution', () => {
       author: 'Author',
       tags: [],
       status: 'pending' as 'pending' | 'running' | 'completed',
+      duplicatePolicy: 'upgrade_if_better' as const,
+      maxChapters: null as number | null,
       totalChapters: 10,
       fetchedChapters: 0,
       failedChapters: 0,
+      attemptCount: 0,
+      maxRetries: 3,
+      nextRetryAt: null as string | null,
+      errorCode: null,
       errorMessage: null,
+      errorSnippet: null,
+      skippedReason: null,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
       startedAt: null,
@@ -234,5 +248,198 @@ describe('upload discovery and batch execution', () => {
     expect(outLines.join('\n')).toContain('[running] 5/10 chapters');
     expect(outLines.join('\n')).toContain('[completed] 10/10 chapters');
     expect(outLines.join('\n')).toContain('55555555-5555-4555-8555-555555555555');
+  });
+
+  it('parses batch file lines supporting URLs, Title, Title\\tAuthor, Title  Author, and ignoring # comments', () => {
+    const content = [
+      '# comment line',
+      '',
+      'https://example.com/book/1',
+      '诡秘之主\t爱潜水的乌贼',
+      '凡人修仙传  忘语',
+      '雪中悍刀行',
+    ].join('\n');
+
+    const items = parseBatchFileLines(content, {
+      category: '玄幻奇幻',
+      duplicatePolicy: 'skip_existing',
+    });
+
+    expect(items).toEqual([
+      { url: 'https://example.com/book/1', category: '玄幻奇幻', duplicatePolicy: 'skip_existing' },
+      { title: '诡秘之主', author: '爱潜水的乌贼', category: '玄幻奇幻', duplicatePolicy: 'skip_existing' },
+      { title: '凡人修仙传', author: '忘语', category: '玄幻奇幻', duplicatePolicy: 'skip_existing' },
+      { title: '雪中悍刀行', category: '玄幻奇幻', duplicatePolicy: 'skip_existing' },
+    ]);
+  });
+
+  it('supports folio list --category --status and folio source sync --file / jobs / retry / failures', async () => {
+    const dir = makeTempDir();
+    const batchFile = path.join(dir, 'books.txt');
+    writeFileSync(
+      batchFile,
+      '# my list\nhttps://source.example.com/book/1\n诡秘之主\t爱潜水的乌贼\n',
+      'utf8',
+    );
+
+    const bookWithMeta: Book = {
+      ...makeBook('诡秘之主', 'book-99'),
+      author: '爱潜水的乌贼',
+      category: '玄幻奇幻',
+      serialStatus: 'completed',
+      missingChapterCount: 2,
+    };
+
+    const jobSample = {
+      id: 'job-1',
+      userId: '11111111-1111-4111-8111-111111111111',
+      bookId: 'book-99',
+      batchId: 'batch-1',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      sourceUrl: 'https://source.example.com/book/1',
+      title: '诡秘之主',
+      author: '爱潜水的乌贼',
+      tags: [],
+      status: 'partial_completed' as const,
+      duplicatePolicy: 'upgrade_if_better' as const,
+      maxChapters: null,
+      totalChapters: 100,
+      fetchedChapters: 98,
+      failedChapters: 2,
+      attemptCount: 1,
+      maxRetries: 3,
+      nextRetryAt: null,
+      errorCode: 'http_5xx' as const,
+      errorMessage: null,
+      errorSnippet: null,
+      skippedReason: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. folio list --category 玄幻奇幻 --status completed
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [bookWithMeta], total: 1, limit: 24, offset: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      // 2. folio source sync --file
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'batch-1',
+            userId: '11111111-1111-4111-8111-111111111111',
+            name: null,
+            totalItems: 2,
+            queuedCount: 1,
+            pendingCount: 1,
+            runningCount: 0,
+            completedCount: 0,
+            partialCount: 0,
+            failedCount: 0,
+            skippedCount: 0,
+            unresolvedItems: [{ title: '诡秘之主', author: '爱潜水的乌贼', reason: 'no source' }],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            jobs: [jobSample],
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      // 3. folio source jobs --status partial_completed --page 1 --page-size 10
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [jobSample], total: 1, page: 1, pageSize: 10 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      // 4. folio source retry job-1 --mode failed_chapters_only
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...jobSample, status: 'pending' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      // 5. folio source failures job-1
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 1,
+                jobId: 'job-1',
+                bookId: 'book-99',
+                chapterIndex: 9,
+                chapterTitle: '第十章',
+                chapterUrl: 'https://source.example.com/c/10',
+                errorMessage: 'HTTP 503',
+                attempts: 2,
+                resolvedAt: null,
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    const baseArgs = ['node', 'folio', '--url', 'https://folio.example.com', '--key', 'flo_test'];
+
+    // 1. list
+    const listOut: string[] = [];
+    await runCli([...baseArgs, 'list', '--category', '玄幻奇幻', '--status', 'completed'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => listOut.push(l),
+      stderr: () => {},
+    });
+    expect(listOut.join('\n')).toContain('{玄幻奇幻}');
+    expect(listOut.join('\n')).toContain('[missing: 2 ch]');
+
+    // 2. source sync --file
+    const batchOut: string[] = [];
+    const batchErr: string[] = [];
+    await runCli([...baseArgs, 'source', 'sync', '--file', batchFile, '--duplicate-policy', 'skip_existing'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => batchOut.push(l),
+      stderr: (l) => batchErr.push(l),
+    });
+    expect(batchOut.join('\n')).toContain('queued=1, unresolved=1');
+    expect(batchErr.join('\n')).toContain('unresolved: 诡秘之主 — 爱潜水的乌贼 (no source)');
+
+    // 3. source jobs
+    const jobsOut: string[] = [];
+    await runCli([...baseArgs, 'source', 'jobs', '--status', 'partial_completed', '--page', '1', '--page-size', '10'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => jobsOut.push(l),
+      stderr: () => {},
+    });
+    expect(jobsOut.join('\n')).toContain('[partial_completed]');
+    expect(jobsOut.join('\n')).toContain('Showing 1 of 1 (page=1, pageSize=10)');
+
+    // 4. source retry
+    const retryOut: string[] = [];
+    await runCli([...baseArgs, 'source', 'retry', 'job-1', '--mode', 'failed_chapters_only'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => retryOut.push(l),
+      stderr: () => {},
+    });
+    expect(retryOut.join('\n')).toContain('Sync job retried: job-1');
+    expect(retryOut.join('\n')).toContain('Mode:   failed_chapters_only');
+
+    // 5. source failures
+    const failOut: string[] = [];
+    await runCli([...baseArgs, 'source', 'failures', 'job-1'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => failOut.push(l),
+      stderr: () => {},
+    });
+    expect(failOut.join('\n')).toContain('#10 第十章 (attempts: 2) — HTTP 503');
   });
 });

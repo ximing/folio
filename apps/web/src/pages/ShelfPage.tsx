@@ -1,6 +1,14 @@
-import type { Book, BookSort, TagCount } from '@folio/dto';
+import type {
+  Book,
+  BookCategory,
+  BookSerialStatus,
+  BookSort,
+  CategoryCount,
+  TagCount,
+} from '@folio/dto';
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   Compass,
   Download,
@@ -27,10 +35,19 @@ const SORT_OPTIONS: Array<{ value: BookSort; label: string }> = [
   { value: 'title_asc', label: '书名排序' },
 ];
 
+const SERIAL_STATUS_OPTIONS: Array<{ value: '' | BookSerialStatus; label: string }> = [
+  { value: '', label: '全部状态' },
+  { value: 'ongoing', label: '连载' },
+  { value: 'completed', label: '完结' },
+];
+
+type CategoryFilterValue = '' | BookCategory | 'uncategorized';
+
 export function ShelfPage() {
   const [books, setBooks] = useState<Book[]>([]);
   const [total, setTotal] = useState(0);
   const [tags, setTags] = useState<TagCount[]>([]);
+  const [categories, setCategories] = useState<CategoryCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,19 +62,37 @@ export function ShelfPage() {
   const [queryTitle, setQueryTitle] = useState('');
   const [queryAuthor, setQueryAuthor] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<CategoryFilterValue>('');
+  const [serialStatus, setSerialStatus] = useState<'' | BookSerialStatus>('');
+  const [onlyMissingChapters, setOnlyMissingChapters] = useState(false);
   const [sort, setSort] = useState<BookSort>('updated_desc');
   const [offset, setOffset] = useState(0);
 
   const [uploadOpen, setUploadOpen] = useState(false);
 
   const hasActiveFilters = Boolean(
-    queryQ || queryTitle || queryAuthor || selectedTags.length > 0,
+    queryQ ||
+      queryTitle ||
+      queryAuthor ||
+      selectedTags.length > 0 ||
+      selectedCategory ||
+      serialStatus ||
+      onlyMissingChapters,
   );
 
   const loadTags = useCallback(async () => {
     try {
       const list = await api.listBookTags();
       setTags(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const loadCategories = useCallback(async () => {
+    try {
+      const list = await api.listCategories();
+      setCategories(list);
     } catch {
       // Non-fatal
     }
@@ -72,6 +107,9 @@ export function ShelfPage() {
         title: queryTitle || undefined,
         author: queryAuthor || undefined,
         tags: selectedTags.length > 0 ? selectedTags : undefined,
+        category: selectedCategory || undefined,
+        serialStatus: serialStatus || undefined,
+        hasMissingChapters: onlyMissingChapters ? true : undefined,
         sort,
         limit: PAGE_SIZE,
         offset,
@@ -83,11 +121,22 @@ export function ShelfPage() {
     } finally {
       setLoading(false);
     }
-  }, [queryQ, queryTitle, queryAuthor, selectedTags, sort, offset]);
+  }, [
+    queryQ,
+    queryTitle,
+    queryAuthor,
+    selectedTags,
+    selectedCategory,
+    serialStatus,
+    onlyMissingChapters,
+    sort,
+    offset,
+  ]);
 
   useEffect(() => {
     void loadTags();
-  }, [loadTags]);
+    void loadCategories();
+  }, [loadTags, loadCategories]);
 
   useEffect(() => {
     void loadBooks();
@@ -109,6 +158,9 @@ export function ShelfPage() {
     setQueryTitle('');
     setQueryAuthor('');
     setSelectedTags([]);
+    setSelectedCategory('');
+    setSerialStatus('');
+    setOnlyMissingChapters(false);
     setOffset(0);
   };
 
@@ -119,11 +171,31 @@ export function ShelfPage() {
     );
   };
 
+  const selectCategory = (cat: CategoryFilterValue) => {
+    setOffset(0);
+    setSelectedCategory((prev) => (prev === cat ? '' : cat));
+  };
+
   const handleBookUploaded = () => {
     setOffset(0);
     void loadBooks();
     void loadTags();
+    void loadCategories();
   };
+
+  const { activeCategories, uncategorizedEntry } = useMemo(() => {
+    const named: CategoryCount[] = [];
+    let uncat: CategoryCount | null = null;
+    for (const item of categories) {
+      if (item.count <= 0) continue;
+      if (item.category === 'uncategorized') {
+        uncat = item;
+      } else {
+        named.push(item);
+      }
+    }
+    return { activeCategories: named, uncategorizedEntry: uncat };
+  }, [categories]);
 
   const existingTagNames = useMemo(() => tags.map((t) => t.name), [tags]);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -259,6 +331,86 @@ export function ShelfPage() {
         )}
       </section>
 
+      <section className="shelf-filter-strip" aria-label="分类与状态筛选">
+        <div className="category-bar" role="tablist" aria-label="书籍分类">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedCategory === ''}
+            className={`chip chip-clickable ${selectedCategory === '' ? 'chip-active' : ''}`}
+            onClick={() => {
+              setOffset(0);
+              setSelectedCategory('');
+            }}
+          >
+            全部
+          </button>
+          {activeCategories.map((item) => {
+            const catValue = item.category as BookCategory;
+            const active = selectedCategory === catValue;
+            return (
+              <button
+                key={item.category}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
+                onClick={() => selectCategory(catValue)}
+              >
+                <span>{item.category}</span>
+                <span style={{ opacity: 0.65 }}>{item.count}</span>
+              </button>
+            );
+          })}
+          {uncategorizedEntry && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedCategory === 'uncategorized'}
+              className={`chip chip-clickable ${selectedCategory === 'uncategorized' ? 'chip-active' : ''}`}
+              onClick={() => selectCategory('uncategorized')}
+            >
+              <span>未分类</span>
+              <span style={{ opacity: 0.65 }}>{uncategorizedEntry.count}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="shelf-status-controls">
+          <div className="segmented-pills" role="group" aria-label="连载状态">
+            {SERIAL_STATUS_OPTIONS.map((opt) => {
+              const active = serialStatus === opt.value;
+              return (
+                <button
+                  key={opt.value || 'all'}
+                  type="button"
+                  className={`segmented-pill ${active ? 'active' : ''}`}
+                  onClick={() => {
+                    setOffset(0);
+                    setSerialStatus(opt.value);
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            className={`chip chip-clickable ${onlyMissingChapters ? 'chip-warning-active' : ''}`}
+            aria-pressed={onlyMissingChapters}
+            onClick={() => {
+              setOffset(0);
+              setOnlyMissingChapters((prev) => !prev);
+            }}
+          >
+            <AlertTriangle size={12} />
+            <span>仅看缺章</span>
+          </button>
+        </div>
+      </section>
+
       {error && (
         <div className="alert alert-error" style={{ marginBottom: 18 }}>
           <AlertCircle size={16} />
@@ -344,6 +496,35 @@ export function ShelfPage() {
                         {book.title}
                       </Link>
                       <div className="book-card-author">{book.author || '佚名'}</div>
+
+                      {(book.category ||
+                        book.serialStatus === 'ongoing' ||
+                        book.serialStatus === 'completed' ||
+                        book.missingChapterCount > 0) && (
+                        <div className="book-card-badges">
+                          {book.category && (
+                            <button
+                              type="button"
+                              className={`badge badge-clickable ${selectedCategory === book.category ? 'badge-accent' : ''}`}
+                              onClick={() => selectCategory(book.category!)}
+                              title={`筛选分类：${book.category}`}
+                            >
+                              {book.category}
+                            </button>
+                          )}
+                          {book.serialStatus === 'completed' && (
+                            <span className="badge badge-success">完结</span>
+                          )}
+                          {book.serialStatus === 'ongoing' && (
+                            <span className="badge badge-accent">连载</span>
+                          )}
+                          {book.missingChapterCount > 0 && (
+                            <span className="badge badge-warning">
+                              缺 {book.missingChapterCount} 章
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="book-card-stats">
                         <span>{formatWordCount(book.wordCount)}</span>

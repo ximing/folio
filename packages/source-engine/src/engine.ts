@@ -1,9 +1,18 @@
-import type { SourceSearchError, SourceSearchResponse } from '@folio/dto';
+import type {
+  BookCategory,
+  BookSerialStatus,
+  SourceSearchError,
+  SourceSearchResponse,
+} from '@folio/dto';
 import {
   createAbortError,
   encodeFormBody,
+  getSourceLimiter,
   HttpClient,
   isAbortError,
+  SourceCircuitOpenError,
+  SourceRateLimitedError,
+  SourceUnavailableError,
   type RawHttpTransport,
 } from './http-client.js';
 import {
@@ -16,11 +25,12 @@ import {
   type SearchResult,
   type TocChapter,
 } from './parse.js';
-import type { SourceRule } from './rules.js';
+import type { SearchRule, SourceRule } from './rules.js';
 
 export const DEFAULT_MAX_TOC_PAGES = 200;
 export const DEFAULT_MAX_CHAPTER_PAGES = 30;
 export const DEFAULT_PER_SOURCE_RESULTS = 10;
+export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 12;
 
 export interface SearchSourcesOptions {
   sourceIds?: string[];
@@ -46,12 +56,17 @@ export interface FetchBookTocOptions {
   maxTocPages?: number;
   transport?: RawHttpTransport;
   client?: HttpClient;
+  sourceKey?: string;
 }
 
 export interface BookTocResult {
   title: string;
   author: string;
   description: string;
+  category: BookCategory | null;
+  rawCategory: string | null;
+  serialStatus: BookSerialStatus;
+  coverUrl: string | null;
   tocUrl: string;
   chapters: TocChapter[];
 }
@@ -90,6 +105,11 @@ export interface DownloadBookOptions {
   maxTocPages?: number;
   maxChapterPages?: number;
   transport?: RawHttpTransport;
+  prefetchedToc?: BookTocResult;
+  existingChapters?: Map<number, DownloadedChapter>;
+  onChapterResult?: (chapter: DownloadedChapter) => void | Promise<void>;
+  maxConsecutiveFailures?: number;
+  sourceKey?: string;
   onProgress?: (progress: DownloadProgress) => void | Promise<void>;
 }
 
@@ -97,6 +117,10 @@ export interface DownloadBookResult {
   title: string;
   author: string;
   description: string;
+  category: BookCategory | null;
+  rawCategory: string | null;
+  serialStatus: BookSerialStatus;
+  coverUrl: string | null;
   txtContent: string;
   totalChapters: number;
   fetchedChapters: number;
@@ -113,6 +137,7 @@ function createSourceClient(
     delay?: number;
     proxy?: string;
     transport?: RawHttpTransport;
+    sourceKey?: string;
   } = {},
 ): HttpClient {
   return new HttpClient({
@@ -124,14 +149,15 @@ function createSourceClient(
     encoding: source.encoding,
     headers: source.headers,
     transport: overrides.transport,
+    sourceKey: overrides.sourceKey ?? source.id,
   });
 }
 
 function buildSearchRequest(
   source: SourceRule,
+  search: SearchRule,
   keyword: string,
 ): { method: 'GET' | 'POST'; url: string; data?: Record<string, string> } {
-  const { search } = source;
   const method = search.method;
   if (method === 'POST') {
     const data: Record<string, string> = {};
@@ -181,6 +207,9 @@ export async function searchSources(
     if (!source.enabled) {
       return false;
     }
+    if (!source.search) {
+      return false;
+    }
     if (selectedIds && !selectedIds.has(source.id)) {
       return false;
     }
@@ -201,16 +230,28 @@ export async function searchSources(
 
   await Promise.all(
     activeSources.map(async (source) => {
+      const searchRule = source.search;
+      if (!searchRule) {
+        return;
+      }
+
+      const proxy = source.proxyRequired && options.proxy ? options.proxy : undefined;
       const client = createSourceClient(source, {
         timeout: options.timeout,
         retries: options.retries,
         budget: options.budget,
-        proxy: options.proxy,
+        proxy,
         transport: options.transport,
+        sourceKey: source.id,
       });
 
       try {
-        const req = buildSearchRequest(source, trimmedKeyword);
+        if (source.searchDelay && source.searchDelay > 0 && !options.transport) {
+          const limiter = getSourceLimiter(source.id);
+          await limiter.paceSearch(source.searchDelay * 1000, options.signal);
+        }
+
+        const req = buildSearchRequest(source, searchRule, trimmedKeyword);
         const html = await client.request(req.url, {
           method: req.method,
           data: req.data,
@@ -279,6 +320,7 @@ export async function fetchBookToc(
       delay: options.delay,
       proxy: options.proxy,
       transport: options.transport,
+      sourceKey: options.sourceKey ?? source.id,
     });
 
   const maxTocPages = Math.max(1, options.maxTocPages ?? DEFAULT_MAX_TOC_PAGES);
@@ -336,6 +378,10 @@ export async function fetchBookToc(
       title: meta.title,
       author: meta.author,
       description: meta.description,
+      category: meta.category,
+      rawCategory: meta.rawCategory,
+      serialStatus: meta.serialStatus,
+      coverUrl: meta.coverUrl,
       tocUrl: firstTocUrl,
       chapters,
     };
@@ -434,6 +480,7 @@ export async function downloadBook(
     delay: options.delay,
     proxy: options.proxy,
     transport: options.transport,
+    sourceKey: options.sourceKey ?? source.id,
   });
 
   const concurrency = Math.max(
@@ -444,23 +491,32 @@ export async function downloadBook(
     1,
     options.maxChapterPages ?? DEFAULT_MAX_CHAPTER_PAGES,
   );
+  const maxConsecutiveFailures =
+    options.maxConsecutiveFailures === undefined
+      ? DEFAULT_MAX_CONSECUTIVE_FAILURES
+      : Math.max(0, Math.floor(options.maxConsecutiveFailures));
 
   try {
-    await options.onProgress?.({
-      totalChapters: 0,
-      completedChapters: 0,
-      fetchedChapters: 0,
-      failedChapters: 0,
-      currentChapterIndex: 0,
-      currentChapterTitle: '',
-      status: 'fetching-toc',
-    });
+    let toc: BookTocResult;
+    if (options.prefetchedToc) {
+      toc = options.prefetchedToc;
+    } else {
+      await options.onProgress?.({
+        totalChapters: 0,
+        completedChapters: 0,
+        fetchedChapters: 0,
+        failedChapters: 0,
+        currentChapterIndex: 0,
+        currentChapterTitle: '',
+        status: 'fetching-toc',
+      });
 
-    const toc = await fetchBookToc(source, bookUrl, {
-      client,
-      maxTocPages: options.maxTocPages,
-      signal,
-    });
+      toc = await fetchBookToc(source, bookUrl, {
+        client,
+        maxTocPages: options.maxTocPages,
+        signal,
+      });
+    }
 
     if (toc.chapters.length === 0) {
       throw new Error(`${source.name}: failed to parse TOC from ${bookUrl}`);
@@ -476,6 +532,10 @@ export async function downloadBook(
     const title = toc.title || options.titleHint || fallbackTitleFromUrl(bookUrl);
     const author = toc.author || options.authorHint || '';
     const description = toc.description || '';
+    const category = toc.category ?? null;
+    const rawCategory = toc.rawCategory ?? null;
+    const serialStatus = toc.serialStatus ?? 'unknown';
+    const coverUrl = toc.coverUrl ?? null;
 
     const results: Array<DownloadedChapter | undefined> = new Array(
       targetChapters.length,
@@ -483,12 +543,19 @@ export async function downloadBook(
     let nextCursor = 0;
     let fetchedChapters = 0;
     let failedChapters = 0;
+    let consecutiveFailures = 0;
+    let abortError: SourceUnavailableError | null = null;
+
+    const internalAbort = new AbortController();
+    const workerSignal = signal
+      ? AbortSignal.any([signal, internalAbort.signal])
+      : internalAbort.signal;
 
     const workerCount = Math.min(concurrency, Math.max(1, targetChapters.length));
 
     const runWorker = async (): Promise<void> => {
       while (true) {
-        if (signal?.aborted) {
+        if (workerSignal.aborted) {
           return;
         }
         const localIdx = nextCursor++;
@@ -501,6 +568,26 @@ export async function downloadBook(
         }
         const absoluteIdx = startIndex + localIdx;
 
+        const existing = options.existingChapters?.get(absoluteIdx);
+        if (existing && existing.status === 'fetched') {
+          results[localIdx] = {
+            ...existing,
+            index: absoluteIdx,
+          };
+          fetchedChapters += 1;
+          await options.onProgress?.({
+            totalChapters: targetChapters.length,
+            completedChapters: fetchedChapters + failedChapters,
+            fetchedChapters,
+            failedChapters,
+            currentChapterIndex: localIdx,
+            currentChapterTitle: existing.title || chapter.title,
+            status: 'downloading',
+          });
+          continue;
+        }
+
+        let chapterResult: DownloadedChapter;
         try {
           const fetched = await fetchFullChapter(
             client,
@@ -508,24 +595,38 @@ export async function downloadBook(
             chapter.url,
             chapter.title,
             maxChapterPages,
-            signal,
+            workerSignal,
           );
-          if (signal?.aborted) {
+          if (workerSignal.aborted) {
             return;
           }
-          results[localIdx] = {
+          chapterResult = {
             index: absoluteIdx,
             title: fetched.title,
             url: chapter.url,
             content: fetched.content,
             status: 'fetched',
           };
+          results[localIdx] = chapterResult;
           fetchedChapters += 1;
+          consecutiveFailures = 0;
         } catch (err) {
-          if (signal?.aborted || isAbortError(err)) {
+          if (signal?.aborted || (internalAbort.signal.aborted && isAbortError(err))) {
             return;
           }
-          results[localIdx] = {
+          if (isAbortError(err)) {
+            return;
+          }
+
+          if (err instanceof SourceCircuitOpenError) {
+            if (!abortError) {
+              abortError = err;
+              internalAbort.abort(err);
+            }
+            return;
+          }
+
+          chapterResult = {
             index: absoluteIdx,
             title: chapter.title,
             url: chapter.url,
@@ -533,8 +634,48 @@ export async function downloadBook(
             status: 'failed',
             error: errorMessage(err),
           };
+          results[localIdx] = chapterResult;
           failedChapters += 1;
+          consecutiveFailures += 1;
+
+          await options.onChapterResult?.(chapterResult);
+
+          if (
+            maxConsecutiveFailures > 0 &&
+            consecutiveFailures >= maxConsecutiveFailures
+          ) {
+            if (!abortError) {
+              abortError = new SourceRateLimitedError(
+                `${source.name}: aborted after ${consecutiveFailures} consecutive chapter failures (last: ${errorMessage(err)})`,
+                {
+                  consecutiveFailures,
+                  statusCode:
+                    err instanceof SourceUnavailableError ? err.statusCode : undefined,
+                  responseSnippet:
+                    err instanceof SourceUnavailableError
+                      ? err.responseSnippet
+                      : undefined,
+                  cause: err,
+                },
+              );
+              internalAbort.abort(abortError);
+            }
+            return;
+          }
+
+          await options.onProgress?.({
+            totalChapters: targetChapters.length,
+            completedChapters: fetchedChapters + failedChapters,
+            fetchedChapters,
+            failedChapters,
+            currentChapterIndex: localIdx,
+            currentChapterTitle: chapter.title,
+            status: 'downloading',
+          });
+          continue;
         }
+
+        await options.onChapterResult?.(chapterResult);
 
         await options.onProgress?.({
           totalChapters: targetChapters.length,
@@ -563,6 +704,10 @@ export async function downloadBook(
       throw createAbortError(signal);
     }
 
+    if (abortError) {
+      throw abortError;
+    }
+
     const chapters = results.filter(
       (item): item is DownloadedChapter => item !== undefined,
     );
@@ -583,6 +728,10 @@ export async function downloadBook(
       title,
       author,
       description,
+      category,
+      rawCategory,
+      serialStatus,
+      coverUrl,
       txtContent,
       totalChapters: targetChapters.length,
       fetchedChapters,

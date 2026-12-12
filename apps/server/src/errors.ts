@@ -28,8 +28,11 @@ export const ERROR_MESSAGES = {
   CHAPTER_NOT_FOUND: '章节不存在',
 
   SOURCE_NOT_FOUND: '书源不存在或未启用',
+  SOURCE_NOT_SEARCHABLE: '该书源不支持关键词搜索',
   UNSUPPORTED_SOURCE_URL: '不支持该网址对应的书源',
   SYNC_JOB_NOT_FOUND: '同步任务不存在',
+  SYNC_JOB_NOT_RETRYABLE: '当前状态的同步任务不可重试',
+  SYNC_BATCH_NOT_FOUND: '批量同步任务不存在',
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;

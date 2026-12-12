@@ -22,6 +22,8 @@
     "book": {
       "name": "meta[property='og:novel:book_name']@content",
       "author": "meta[property='og:novel:author']@content",
+      "category": "meta[property='og:novel:category']@content",
+      "status": "meta[property='og:novel:status']@content",
       "intro": "#bookIntro"
     },
     "toc": {
@@ -48,11 +50,12 @@
     "hosts": ["biquge365.net", "www.biquge365.net"],
     "enabled": true,
     "delay": 0.8,
+    "searchDelay": 15,
     "timeout": 10,
     "retries": 2,
     "budget": 16,
     "concurrency": 2,
-    "note": "搜索是 POST，站点要求间隔，所以更慢。目录在 /newbook/{id}/ 的 ul.info，不要用页面顶部的最新章节块。",
+    "note": "搜索是 POST，站点要求搜索间隔（searchDelay=15s）。目录在 /newbook/{id}/ 的 ul.info，不要用页面顶部的最新章节块。",
     "search": {
       "url": "https://www.biquge365.net/s.php",
       "method": "POST",
@@ -66,7 +69,10 @@
     },
     "book": {
       "name": "meta[property='og:novel:book_name']@content",
-      "author": "meta[property='og:novel:author']@content"
+      "author": "meta[property='og:novel:author']@content",
+      "category": "meta[property='og:novel:category']@content",
+      "status": "meta[property='og:novel:status']@content",
+      "intro": "meta[property='og:description']@content"
     },
     "toc": {
       "url": "https://www.biquge365.net/newbook/{id}/",
@@ -77,7 +83,7 @@
       "title": "#neirong h1",
       "content": "#txt",
       "remove": ["script", "style"],
-      "drop": ["^\\(本章完\\)$", "本章未完"]
+      "drop": ["^\\(本章完\\)$", "本章未完", "一秒记住【笔趣阁】"]
     }
   },
   {
@@ -104,6 +110,8 @@
     "book": {
       "name": "meta[property='og:novel:book_name']@content",
       "author": "meta[property='og:novel:author']@content",
+      "category": "meta[property='og:novel:category']@content",
+      "status": "meta[property='og:novel:status']@content",
       "intro": "#intro_pc"
     },
     "toc": {
@@ -119,7 +127,13 @@
       "next": "#next",
       "nextMode": "same-chapter",
       "remove": ["script", "style"],
-      "drop": ["正在手打中", "请记住本书首发域名", "天才一秒记住", "内容更新后，请重新刷新页面", "^第\\s*\\(\\d+/\\d+\\)\\s*页$"]
+      "drop": [
+        "正在手打中",
+        "请记住本书首发域名",
+        "天才一秒记住",
+        "内容更新后，请重新刷新页面",
+        "^第\\s*\\(\\d+/\\d+\\)\\s*页$"
+      ]
     }
   },
   {
@@ -146,6 +160,8 @@
     "book": {
       "name": "meta[property='og:novel:book_name']@content",
       "author": "meta[property='og:novel:author']@content",
+      "category": "meta[property='og:novel:category']@content",
+      "status": "meta[property='og:novel:status']@content",
       "intro": "#intro_pc"
     },
     "toc": {
@@ -161,7 +177,13 @@
       "next": "#next",
       "nextMode": "same-chapter",
       "remove": ["script", "style"],
-      "drop": ["正在手打中", "请记住本书首发域名", "天才一秒记住", "内容更新后，请重新刷新页面"]
+      "drop": [
+        "正在手打中",
+        "请记住本书首发域名",
+        "天才一秒记住",
+        "内容更新后，请重新刷新页面",
+        "^第\\s*\\(\\d+/\\d+\\)\\s*页$"
+      ]
     }
   },
   {
@@ -169,13 +191,13 @@
     "name": "香书小说",
     "homepage": "http://www.ibiqugu.net/",
     "hosts": ["ibiqugu.net", "www.ibiqugu.net"],
-    "enabled": true,
+    "enabled": false,
     "delay": 0.45,
     "timeout": 10,
     "retries": 2,
     "budget": 16,
     "concurrency": 3,
-    "note": "老式笔趣阁。目录里「最新章节」和正文在同一个 dl，选择器取第二个 dt 之后的链接。这台服务器走美国代理时首页会超时，必须直连。",
+    "note": "2026-12-12 起中国直连 IP 访问超时，暂默认禁用，网络恢复或配合自定义规则可随时重新启用。老式笔趣阁，目录选择器取第二个 dt 之后的链接。",
     "search": {
       "url": "http://www.ibiqugu.net/modules/article/waps.php",
       "method": "POST",
@@ -212,13 +234,13 @@
     "name": "笔尖中文",
     "homepage": "http://www.xbiquwk.com/",
     "hosts": ["xbiquwk.com", "www.xbiquwk.com"],
-    "enabled": true,
+    "enabled": false,
     "delay": 0.4,
     "timeout": 8,
     "retries": 2,
     "budget": 12,
     "concurrency": 3,
-    "note": "搜索 POST。目录在详情页，从第一章开始。2026-12-09 直连搜到耳根《仙逆》。",
+    "note": "2026-12-12 起中国直连 IP 访问超时，暂默认禁用，可随时重新启用。搜索 POST，目录在详情页。",
     "search": {
       "url": "http://www.xbiquwk.com/modules/article/search.php",
       "method": "POST",
@@ -248,13 +270,13 @@
     "name": "悠久小说网",
     "homepage": "http://www.ujxsw.org/",
     "hosts": ["ujxsw.org", "www.ujxsw.org"],
-    "enabled": true,
+    "enabled": false,
     "delay": 0.4,
     "timeout": 8,
     "retries": 2,
     "budget": 12,
     "concurrency": 3,
-    "note": "详情页和目录不是同一页，目录在 /read/{id}/。",
+    "note": "2026-12-12 起中国直连 IP 访问超时，暂默认禁用，可随时重新启用。详情页和目录不是同一页，目录在 /read/{id}/。",
     "search": {
       "url": "http://www.ujxsw.org/searchbooks.php",
       "method": "POST",
@@ -285,13 +307,13 @@
     "name": "鸟书网",
     "homepage": "http://www.99wx.info/",
     "hosts": ["99wx.info", "www.99wx.info"],
-    "enabled": true,
+    "enabled": false,
     "delay": 0.4,
     "timeout": 8,
     "retries": 2,
     "budget": 12,
     "concurrency": 3,
-    "note": "目录按卷分成多个 dt。选择器从第二卷标题之后取，会跳过最上面的「最新章节」，后面各卷仍在。",
+    "note": "2026-12-12 起中国直连 IP 访问超时，暂默认禁用，可随时重新启用。目录按卷分成多个 dt，跳过顶部最新章节块。",
     "search": {
       "url": "http://www.99wx.info/read/search/",
       "method": "POST",
@@ -321,13 +343,13 @@
     "name": "梦书中文",
     "homepage": "http://www.mcxs.la/",
     "hosts": ["mcxs.la", "www.mcxs.la"],
-    "enabled": true,
+    "enabled": false,
     "delay": 0.45,
     "timeout": 8,
     "retries": 2,
     "budget": 12,
     "concurrency": 3,
-    "note": "搜索字段是 name，不是 searchkey。目录同样跳过最新章节块。",
+    "note": "2026-12-12 起中国直连 IP 访问超时，暂默认禁用，可随时重新启用。搜索字段是 name，目录跳过最新章节块。",
     "search": {
       "url": "http://www.mcxs.la/search.html",
       "method": "POST",
@@ -350,6 +372,139 @@
       "content": "#content",
       "remove": ["script", "style"],
       "drop": ["天才一秒记住", "高速全文字在线阅读", "一秒记住", "^\\(本章完\\)$"]
+    }
+  },
+  {
+    "id": "fsshu",
+    "name": "笔趣屋",
+    "homepage": "https://www.fsshu.com/",
+    "hosts": ["fsshu.com", "www.fsshu.com"],
+    "enabled": true,
+    "delay": 0.5,
+    "timeout": 12,
+    "retries": 2,
+    "budget": 18,
+    "concurrency": 2,
+    "note": "搜索 GET。页面结构类似 d8zw，目录分页位于 /biquge/{id}/index_1.html。",
+    "search": {
+      "url": "https://www.fsshu.com/search.php?q={keyword}",
+      "method": "GET",
+      "list": ".box.hot dl",
+      "name": "dd > h3 > a",
+      "nameClean": "^\\[[^\\]]*\\]",
+      "author": "dd.book_other span:nth-of-type(1)",
+      "latest": "dd.book_other a",
+      "link": "dd > h3 > a"
+    },
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content",
+      "category": "meta[property='og:novel:category']@content",
+      "status": "meta[property='og:novel:status']@content",
+      "intro": ["#intro_pc", "meta[property='og:description']@content"]
+    },
+    "toc": {
+      "url": "https://www.fsshu.com/biquge/{id}/index_1.html",
+      "idFrom": "/biquge/(\\d+_\\d+)/",
+      "list": ".book_list2 ul li a",
+      "next": ".pagination li.page-item.active + li a"
+    },
+    "chapter": {
+      "title": "h1",
+      "titleClean": "-《[^》]*》\\s*$",
+      "content": "article.font_max",
+      "next": "#next",
+      "nextMode": "same-chapter",
+      "remove": ["script", "style"],
+      "drop": [
+        "^第\\s*\\(\\d+/\\d+\\)\\s*页$",
+        "正在手打中",
+        "请记住本书首发域名",
+        "天才一秒记住",
+        "内容更新后，请重新刷新页面"
+      ]
+    }
+  },
+  {
+    "id": "suduguu",
+    "name": "速读谷",
+    "homepage": "https://www.suduguu.com/",
+    "hosts": ["suduguu.com", "www.suduguu.com"],
+    "enabled": true,
+    "delay": 0.9,
+    "timeout": 10,
+    "retries": 2,
+    "budget": 16,
+    "concurrency": 1,
+    "note": "搜索 GET。章节分页采用连字符格式（如 640388-2.html），目录通过 #pages a.gr 翻页。",
+    "search": {
+      "url": "https://www.suduguu.com/i/sor.aspx?key={keyword}",
+      "method": "GET",
+      "list": ".container > .item",
+      "name": ".itemtxt h3 a",
+      "author": ".itemtxt p:nth-of-type(2) a",
+      "authorClean": "^作者[:：]\\s*",
+      "latest": ".itemtxt ul li:first-child a",
+      "link": ".itemtxt h3 a"
+    },
+    "book": {
+      "name": ".itemtxt h1 a",
+      "author": ".itemtxt p:nth-of-type(2) a",
+      "authorClean": "^作者[:：]\\s*",
+      "category": ".itemtxt p:nth-of-type(1) span:nth-child(2)",
+      "status": ".itemtxt p:nth-of-type(1) span:nth-child(1)",
+      "intro": ".des.bb"
+    },
+    "toc": {
+      "list": ".dir a",
+      "next": "#pages a.gr"
+    },
+    "chapter": {
+      "title": ".submenu h1",
+      "titleClean": "^[^>]*>\\s*",
+      "content": ".con",
+      "paragraphs": "p",
+      "next": ".prenext span:last-child a",
+      "nextMode": "same-chapter",
+      "remove": ["script", "style"],
+      "drop": ["速读谷", "suduguu", "^\\(本章完\\)$", "本章未完"]
+    }
+  },
+  {
+    "id": "shuhaige",
+    "name": "书海阁小说网",
+    "homepage": "https://www.shuhaige.net/",
+    "hosts": ["shuhaige.net", "www.shuhaige.net"],
+    "enabled": true,
+    "delay": 0.7,
+    "timeout": 10,
+    "retries": 2,
+    "budget": 16,
+    "concurrency": 2,
+    "note": "仅支持 URL 直接同步（无搜索规则）。站点 og:novel:category 不可靠，故未配置分类选择器。",
+    "book": {
+      "name": "meta[property='og:novel:book_name']@content",
+      "author": "meta[property='og:novel:author']@content",
+      "status": "meta[property='og:novel:status']@content",
+      "intro": "#intro"
+    },
+    "toc": {
+      "list": ["#list dl > dt:nth-of-type(2) ~ dd > a", "#list dd > a"]
+    },
+    "chapter": {
+      "title": ".bookname h1",
+      "content": "#content",
+      "paragraphs": "p",
+      "next": ["#pager_next", "#A3"],
+      "nextMode": "same-chapter",
+      "remove": ["script", "style"],
+      "drop": [
+        "这章没有结束",
+        "请点击下一页继续阅读",
+        "喜欢.*请大家收藏",
+        "书海阁",
+        "^\\(本章完\\)$"
+      ]
     }
   }
 ]

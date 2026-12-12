@@ -45,42 +45,58 @@ async function runWorker(): Promise<void> {
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     process.on(sig, () => {
       if (shuttingDown) {
-        logger.warn?.(`worker received second ${sig}, aborting active job`);
-        activeJobController.abort(new Error(`Worker aborted by ${sig}`));
-        return;
+        logger.warn?.(`worker received second ${sig}, forcing exit`);
+        process.exit(1);
       }
       shuttingDown = true;
-      logger.info?.(`worker received ${sig}, shutting down gracefully`);
+      logger.info?.(`worker received ${sig}, checkpointing active jobs and shutting down`);
       idleController.abort();
+      const abortErr = new Error(`Worker shutting down (${sig})`);
+      abortErr.name = 'AbortError';
+      activeJobController.abort(abortErr);
     });
   }
 
-  logger.info?.('folio sync worker started', { pollMs: config.WORKER_POLL_MS });
+  const concurrency = config.WORKER_CONCURRENCY;
+  logger.info?.('folio sync worker started', {
+    pollMs: config.WORKER_POLL_MS,
+    concurrency,
+  });
 
   let lastRecoveryAt = 0;
+  let recoveryInFlight: Promise<void> | null = null;
+
   const runRecoveryIfDue = async (): Promise<void> => {
     const nowMs = Date.now();
     if (nowMs - lastRecoveryAt < RECOVERY_INTERVAL_MS) {
       return;
     }
-    lastRecoveryAt = nowMs;
-    try {
-      const recoveredCount = await recoverStuckSyncJobs();
-      if (recoveredCount > 0) {
-        logger.warn?.('recovered stuck sync jobs', { count: recoveredCount });
-      }
-    } catch (err: unknown) {
-      logger.error?.('failed to recover stuck sync jobs', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    if (recoveryInFlight) {
+      return recoveryInFlight;
     }
+    lastRecoveryAt = nowMs;
+    recoveryInFlight = (async () => {
+      try {
+        const recoveredCount = await recoverStuckSyncJobs();
+        if (recoveredCount > 0) {
+          logger.warn?.('recovered stuck sync jobs', { count: recoveredCount });
+        }
+      } catch (err: unknown) {
+        logger.error?.('failed to recover stuck sync jobs', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        recoveryInFlight = null;
+      }
+    })();
+    return recoveryInFlight;
   };
 
-  try {
-    await runRecoveryIfDue();
-
+  const runSlot = async (slotIndex: number): Promise<void> => {
     while (!shuttingDown) {
-      await runRecoveryIfDue();
+      if (slotIndex === 0) {
+        await runRecoveryIfDue();
+      }
 
       let processed: Awaited<ReturnType<typeof processOneSyncJob>> = null;
       try {
@@ -90,6 +106,7 @@ async function runWorker(): Promise<void> {
         });
       } catch (err: unknown) {
         logger.error?.('unexpected error while polling sync jobs', {
+          slot: slotIndex,
           error: err instanceof Error ? err.message : String(err),
         });
       }
@@ -100,6 +117,7 @@ async function runWorker(): Promise<void> {
 
       if (processed) {
         logger.info?.('processed sync job', {
+          slot: slotIndex,
           jobId: processed.id,
           status: processed.status,
           bookId: processed.bookId,
@@ -111,6 +129,11 @@ async function runWorker(): Promise<void> {
 
       await sleepAbortable(config.WORKER_POLL_MS, idleController.signal);
     }
+  };
+
+  try {
+    await runRecoveryIfDue();
+    await Promise.all(Array.from({ length: concurrency }, (_, idx) => runSlot(idx)));
   } finally {
     await pool.end();
     logger.info?.('folio sync worker stopped');

@@ -34,25 +34,42 @@ export {
 } from './select.js';
 
 export {
+  normalizeBookAuthor,
+  normalizeBookTitle,
+  normalizeCategory,
+  normalizeSerialStatus,
+} from './normalize.js';
+
+export {
   createAbortError,
   decodeBody,
   DEFAULT_BUDGET,
+  DEFAULT_CIRCUIT_COOLDOWN_MS,
+  DEFAULT_CIRCUIT_THRESHOLD,
   DEFAULT_DELAY,
+  DEFAULT_JITTER_RATIO,
+  DEFAULT_MAX_BACKOFF_MULTIPLIER,
   DEFAULT_RETRIES,
   DEFAULT_RETRY_DELAY,
   DEFAULT_TIMEOUT,
   DEFAULT_USER_AGENT,
   encodeFormBody,
+  getSourceLimiter,
   HttpClient,
   isAbortError,
+  resetSourceLimiters,
   RETRY_STATUS_CODES,
   sniffCharset,
+  SourceCircuitOpenError,
+  SourceRateLimitedError,
+  SourceRateLimiter,
   SourceUnavailableError,
   type HttpClientOptions,
   type HttpRequestOptions,
   type RawHttpRequest,
   type RawHttpResponse,
   type RawHttpTransport,
+  type SourceRateLimiterOptions,
 } from './http-client.js';
 
 export {
@@ -76,6 +93,7 @@ export {
 export {
   assembleTxt,
   DEFAULT_MAX_CHAPTER_PAGES,
+  DEFAULT_MAX_CONSECUTIVE_FAILURES,
   DEFAULT_MAX_TOC_PAGES,
   DEFAULT_PER_SOURCE_RESULTS,
   downloadBook,

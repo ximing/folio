@@ -2,13 +2,16 @@ import type {
   AccessTokenItem,
   AuthResponse,
   Book,
+  BookDetail,
   BookListQuery,
   BookListResponse,
+  CategoryCount,
   ChangePasswordInput,
   ChapterDetail,
   ChapterListResponse,
   CreateAccessTokenInput,
   CreateAccessTokenResponse,
+  CreateSyncBatchInput,
   CreateSyncJobInput,
   InBookSearchResponse,
   LoginInput,
@@ -16,15 +19,28 @@ import type {
   OidcStatus,
   ReadingProgress,
   RegisterInput,
+  RetrySyncJobInput,
   SourceInfo,
   SourceSearchResponse,
+  SyncBatch,
+  SyncBatchDetail,
+  SyncBatchListResponse,
+  SyncDuplicatePolicy,
   SyncJob,
+  SyncJobChapterFailure,
+  SyncJobChapterFailureListResponse,
+  SyncJobListQuery,
+  SyncJobListResponse,
   TagCount,
   UpdateBookInput,
   UpdateProfileInput,
   UpdateReadingProgressInput,
   User,
 } from '@folio/dto';
+
+export type CreateSyncBatchRequest = Omit<CreateSyncBatchInput, 'duplicatePolicy'> & {
+  duplicatePolicy?: SyncDuplicatePolicy;
+};
 
 export type OnDuplicatePolicy = 'error' | 'replace' | 'keep';
 
@@ -273,6 +289,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
           params.set('tags', query.tags.trim());
         }
       }
+      if (query.category) params.set('category', query.category);
+      if (query.serialStatus) params.set('serialStatus', query.serialStatus);
+      if (query.hasMissingChapters !== undefined) {
+        params.set('hasMissingChapters', String(query.hasMissingChapters));
+      }
       if (query.sort) params.set('sort', query.sort);
       if (query.limit !== undefined) params.set('limit', String(query.limit));
       if (query.offset !== undefined) params.set('offset', String(query.offset));
@@ -283,6 +304,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
     async listBookTags(): Promise<TagCount[]> {
       const data = await request<{ tags: TagCount[] }>('GET', '/api/books/tags');
       return data.tags ?? [];
+    },
+
+    async listCategories(): Promise<CategoryCount[]> {
+      const data = await request<{ items: CategoryCount[] } | CategoryCount[]>(
+        'GET',
+        '/api/books/categories',
+      );
+      return Array.isArray(data) ? data : (data.items ?? []);
     },
 
     async uploadBook(input: UploadBookFormInput): Promise<Book> {
@@ -309,8 +338,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return request<Book>('POST', '/api/books/upload', { body: form });
     },
 
-    async getBook(id: string): Promise<Book> {
-      return request<Book>('GET', `/api/books/${encodeURIComponent(id)}`);
+    async getBook(id: string): Promise<BookDetail> {
+      return request<BookDetail>('GET', `/api/books/${encodeURIComponent(id)}`);
+    },
+
+    async listBookMissingChapters(bookId: string): Promise<SyncJobChapterFailure[]> {
+      const data = await request<SyncJobChapterFailureListResponse | SyncJobChapterFailure[]>(
+        'GET',
+        `/api/books/${encodeURIComponent(bookId)}/missing-chapters`,
+      );
+      return Array.isArray(data) ? data : (data.items ?? []);
     },
 
     async updateBook(id: string, input: UpdateBookInput): Promise<Book> {
@@ -379,9 +416,32 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return request<SourceSearchResponse>('GET', `/api/sources/search?${params.toString()}`);
     },
 
-    async listSyncJobs(): Promise<SyncJob[]> {
-      const data = await request<{ items: SyncJob[] } | SyncJob[]>('GET', '/api/sources/sync-jobs');
-      return Array.isArray(data) ? data : (data.items ?? []);
+    async listSyncJobs(params?: Partial<SyncJobListQuery>): Promise<SyncJobListResponse> {
+      const qs = new URLSearchParams();
+      if (params?.status) qs.set('status', params.status);
+      if (params?.sourceId?.trim()) qs.set('sourceId', params.sourceId.trim());
+      if (params?.batchId?.trim()) qs.set('batchId', params.batchId.trim());
+      if (params?.page !== undefined) qs.set('page', String(params.page));
+      if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+      const queryStr = qs.toString();
+      const data = await request<SyncJobListResponse | SyncJob[]>(
+        'GET',
+        queryStr ? `/api/sources/sync-jobs?${queryStr}` : '/api/sources/sync-jobs',
+      );
+      if (Array.isArray(data)) {
+        return {
+          items: data,
+          total: data.length,
+          page: params?.page ?? 1,
+          pageSize: params?.pageSize ?? Math.max(data.length, 50),
+        };
+      }
+      return {
+        items: data.items ?? [],
+        total: data.total ?? (data.items?.length ?? 0),
+        page: data.page ?? params?.page ?? 1,
+        pageSize: data.pageSize ?? params?.pageSize ?? 50,
+      };
     },
 
     async createSyncJob(input: CreateSyncJobInput): Promise<SyncJob> {
@@ -405,6 +465,53 @@ export function createApiClient(options: ApiClientOptions = {}) {
         `/api/sources/sync-jobs/${encodeURIComponent(id)}/cancel`,
       );
       return unwrapSyncJob(data);
+    },
+
+    async listSyncJobFailures(jobId: string): Promise<SyncJobChapterFailure[]> {
+      const data = await request<SyncJobChapterFailureListResponse | SyncJobChapterFailure[]>(
+        'GET',
+        `/api/sources/sync-jobs/${encodeURIComponent(jobId)}/failures`,
+      );
+      return Array.isArray(data) ? data : (data.items ?? []);
+    },
+
+    async retrySyncJob(jobId: string, input?: Partial<RetrySyncJobInput>): Promise<SyncJob> {
+      const payload: RetrySyncJobInput = {
+        mode: input?.mode ?? 'resume',
+        ...(input?.sourceId ? { sourceId: input.sourceId } : {}),
+        ...(input?.url ? { url: input.url } : {}),
+      };
+      const data = await request<SyncJob | { job: SyncJob }>(
+        'POST',
+        `/api/sources/sync-jobs/${encodeURIComponent(jobId)}/retry`,
+        { json: payload },
+      );
+      return unwrapSyncJob(data);
+    },
+
+    async createSyncBatch(input: CreateSyncBatchRequest): Promise<SyncBatchDetail> {
+      const payload: CreateSyncBatchInput = {
+        ...input,
+        duplicatePolicy: input.duplicatePolicy ?? 'upgrade_if_better',
+      };
+      return request<SyncBatchDetail>('POST', '/api/sources/sync-batches', {
+        json: payload,
+      });
+    },
+
+    async listSyncBatches(): Promise<SyncBatch[]> {
+      const data = await request<SyncBatchListResponse | SyncBatch[]>(
+        'GET',
+        '/api/sources/sync-batches',
+      );
+      return Array.isArray(data) ? data : (data.items ?? []);
+    },
+
+    async getSyncBatch(batchId: string): Promise<SyncBatchDetail> {
+      return request<SyncBatchDetail>(
+        'GET',
+        `/api/sources/sync-batches/${encodeURIComponent(batchId)}`,
+      );
     },
   };
 }

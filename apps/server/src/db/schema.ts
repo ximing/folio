@@ -1,6 +1,8 @@
+import type { SyncBatchUnresolvedItem } from '@folio/dto';
 import {
   bigint,
   bigserial,
+  boolean,
   doublePrecision,
   index,
   integer,
@@ -87,6 +89,13 @@ export const books = pgTable(
     chapterCount: integer('chapter_count').notNull().default(0),
     contentSha256: varchar('content_sha256', { length: 64 }).notNull(),
     coverKey: varchar('cover_key', { length: 512 }),
+    category: varchar('category', { length: 32 }),
+    rawCategory: varchar('raw_category', { length: 64 }),
+    categoryLocked: boolean('category_locked').notNull().default(false),
+    serialStatus: varchar('serial_status', { length: 16 }).notNull().default('unknown'),
+    normTitle: varchar('norm_title', { length: 200 }).notNull().default(''),
+    normAuthor: varchar('norm_author', { length: 120 }).notNull().default(''),
+    missingChapterCount: integer('missing_chapter_count').notNull().default(0),
     sourceId: varchar('source_id', { length: 64 }),
     sourceUrl: varchar('source_url', { length: 1000 }),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
@@ -96,11 +105,39 @@ export const books = pgTable(
   (t) => [
     index('books_user_updated_idx').on(t.userId, t.updatedAt.desc()),
     index('books_user_sha256_idx').on(t.userId, t.contentSha256),
+    index('books_user_category_idx').on(t.userId, t.category),
+    index('books_user_norm_identity_idx').on(t.userId, t.normTitle, t.normAuthor),
   ],
 );
 
 export type BookRow = typeof books.$inferSelect;
 export type NewBookRow = typeof books.$inferInsert;
+
+export const bookSources = pgTable(
+  'book_sources',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sourceId: varchar('source_id', { length: 64 }),
+    sourceName: varchar('source_name', { length: 120 }),
+    sourceUrl: varchar('source_url', { length: 1000 }).notNull(),
+    isPrimary: boolean('is_primary').notNull().default(false),
+    lastChapterCount: integer('last_chapter_count'),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('book_sources_user_url_uidx').on(t.userId, t.sourceUrl),
+    index('book_sources_book_id_idx').on(t.bookId),
+  ],
+);
+
+export type BookSourceRow = typeof bookSources.$inferSelect;
 
 export const bookTags = pgTable(
   'book_tags',
@@ -158,6 +195,27 @@ export const readingProgress = pgTable(
 
 export type ReadingProgressRow = typeof readingProgress.$inferSelect;
 
+export const syncBatches = pgTable(
+  'sync_batches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 120 }),
+    totalItems: integer('total_items').notNull().default(0),
+    unresolvedItemsJson: jsonb('unresolved_items_json')
+      .$type<SyncBatchUnresolvedItem[]>()
+      .notNull()
+      .default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('sync_batches_user_created_idx').on(t.userId, t.createdAt.desc())],
+);
+
+export type SyncBatchRow = typeof syncBatches.$inferSelect;
+
 export const syncJobs = pgTable(
   'sync_jobs',
   {
@@ -166,18 +224,29 @@ export const syncJobs = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     bookId: uuid('book_id').references(() => books.id, { onDelete: 'set null' }),
+    batchId: uuid('batch_id').references(() => syncBatches.id, { onDelete: 'set null' }),
     sourceId: varchar('source_id', { length: 64 }),
     sourceName: varchar('source_name', { length: 120 }),
     sourceUrl: varchar('source_url', { length: 1000 }).notNull(),
     title: varchar('title', { length: 200 }),
     author: varchar('author', { length: 120 }),
+    category: varchar('category', { length: 32 }),
     tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
+    duplicatePolicy: varchar('duplicate_policy', { length: 24 })
+      .notNull()
+      .default('upgrade_if_better'),
     maxChapters: integer('max_chapters'),
     status: varchar('status', { length: 24 }).notNull().default('pending'),
     totalChapters: integer('total_chapters').notNull().default(0),
     fetchedChapters: integer('fetched_chapters').notNull().default(0),
     failedChapters: integer('failed_chapters').notNull().default(0),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxRetries: integer('max_retries').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    errorCode: varchar('error_code', { length: 32 }),
     errorMessage: text('error_message'),
+    errorSnippet: text('error_snippet'),
+    skippedReason: text('skipped_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp('started_at', { withTimezone: true }),
@@ -186,7 +255,37 @@ export const syncJobs = pgTable(
   (t) => [
     index('sync_jobs_user_created_idx').on(t.userId, t.createdAt.desc()),
     index('sync_jobs_status_created_idx').on(t.status, t.createdAt),
+    index('sync_jobs_batch_id_idx').on(t.batchId),
+    index('sync_jobs_status_retry_idx').on(t.status, t.nextRetryAt, t.createdAt),
   ],
 );
 
 export type SyncJobRow = typeof syncJobs.$inferSelect;
+
+export const syncJobChapterFailures = pgTable(
+  'sync_job_chapter_failures',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    jobId: uuid('job_id')
+      .notNull()
+      .references(() => syncJobs.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id').references(() => books.id, { onDelete: 'set null' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    chapterIndex: integer('chapter_index').notNull(),
+    chapterTitle: varchar('chapter_title', { length: 255 }).notNull(),
+    chapterUrl: varchar('chapter_url', { length: 1000 }).notNull(),
+    errorMessage: text('error_message').notNull(),
+    attempts: integer('attempts').notNull().default(1),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('sync_job_chapter_failures_job_idx_uidx').on(t.jobId, t.chapterIndex),
+    index('sync_job_chapter_failures_book_idx').on(t.bookId, t.resolvedAt),
+  ],
+);
+
+export type SyncJobChapterFailureRow = typeof syncJobChapterFailures.$inferSelect;

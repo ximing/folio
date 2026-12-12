@@ -51,6 +51,14 @@ export async function searchAcrossSources(
 ): Promise<SourceSearchResponse> {
   const rules = loadAvailableSources(opts?.customSourcesDir);
   const sourceIds = parseSourceIdsFilter(query.sources);
+  if (sourceIds && sourceIds.length > 0) {
+    const matchedRules = sourceIds
+      .map((id) => getSourceById(rules, id))
+      .filter((r): r is SourceRule => Boolean(r && r.enabled));
+    if (matchedRules.length > 0 && matchedRules.every((r) => !r.search)) {
+      throw AppError.of(400, 'SOURCE_NOT_SEARCHABLE');
+    }
+  }
   const searchFn = opts?.searchSourcesFn ?? searchSources;
 
   return searchFn(rules, query.keyword, {
@@ -58,6 +66,7 @@ export async function searchAcrossSources(
     timeout: query.timeout,
     retries: query.retries,
     budget: query.budget,
+    proxy: config.SOURCE_PROXY_URL,
     signal: opts?.signal,
   });
 }

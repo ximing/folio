@@ -70,6 +70,9 @@ export const envSchema = z.object({
     .positive()
     .default(100 * 1024 * 1024),
   WORKER_POLL_MS: z.coerce.number().int().positive().default(2000),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(4),
+  SOURCE_PROXY_URL: optionalUrl,
+  SYNC_DEFAULT_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
 });
 
 export const config = envSchema.parse(process.env);

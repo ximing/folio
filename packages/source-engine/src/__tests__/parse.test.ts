@@ -15,6 +15,8 @@ const builtinSources = loadSources();
 const bqg = getSourceById(builtinSources, 'bqg-info')!;
 const d8zw = getSourceById(builtinSources, 'd8zw')!;
 const biquge365 = getSourceById(builtinSources, 'biquge365')!;
+const suduguu = getSourceById(builtinSources, 'suduguu')!;
+const shuhaige = getSourceById(builtinSources, 'shuhaige')!;
 
 describe('parse', () => {
   it('scores exact title higher than prefix and unrelated titles', () => {
@@ -91,12 +93,15 @@ describe('parse', () => {
     expect(hits[0].url).toBe('https://www.biquge365.net/book/49611/');
   });
 
-  it('parses book metadata and resolves tocUrl via idFrom + template', () => {
+  it('parses book metadata (including category, status, cover) and resolves tocUrl via idFrom + template', () => {
     const html = `
       <html>
         <head>
           <meta property="og:novel:book_name" content="仙逆" />
           <meta property="og:novel:author" content="作者：耳根" />
+          <meta property="og:novel:category" content="修真小说" />
+          <meta property="og:novel:status" content="已完结" />
+          <meta property="og:image" content="/covers/xianni.jpg" />
         </head>
         <body>
           <div id="intro_pc">顺为凡，逆则仙。</div>
@@ -114,11 +119,69 @@ describe('parse', () => {
       author: '耳根',
       description: '顺为凡，逆则仙。',
       tocUrl: 'https://www.d8zw.com/12/34567/index_1.html',
+      rawCategory: '修真小说',
+      category: '仙侠修真',
+      rawStatus: '已完结',
+      serialStatus: 'completed',
+      coverUrl: 'https://www.d8zw.com/covers/xianni.jpg',
     });
 
     expect(
       resolveTocUrl(biquge365, 'https://www.biquge365.net/book/49611/'),
     ).toBe('https://www.biquge365.net/newbook/49611/');
+  });
+
+  it('supports hyphen chapter pagination (e.g. suduguu 640388.html -> 640388-2.html)', () => {
+    expect(
+      isSameChapter(
+        'https://www.suduguu.com/book/12/640388.html',
+        'https://www.suduguu.com/book/12/640388-2.html',
+      ),
+    ).toBe(true);
+    expect(
+      isSameChapter(
+        'https://www.suduguu.com/book/12/640388-2.html',
+        'https://www.suduguu.com/book/12/640388-3.html',
+      ),
+    ).toBe(true);
+    expect(
+      isSameChapter(
+        'https://www.suduguu.com/book/12/640388.html',
+        'https://www.suduguu.com/book/12/640389.html',
+      ),
+    ).toBe(false);
+    expect(
+      isSameChapter(
+        'https://www.suduguu.com/book/12/640388-2.html',
+        'https://www.suduguu.com/book/12/640389.html',
+      ),
+    ).toBe(false);
+
+    const html = `
+      <div class="submenu"><h1>书名 > 第一章 测试</h1></div>
+      <div class="con">
+        <p>第一段</p>
+        <p>速读谷广告</p>
+      </div>
+      <div class="prenext">
+        <span><a href="640387.html">上一章</a></span>
+        <span><a href="640388-2.html">下一页</a></span>
+      </div>
+    `;
+    const parsed = parseChapterPage(
+      html,
+      'https://www.suduguu.com/book/12/640388.html',
+      suduguu,
+    );
+    expect(parsed.title).toBe('第一章 测试');
+    expect(parsed.content).toBe('第一段');
+    expect(parsed.nextPageUrl).toBe('https://www.suduguu.com/book/12/640388-2.html');
+  });
+
+  it('returns empty search results for URL-only sources without a search rule', () => {
+    expect(
+      parseSearchResults('<html><body>anything</body></html>', 'https://www.shuhaige.net/', shuhaige, '仙逆'),
+    ).toEqual([]);
   });
 
   it('parses TOC page with deduplication, next page link, and toc.skip', () => {

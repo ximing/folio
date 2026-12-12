@@ -11,9 +11,9 @@ import {
 } from '../rules.js';
 
 describe('rules', () => {
-  it('loads all 9 builtin sources and validates them', () => {
+  it('loads all 12 builtin sources (7 enabled: 6 searchable + 1 URL-only) and validates them', () => {
     const sources = loadSources();
-    expect(sources).toHaveLength(9);
+    expect(sources).toHaveLength(12);
     const ids = sources.map((s) => s.id);
     expect(ids).toEqual([
       'bqg-info',
@@ -25,11 +25,34 @@ describe('rules', () => {
       'ujxsw',
       '99wx',
       'mcxs',
+      'fsshu',
+      'suduguu',
+      'shuhaige',
     ]);
+
+    const enabled = sources.filter((s) => s.enabled);
+    expect(enabled).toHaveLength(7);
+    const enabledSearchable = enabled.filter((s) => Boolean(s.search));
+    const enabledUrlOnly = enabled.filter((s) => !s.search);
+    expect(enabledSearchable.map((s) => s.id)).toEqual([
+      'bqg-info',
+      'biquge365',
+      'd8zw',
+      'xbiquge-info',
+      'fsshu',
+      'suduguu',
+    ]);
+    expect(enabledUrlOnly.map((s) => s.id)).toEqual(['shuhaige']);
+
+    const biquge365 = getSourceById(sources, 'biquge365');
+    expect(biquge365?.searchDelay).toBe(15);
+
     for (const source of sources) {
       expect(source.builtin).toBe(true);
-      expect(source.enabled).toBe(true);
-      expect(() => sourceInfoSchema.parse(toSourceInfo(source))).not.toThrow();
+      const info = toSourceInfo(source);
+      expect(() => sourceInfoSchema.parse(info)).not.toThrow();
+      expect(info.searchable).toBe(Boolean(source.search));
+      expect(info.proxyRequired).toBe(source.proxyRequired);
     }
   });
 
@@ -58,11 +81,7 @@ describe('rules', () => {
         homepage: 'https://custom.example.com/',
         enabled: true,
         encoding: 'gbk',
-        search: {
-          url: 'https://custom.example.com/s?q={keyword}',
-          list: '.book',
-          name: 'h3 a',
-        },
+        proxyRequired: true,
         toc: { list: '#toc a', skip: 2 },
         chapter: { content: '#text' },
       };
@@ -79,7 +98,7 @@ describe('rules', () => {
       );
 
       const sources = loadSources(dir);
-      expect(sources).toHaveLength(10);
+      expect(sources).toHaveLength(13);
 
       const overridden = getSourceById(sources, 'bqg-info');
       expect(overridden).not.toBeNull();
@@ -91,6 +110,8 @@ describe('rules', () => {
       expect(added).not.toBeNull();
       expect(added?.builtin).toBe(false);
       expect(added?.encoding).toBe('gbk');
+      expect(added?.proxyRequired).toBe(true);
+      expect(added?.search).toBeUndefined();
       expect(added?.toc.skip).toBe(2);
 
       const untouched = getSourceById(sources, 'd8zw');
@@ -102,7 +123,7 @@ describe('rules', () => {
 
   it('ignores non-existent custom directory cleanly', () => {
     const sources = loadSources('/tmp/non-existent-folio-sources-dir-xyz');
-    expect(sources).toHaveLength(9);
+    expect(sources).toHaveLength(12);
   });
 
   it('matches URL host ignoring leading www. and skips disabled sources', () => {
@@ -116,12 +137,19 @@ describe('rules', () => {
     expect(
       matchSourceByUrl(sources, 'https://www.bqg.info/book/123/')?.id,
     ).toBe('bqg-info');
-    expect(matchSourceByUrl(sources, 'http://ibiqugu.net/1/2/')?.id).toBe(
-      'ibiqugu',
-    );
+    expect(
+      matchSourceByUrl(sources, 'https://www.fsshu.com/biquge/12_345/')?.id,
+    ).toBe('fsshu');
+    expect(
+      matchSourceByUrl(sources, 'https://suduguu.com/book/123/')?.id,
+    ).toBe('suduguu');
+    expect(
+      matchSourceByUrl(sources, 'https://www.shuhaige.net/12345/')?.id,
+    ).toBe('shuhaige');
 
-    // Disabled source should not match
+    // Disabled sources should not match
     expect(matchSourceByUrl(sources, 'https://www.d8zw.com/1/2/')).toBeNull();
+    expect(matchSourceByUrl(sources, 'http://ibiqugu.net/1/2/')).toBeNull();
 
     // Unknown or invalid URL
     expect(matchSourceByUrl(sources, 'https://unknown.example.com/')).toBeNull();
