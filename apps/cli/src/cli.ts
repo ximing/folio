@@ -17,6 +17,7 @@ import {
   type BookCategory,
   type BookSerialStatus,
   type BookSort,
+  type CatalogSummary,
   type RetrySyncJobInput,
   type SyncBatchItemInput,
   type SyncDuplicatePolicy,
@@ -144,6 +145,51 @@ function parseRetryMode(value: string): RetrySyncJobInput['mode'] {
     );
   }
   return parsed.data;
+}
+
+function parseCatalogTier(value: string): 1 | 2 | 3 {
+  const num = Number(value);
+  if (num !== 1 && num !== 2 && num !== 3) {
+    throw new InvalidArgumentError(`Invalid tier "${value}". Expected 1, 2, or 3`);
+  }
+  return num;
+}
+
+function formatGigabytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
+    return 'unknown';
+  }
+  const gb = bytes / (1024 * 1024 * 1024);
+  return `${gb >= 100 ? gb.toFixed(0) : gb.toFixed(2)} GB`;
+}
+
+function printCatalogSummary(summary: CatalogSummary, out: (line: string) => void): void {
+  out(
+    `Catalog entries: total=${summary.totalEntries}, unique=${summary.uniqueBooks}`,
+  );
+  out(
+    `Sync pool:       synced=${summary.syncedCount}, queued=${summary.queuedCount}, duplicate_skipped=${summary.duplicateSkippedCount}, discovered=${summary.discoveredCount}, failed=${summary.failedCount}`,
+  );
+  const diskFlag = summary.diskSafetyPaused ? ' [DISK SAFETY PAUSED]' : '';
+  out(
+    `Disk free:       ${formatGigabytes(summary.diskFreeBytes)} (min threshold: ${formatGigabytes(summary.diskMinFreeBytes)})${diskFlag}`,
+  );
+  out(`Active feeds:    ${summary.activeFeeds}/${summary.feeds.length}`);
+
+  if (summary.feeds.length === 0) {
+    out('Feeds:           (none configured)');
+    return;
+  }
+
+  out('Feeds:');
+  for (const feed of summary.feeds) {
+    const source = feed.sourceName || feed.sourceId;
+    const errPart = feed.lastError ? ` | err=${feed.lastError}` : '';
+    const autoPart = feed.autoEnqueue ? 'auto' : 'manual';
+    out(
+      `  [T${feed.tier}] [${feed.status}] ${source} / ${feed.label} — ${feed.pagesCrawled} pages, ${feed.entriesDiscovered} entries (${autoPart})${errPart}`,
+    );
+  }
 }
 
 export function parseBatchFileLines(
@@ -873,6 +919,80 @@ export function createProgram(deps: CliRuntimeDeps = {}): Command {
         out(`  ${f.chapterUrl}`);
       }
       out(`Total failures: ${failures.length}`);
+    });
+
+  const catalogCmd = sourceCmd
+    .command('catalog')
+    .description('Manage site-wide book catalog crawling and deduplication pool');
+
+  catalogCmd
+    .command('status')
+    .description('Show catalog crawl counters, disk space, and active feeds')
+    .action(async () => {
+      const globals = getGlobals();
+      const client = createApiClientFromGlobals(globals, deps);
+      const summary = await client.getCatalogSummary();
+
+      if (globals.json) {
+        out(JSON.stringify(summary, null, 2));
+        return;
+      }
+
+      printCatalogSummary(summary, out);
+    });
+
+  catalogCmd
+    .command('start')
+    .description('Start site-wide catalog crawls')
+    .option('--tier <tier>', 'Maximum feed tier to crawl (1, 2, or 3)', parseCatalogTier, 2)
+    .option('--source <ids...>', 'Filter crawl to specific source ID(s)')
+    .option('--no-auto-enqueue', 'Crawl catalog without automatically enqueueing sync jobs')
+    .action(
+      async (opts: {
+        tier: 1 | 2 | 3;
+        source?: string[];
+        autoEnqueue: boolean;
+      }) => {
+        const globals = getGlobals();
+        const client = createApiClientFromGlobals(globals, deps);
+        const sourceIds = opts.source
+          ?.flatMap((item) => item.split(','))
+          .map((item) => item.trim())
+          .filter(Boolean);
+
+        const summary = await client.startCatalogCrawls({
+          maxTier: opts.tier,
+          sourceIds: sourceIds && sourceIds.length > 0 ? sourceIds : undefined,
+          autoEnqueue: opts.autoEnqueue,
+        });
+
+        if (globals.json) {
+          out(JSON.stringify(summary, null, 2));
+          return;
+        }
+
+        out(
+          `Catalog crawl started (maxTier=${opts.tier}, autoEnqueue=${opts.autoEnqueue}).`,
+        );
+        printCatalogSummary(summary, out);
+      },
+    );
+
+  catalogCmd
+    .command('pause')
+    .description('Pause all active catalog crawls')
+    .action(async () => {
+      const globals = getGlobals();
+      const client = createApiClientFromGlobals(globals, deps);
+      const summary = await client.pauseAllCatalogCrawls();
+
+      if (globals.json) {
+        out(JSON.stringify(summary, null, 2));
+        return;
+      }
+
+      out('All catalog crawls paused.');
+      printCatalogSummary(summary, out);
     });
 
   return program;

@@ -9,12 +9,19 @@ import {
   type Book,
   type BookListQuery,
   type BookListResponse,
+  type CatalogCrawlState,
+  type CatalogEntryListQuery,
+  type CatalogEntryListResponse,
+  type CatalogFeedInfo,
+  type CatalogFeedListResponse,
+  type CatalogSummary,
   type CategoryCount,
   type CreateSyncBatchInput,
   type CreateSyncJobInput,
   type RetrySyncJobInput,
   type SourceSearchQuery,
   type SourceSearchResponse,
+  type StartCatalogCrawlInput,
   type SyncBatch,
   type SyncBatchDetail,
   type SyncBatchListResponse,
@@ -24,6 +31,7 @@ import {
   type SyncJobChapterFailureListResponse,
   type SyncJobListQuery,
   type SyncJobListResponse,
+  type UpdateCatalogCrawlInput,
   type User,
 } from '@folio/dto';
 import { normalizeServerUrl } from './config.js';
@@ -506,5 +514,68 @@ export class FolioApiClient {
       'GET',
       `/api/sources/sync-batches/${encodeURIComponent(batchId)}`,
     );
+  }
+
+  async listCatalogFeeds(): Promise<CatalogFeedInfo[]> {
+    const data = await this.requestJson<CatalogFeedListResponse | CatalogFeedInfo[]>(
+      'GET',
+      '/api/sources/catalog/feeds',
+    );
+    return Array.isArray(data) ? data : (data.items ?? []);
+  }
+
+  async getCatalogSummary(): Promise<CatalogSummary> {
+    return this.requestJson<CatalogSummary>('GET', '/api/sources/catalog/summary');
+  }
+
+  async startCatalogCrawls(input: Partial<StartCatalogCrawlInput> = {}): Promise<CatalogSummary> {
+    return this.requestJson<CatalogSummary>('POST', '/api/sources/catalog/crawls', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+
+  async pauseAllCatalogCrawls(): Promise<CatalogSummary> {
+    return this.requestJson<CatalogSummary>('POST', '/api/sources/catalog/crawls/pause-all');
+  }
+
+  async updateCatalogCrawl(
+    id: string,
+    input: UpdateCatalogCrawlInput,
+  ): Promise<CatalogCrawlState> {
+    return this.requestJson<CatalogCrawlState>(
+      'PATCH',
+      `/api/sources/catalog/crawls/${encodeURIComponent(id)}`,
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async listCatalogEntries(
+    query: Partial<CatalogEntryListQuery> = {},
+  ): Promise<CatalogEntryListResponse> {
+    const params = new URLSearchParams();
+    if (query.q !== undefined && query.q.trim() !== '') params.set('q', query.q.trim());
+    if (query.sourceId !== undefined && query.sourceId.trim() !== '') {
+      params.set('sourceId', query.sourceId.trim());
+    }
+    if (query.category !== undefined) params.set('category', query.category);
+    if (query.status !== undefined) params.set('status', query.status);
+    if (query.page !== undefined) params.set('page', String(query.page));
+    if (query.pageSize !== undefined) params.set('pageSize', String(query.pageSize));
+
+    const data = await this.requestJson<CatalogEntryListResponse>(
+      'GET',
+      '/api/sources/catalog/entries',
+      { params },
+    );
+    return {
+      items: data.items ?? [],
+      total: data.total ?? (data.items?.length ?? 0),
+      page: data.page ?? query.page ?? 1,
+      pageSize: data.pageSize ?? query.pageSize ?? 50,
+    };
   }
 }

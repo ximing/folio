@@ -289,3 +289,78 @@ export const syncJobChapterFailures = pgTable(
 );
 
 export type SyncJobChapterFailureRow = typeof syncJobChapterFailures.$inferSelect;
+
+export const catalogCrawlStates = pgTable(
+  'catalog_crawl_states',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sourceId: varchar('source_id', { length: 64 }).notNull(),
+    sourceName: varchar('source_name', { length: 120 }),
+    feedKey: varchar('feed_key', { length: 64 }).notNull(),
+    label: varchar('label', { length: 120 }).notNull(),
+    tier: integer('tier').notNull().default(2),
+    startUrl: varchar('start_url', { length: 1000 }).notNull(),
+    currentUrl: varchar('current_url', { length: 1000 }),
+    pagesCrawled: integer('pages_crawled').notNull().default(0),
+    entriesDiscovered: integer('entries_discovered').notNull().default(0),
+    newEntriesCount: integer('new_entries_count').notNull().default(0),
+    status: varchar('status', { length: 24 }).notNull().default('active'),
+    autoEnqueue: boolean('auto_enqueue').notNull().default(true),
+    lastError: text('last_error'),
+    lastCrawledAt: timestamp('last_crawled_at', { withTimezone: true }),
+    nextCrawlAt: timestamp('next_crawl_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('catalog_crawl_states_user_source_feed_uidx').on(t.userId, t.sourceId, t.feedKey),
+    index('catalog_crawl_states_status_next_idx').on(t.status, t.nextCrawlAt),
+  ],
+);
+
+export type CatalogCrawlStateRow = typeof catalogCrawlStates.$inferSelect;
+
+export const catalogEntries = pgTable(
+  'catalog_entries',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sourceId: varchar('source_id', { length: 64 }).notNull(),
+    sourceName: varchar('source_name', { length: 120 }),
+    feedKey: varchar('feed_key', { length: 64 }).notNull(),
+    tier: integer('tier').notNull().default(2),
+    sourceUrl: varchar('source_url', { length: 1000 }).notNull(),
+    title: varchar('title', { length: 200 }).notNull(),
+    author: varchar('author', { length: 120 }).notNull().default(''),
+    normTitle: varchar('norm_title', { length: 200 }).notNull(),
+    normAuthor: varchar('norm_author', { length: 120 }).notNull().default(''),
+    rawCategory: varchar('raw_category', { length: 64 }),
+    category: varchar('category', { length: 32 }),
+    serialStatus: varchar('serial_status', { length: 16 }).notNull().default('unknown'),
+    latestChapter: varchar('latest_chapter', { length: 255 }),
+    rankPosition: integer('rank_position').notNull().default(0),
+    status: varchar('status', { length: 24 }).notNull().default('discovered'),
+    linkedBookId: uuid('linked_book_id').references(() => books.id, { onDelete: 'set null' }),
+    lastJobId: uuid('last_job_id').references(() => syncJobs.id, { onDelete: 'set null' }),
+    discoveredAt: timestamp('discovered_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('catalog_entries_user_source_url_uidx').on(t.userId, t.sourceUrl),
+    index('catalog_entries_user_norm_idx').on(t.userId, t.normTitle, t.normAuthor),
+    index('catalog_entries_user_pick_idx').on(
+      t.userId,
+      t.sourceId,
+      t.status,
+      t.tier,
+      t.rankPosition,
+    ),
+  ],
+);
+
+export type CatalogEntryRow = typeof catalogEntries.$inferSelect;

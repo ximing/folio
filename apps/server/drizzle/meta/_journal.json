@@ -15,6 +15,13 @@
       "when": 1797089290970,
       "tag": "0001_married_lethal_legion",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797099496590,
+      "tag": "0002_empty_blazing_skull",
+      "breakpoints": true
     }
   ]
 }

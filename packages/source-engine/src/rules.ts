@@ -63,6 +63,31 @@ export const chapterRuleSchema = z.object({
 });
 export type ChapterRule = z.infer<typeof chapterRuleSchema>;
 
+export const catalogFeedRuleSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(2),
+  url: z.string().url(),
+  list: selectorSpecSchema,
+  name: selectorSpecSchema,
+  nameClean: z.string().optional(),
+  link: selectorSpecSchema.optional(),
+  author: selectorSpecSchema.optional(),
+  authorClean: z.string().optional(),
+  category: selectorSpecSchema.optional(),
+  categoryClean: z.string().optional(),
+  categoryExtract: z.string().optional(),
+  defaultCategory: z.string().optional(),
+  status: selectorSpecSchema.optional(),
+  statusClean: z.string().optional(),
+  defaultStatus: z.string().optional(),
+  latest: selectorSpecSchema.optional(),
+  next: selectorSpecSchema.optional(),
+  nextText: z.string().optional(),
+  maxPages: z.number().int().positive().optional(),
+});
+export type CatalogFeedRule = z.infer<typeof catalogFeedRuleSchema>;
+
 export const sourceRuleSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -86,6 +111,7 @@ export const sourceRuleSchema = z.object({
   book: bookRuleSchema.optional(),
   toc: tocRuleSchema,
   chapter: chapterRuleSchema,
+  catalogs: z.array(catalogFeedRuleSchema).optional(),
 });
 
 export type SourceRule = z.infer<typeof sourceRuleSchema>;

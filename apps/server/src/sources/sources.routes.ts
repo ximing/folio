@@ -1,13 +1,24 @@
 import {
+  catalogEntryListQuerySchema,
   createSyncBatchInputSchema,
   createSyncJobInputSchema,
   retrySyncJobInputSchema,
   sourceSearchQuerySchema,
+  startCatalogCrawlInputSchema,
   syncJobListQuerySchema,
+  updateCatalogCrawlInputSchema,
 } from '@folio/dto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../auth/authenticate.js';
+import {
+  getCatalogSummary,
+  listCatalogEntries,
+  listCatalogFeeds,
+  pauseAllCatalogCrawls,
+  startCatalogCrawls,
+  updateCatalogCrawl,
+} from './catalog.service.js';
 import { listAvailableSources, searchAcrossSources } from './sources.service.js';
 import {
   cancelSyncJob,
@@ -80,5 +91,33 @@ export function registerSourceRoutes(app: FastifyInstance): void {
   app.get('/api/sources/sync-batches/:id', auth, async (req) => {
     const { id } = uuidIdParamsSchema.parse(req.params);
     return getSyncBatch(requireUser(req).id, id);
+  });
+
+  app.get('/api/sources/catalog/feeds', auth, async () => {
+    return { items: listCatalogFeeds() };
+  });
+
+  app.get('/api/sources/catalog/summary', auth, async (req) => {
+    return getCatalogSummary(requireUser(req).id);
+  });
+
+  app.post('/api/sources/catalog/crawls', auth, async (req) => {
+    const input = startCatalogCrawlInputSchema.parse(req.body ?? {});
+    return startCatalogCrawls(requireUser(req).id, input);
+  });
+
+  app.post('/api/sources/catalog/crawls/pause-all', auth, async (req) => {
+    return pauseAllCatalogCrawls(requireUser(req).id);
+  });
+
+  app.patch('/api/sources/catalog/crawls/:id', auth, async (req) => {
+    const { id } = uuidIdParamsSchema.parse(req.params);
+    const input = updateCatalogCrawlInputSchema.parse(req.body ?? {});
+    return updateCatalogCrawl(requireUser(req).id, id, input);
+  });
+
+  app.get('/api/sources/catalog/entries', auth, async (req) => {
+    const query = catalogEntryListQuerySchema.parse(req.query ?? {});
+    return listCatalogEntries(requireUser(req).id, query);
   });
 }

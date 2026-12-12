@@ -33,6 +33,7 @@ export const ERROR_MESSAGES = {
   SYNC_JOB_NOT_FOUND: '同步任务不存在',
   SYNC_JOB_NOT_RETRYABLE: '当前状态的同步任务不可重试',
   SYNC_BATCH_NOT_FOUND: '批量同步任务不存在',
+  CATALOG_CRAWL_NOT_FOUND: '书库采集任务不存在',
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;

@@ -5,6 +5,12 @@ import type {
   BookDetail,
   BookListQuery,
   BookListResponse,
+  CatalogCrawlState,
+  CatalogEntryListQuery,
+  CatalogEntryListResponse,
+  CatalogFeedInfo,
+  CatalogFeedListResponse,
+  CatalogSummary,
   CategoryCount,
   ChangePasswordInput,
   ChapterDetail,
@@ -22,6 +28,7 @@ import type {
   RetrySyncJobInput,
   SourceInfo,
   SourceSearchResponse,
+  StartCatalogCrawlInput,
   SyncBatch,
   SyncBatchDetail,
   SyncBatchListResponse,
@@ -33,6 +40,7 @@ import type {
   SyncJobListResponse,
   TagCount,
   UpdateBookInput,
+  UpdateCatalogCrawlInput,
   UpdateProfileInput,
   UpdateReadingProgressInput,
   User,
@@ -512,6 +520,65 @@ export function createApiClient(options: ApiClientOptions = {}) {
         'GET',
         `/api/sources/sync-batches/${encodeURIComponent(batchId)}`,
       );
+    },
+
+    // --- Site-wide Catalog Crawl & Dedup Pool ---
+    async listCatalogFeeds(): Promise<CatalogFeedInfo[]> {
+      const data = await request<CatalogFeedListResponse | CatalogFeedInfo[]>(
+        'GET',
+        '/api/sources/catalog/feeds',
+      );
+      return Array.isArray(data) ? data : (data.items ?? []);
+    },
+
+    async getCatalogSummary(): Promise<CatalogSummary> {
+      return request<CatalogSummary>('GET', '/api/sources/catalog/summary');
+    },
+
+    async startCatalogCrawls(
+      input: Partial<StartCatalogCrawlInput> = {},
+    ): Promise<CatalogSummary> {
+      return request<CatalogSummary>('POST', '/api/sources/catalog/crawls', {
+        json: input,
+      });
+    },
+
+    async pauseAllCatalogCrawls(): Promise<CatalogSummary> {
+      return request<CatalogSummary>('POST', '/api/sources/catalog/crawls/pause-all');
+    },
+
+    async updateCatalogCrawl(
+      id: string,
+      input: UpdateCatalogCrawlInput,
+    ): Promise<CatalogCrawlState> {
+      return request<CatalogCrawlState>(
+        'PATCH',
+        `/api/sources/catalog/crawls/${encodeURIComponent(id)}`,
+        { json: input },
+      );
+    },
+
+    async listCatalogEntries(
+      params?: Partial<CatalogEntryListQuery>,
+    ): Promise<CatalogEntryListResponse> {
+      const qs = new URLSearchParams();
+      if (params?.q?.trim()) qs.set('q', params.q.trim());
+      if (params?.sourceId?.trim()) qs.set('sourceId', params.sourceId.trim());
+      if (params?.category) qs.set('category', params.category);
+      if (params?.status) qs.set('status', params.status);
+      if (params?.page !== undefined) qs.set('page', String(params.page));
+      if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+      const queryStr = qs.toString();
+      const data = await request<CatalogEntryListResponse>(
+        'GET',
+        queryStr ? `/api/sources/catalog/entries?${queryStr}` : '/api/sources/catalog/entries',
+      );
+      return {
+        items: data.items ?? [],
+        total: data.total ?? (data.items?.length ?? 0),
+        page: data.page ?? params?.page ?? 1,
+        pageSize: data.pageSize ?? params?.pageSize ?? 50,
+      };
     },
   };
 }

@@ -1,6 +1,8 @@
 import {
   BOOK_CATEGORIES,
   type BookCategory,
+  type CatalogCrawlState,
+  type CatalogSummary,
   type RetrySyncJobInput,
   type SourceInfo,
   type SourceSearchResponse,
@@ -17,11 +19,15 @@ import {
   BookOpen,
   ChevronDown,
   ChevronUp,
+  Compass,
   DownloadCloud,
   ExternalLink,
+  HardDrive,
   Layers,
   Link2,
   Loader2,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
@@ -62,6 +68,28 @@ const JOB_FILTER_TABS: Array<{ value: JobFilterTab; label: string }> = [
   { value: 'failed', label: '失败归档' },
   { value: 'skipped', label: '已跳过' },
 ];
+
+const CATALOG_TIER_OPTIONS: Array<{ value: 1 | 2 | 3; label: string }> = [
+  { value: 1, label: '仅 Tier 1 热门完本榜' },
+  { value: 2, label: 'Tier 1 + 2 全本库（推荐）' },
+  { value: 3, label: '全部 Tier 1~3 全站书库' },
+];
+
+const CATALOG_FEED_STATUS_META: Record<
+  CatalogCrawlState['status'],
+  { label: string; badgeClass: string }
+> = {
+  active: { label: '巡航中', badgeClass: 'badge-accent' },
+  paused: { label: '已暂停', badgeClass: '' },
+  completed: { label: '已巡完', badgeClass: 'badge-success' },
+  error: { label: '异常', badgeClass: 'badge-danger' },
+};
+
+function formatGigabytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '未知';
+  const gb = bytes / (1024 * 1024 * 1024);
+  return `${gb >= 100 ? gb.toFixed(0) : gb.toFixed(1)} GB`;
+}
 
 function parseBatchTextToItems(rawText: string): SyncBatchItemInput[] {
   const items: SyncBatchItemInput[] = [];
@@ -161,6 +189,17 @@ export function SourcesPage() {
   const [jobFailuresMap, setJobFailuresMap] = useState<Record<string, SyncJobChapterFailure[]>>({});
   const [loadingFailuresMap, setLoadingFailuresMap] = useState<Record<string, boolean>>({});
 
+  // Site-wide catalog crawl & dedup pool
+  const [catalogSummary, setCatalogSummary] = useState<CatalogSummary | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogCollapsed, setCatalogCollapsed] = useState(false);
+  const [catalogFeedsExpanded, setCatalogFeedsExpanded] = useState(false);
+  const [catalogTier, setCatalogTier] = useState<1 | 2 | 3>(2);
+  const [catalogStarting, setCatalogStarting] = useState(false);
+  const [catalogPausingAll, setCatalogPausingAll] = useState(false);
+  const [togglingFeedId, setTogglingFeedId] = useState<string | null>(null);
+
   const searchableEnabledSources = useMemo(
     () => sources.filter((s) => s.enabled && s.searchable),
     [sources],
@@ -221,9 +260,28 @@ export function SourcesPage() {
     [jobTab, jobPage],
   );
 
+  const loadCatalogSummary = useCallback(async (silent = false) => {
+    if (!silent) setCatalogLoading(true);
+    try {
+      const summary = await api.getCatalogSummary();
+      setCatalogSummary(summary);
+      setCatalogError(null);
+    } catch (err) {
+      if (!silent) {
+        setCatalogError(err instanceof ApiError ? err.message : '暂时无法加载全站书库巡航状态。');
+      }
+    } finally {
+      if (!silent) setCatalogLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadSources();
   }, [loadSources]);
+
+  useEffect(() => {
+    void loadCatalogSummary();
+  }, [loadCatalogSummary]);
 
   useEffect(() => {
     void loadJobs();
@@ -233,15 +291,17 @@ export function SourcesPage() {
     () => jobs.some((j) => j.status === 'pending' || j.status === 'running'),
     [jobs],
   );
+  const hasActiveCatalogFeeds = (catalogSummary?.activeFeeds ?? 0) > 0;
 
-  // Auto-poll sync jobs every 2.5s while any job is pending/running
+  // Auto-poll sync jobs & catalog summary every 2.5s while any job or catalog feed is active
   useEffect(() => {
-    if (!hasActiveJobs) return;
+    if (!hasActiveJobs && !hasActiveCatalogFeeds) return;
     const timer = window.setInterval(() => {
       void loadJobs(true);
+      void loadCatalogSummary(true);
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [hasActiveJobs, loadJobs]);
+  }, [hasActiveJobs, hasActiveCatalogFeeds, loadJobs, loadCatalogSummary]);
 
   const toggleSource = (id: string) => {
     setSelectedSourceIds((prev) =>
@@ -404,6 +464,72 @@ export function SourcesPage() {
       } finally {
         setLoadingFailuresMap((prev) => ({ ...prev, [jobId]: false }));
       }
+    }
+  };
+
+  const handleStartCatalogCrawl = async () => {
+    setCatalogStarting(true);
+    try {
+      const summary = await api.startCatalogCrawls({
+        maxTier: catalogTier,
+        autoEnqueue: true,
+      });
+      setCatalogSummary(summary);
+      setCatalogError(null);
+      if (summary.feeds.length > 0) {
+        setCatalogFeedsExpanded(true);
+      }
+      void loadJobs(true);
+      notify(`已开启全站巡航同步（Tier 1~${catalogTier}，活跃通道 ${summary.activeFeeds} 个）`, 'success');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : '开启全站巡航同步失败', 'error');
+    } finally {
+      setCatalogStarting(false);
+    }
+  };
+
+  const handlePauseAllCatalogCrawls = async () => {
+    setCatalogPausingAll(true);
+    try {
+      const summary = await api.pauseAllCatalogCrawls();
+      setCatalogSummary(summary);
+      setCatalogError(null);
+      notify('已暂停全部书库巡航通道', 'info');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : '暂停巡航失败', 'error');
+    } finally {
+      setCatalogPausingAll(false);
+    }
+  };
+
+  const handleToggleCatalogFeed = async (feed: CatalogCrawlState) => {
+    setTogglingFeedId(feed.id);
+    const nextStatus: 'active' | 'paused' = feed.status === 'active' ? 'paused' : 'active';
+    try {
+      const updated = await api.updateCatalogCrawl(feed.id, {
+        status: nextStatus,
+        ...(feed.status === 'completed' ? { resetCursor: true } : {}),
+      });
+      setCatalogSummary((prev) => {
+        if (!prev) return prev;
+        const nextFeeds = prev.feeds.map((item) => (item.id === updated.id ? updated : item));
+        return {
+          ...prev,
+          activeFeeds: nextFeeds.filter((item) => item.status === 'active').length,
+          feeds: nextFeeds,
+        };
+      });
+      void loadCatalogSummary(true);
+      notify(
+        nextStatus === 'active'
+          ? `已恢复巡航「${feed.label}」`
+          : `已暂停巡航「${feed.label}」`,
+        'info',
+      );
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : '更新巡航通道状态失败', 'error');
+    } finally {
+      setTogglingFeedId(null);
     }
   };
 
@@ -709,6 +835,292 @@ export function SourcesPage() {
           </div>
         </section>
       )}
+
+      {/* Site-wide Catalog Crawl & Dedup Pool */}
+      <section className="card catalog-card" style={{ marginBottom: 20 }}>
+        <div className="card-body">
+          <div className="catalog-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <h2
+                className="section-title"
+                style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 7 }}
+              >
+                <Compass size={17} />
+                <span>全站书库巡航与去重池</span>
+              </h2>
+              {catalogSummary && (
+                <>
+                  <span
+                    className={`badge ${catalogSummary.activeFeeds > 0 ? 'badge-accent' : ''}`}
+                  >
+                    {catalogSummary.activeFeeds > 0
+                      ? `巡航中 · ${catalogSummary.activeFeeds} 通道`
+                      : '未运行'}
+                  </span>
+                  {catalogSummary.diskSafetyPaused && (
+                    <span className="badge badge-danger">
+                      <HardDrive size={11} />
+                      <span>磁盘保护已暂停</span>
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => void loadCatalogSummary()}
+                title="刷新巡航状态"
+              >
+                <RefreshCw size={14} className={hasActiveCatalogFeeds ? 'spinner' : ''} />
+                <span>刷新</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setCatalogCollapsed((v) => !v)}
+              >
+                {catalogCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                <span>{catalogCollapsed ? '展开' : '收起'}</span>
+              </button>
+            </div>
+          </div>
+
+          {!catalogCollapsed && (
+            <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {catalogError && (
+                <div className="alert alert-warning">
+                  <AlertTriangle size={15} />
+                  <span>{catalogError}</span>
+                </div>
+              )}
+
+              {catalogSummary?.diskSafetyPaused && (
+                <div className="alert alert-error">
+                  <AlertCircle size={15} />
+                  <span>
+                    磁盘剩余空间不足（当前 {formatGigabytes(catalogSummary.diskFreeBytes)}，安全阈值{' '}
+                    {formatGigabytes(catalogSummary.diskMinFreeBytes)}），系统已自动暂停全站巡航投喂，请清理空间后恢复。
+                  </span>
+                </div>
+              )}
+
+              {catalogLoading && !catalogSummary ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    color: 'var(--text-secondary)',
+                    fontSize: 13,
+                  }}
+                >
+                  <Loader2 size={14} className="spinner" />
+                  <span>正在加载全站巡航状态…</span>
+                </div>
+              ) : (
+                catalogSummary && (
+                  <>
+                    <div className="catalog-metrics-grid">
+                      <div className="catalog-metric">
+                        <span className="catalog-metric-label">已发现源条目</span>
+                        <strong className="catalog-metric-value">
+                          {catalogSummary.totalEntries.toLocaleString('zh-CN')}
+                        </strong>
+                      </div>
+                      <div className="catalog-metric">
+                        <span className="catalog-metric-label">去重后独立书目</span>
+                        <strong className="catalog-metric-value">
+                          {catalogSummary.uniqueBooks.toLocaleString('zh-CN')}
+                        </strong>
+                      </div>
+                      <div className="catalog-metric catalog-metric-wide">
+                        <span className="catalog-metric-label">同步进度与去重池</span>
+                        <div className="catalog-status-breakdown">
+                          <span className="badge badge-success">
+                            已入库 {catalogSummary.syncedCount.toLocaleString('zh-CN')}
+                          </span>
+                          <span className="badge badge-accent">
+                            排队中 {catalogSummary.queuedCount.toLocaleString('zh-CN')}
+                          </span>
+                          <span className="badge">
+                            跨源去重跳过 {catalogSummary.duplicateSkippedCount.toLocaleString('zh-CN')}
+                          </span>
+                          <span className="badge badge-warning">
+                            待投喂 {catalogSummary.discoveredCount.toLocaleString('zh-CN')}
+                          </span>
+                          {catalogSummary.failedCount > 0 && (
+                            <span className="badge badge-danger">
+                              失败 {catalogSummary.failedCount.toLocaleString('zh-CN')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="catalog-metric">
+                        <span className="catalog-metric-label">磁盘余量</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <strong
+                            className="catalog-metric-value"
+                            style={
+                              catalogSummary.diskSafetyPaused
+                                ? { color: 'var(--danger)' }
+                                : undefined
+                            }
+                          >
+                            {formatGigabytes(catalogSummary.diskFreeBytes)}
+                          </strong>
+                          {catalogSummary.diskSafetyPaused && (
+                            <span className="badge badge-danger">低于安全阈值</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="catalog-controls">
+                      <div className="catalog-controls-left">
+                        <label
+                          htmlFor="catalog-tier-select"
+                          style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}
+                        >
+                          巡航层级
+                        </label>
+                        <select
+                          id="catalog-tier-select"
+                          className="select select-sm"
+                          style={{ width: 'auto', minWidth: 210 }}
+                          value={catalogTier}
+                          onChange={(e) => setCatalogTier(Number(e.target.value) as 1 | 2 | 3)}
+                        >
+                          {CATALOG_TIER_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="catalog-controls-actions">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={catalogStarting}
+                          onClick={() => void handleStartCatalogCrawl()}
+                        >
+                          {catalogStarting ? (
+                            <Loader2 size={14} className="spinner" />
+                          ) : (
+                            <Play size={14} />
+                          )}
+                          <span>开启全站巡航同步</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={catalogPausingAll || catalogSummary.activeFeeds === 0}
+                          onClick={() => void handlePauseAllCatalogCrawls()}
+                        >
+                          {catalogPausingAll ? (
+                            <Loader2 size={14} className="spinner" />
+                          ) : (
+                            <Pause size={14} />
+                          )}
+                          <span>全部暂停</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="catalog-feeds-section">
+                      <button
+                        type="button"
+                        className="catalog-feeds-toggle"
+                        onClick={() => setCatalogFeedsExpanded((v) => !v)}
+                      >
+                        <span>
+                          已配置巡航通道（运行中 {catalogSummary.activeFeeds} / 共{' '}
+                          {catalogSummary.feeds.length} 个）
+                        </span>
+                        {catalogFeedsExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      </button>
+
+                      {catalogFeedsExpanded && (
+                        <div className="catalog-feeds-list">
+                          {catalogSummary.feeds.length === 0 ? (
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                color: 'var(--text-tertiary)',
+                                padding: '8px 4px',
+                              }}
+                            >
+                              尚未启动任何巡航通道，选择巡航层级后点击「开启全站巡航同步」即可开始自动发现与去重入库。
+                            </div>
+                          ) : (
+                            catalogSummary.feeds.map((feed) => {
+                              const statusMeta = CATALOG_FEED_STATUS_META[feed.status];
+                              const isActive = feed.status === 'active';
+                              const isUpdating = togglingFeedId === feed.id;
+                              return (
+                                <div key={feed.id} className="catalog-feed-row">
+                                  <div className="catalog-feed-info">
+                                    <span className="badge catalog-tier-badge">T{feed.tier}</span>
+                                    <strong style={{ fontSize: 13 }}>
+                                      {feed.sourceName || feed.sourceId}
+                                    </strong>
+                                    <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                                      {feed.label}
+                                    </span>
+                                    <span className={`badge ${statusMeta.badgeClass}`}>
+                                      {statusMeta.label}
+                                    </span>
+                                    {feed.lastError && (
+                                      <span
+                                        style={{ fontSize: 11.5, color: 'var(--danger)' }}
+                                        title={feed.lastError}
+                                      >
+                                        · {feed.lastError}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="catalog-feed-right">
+                                    <span className="catalog-feed-stats">
+                                      {feed.pagesCrawled} 页 · {feed.entriesDiscovered} 条
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className={`btn btn-sm ${isActive ? 'btn-secondary' : 'btn-primary'}`}
+                                      disabled={isUpdating}
+                                      onClick={() => void handleToggleCatalogFeed(feed)}
+                                    >
+                                      {isUpdating ? (
+                                        <Loader2 size={12} className="spinner" />
+                                      ) : isActive ? (
+                                        <Pause size={12} />
+                                      ) : (
+                                        <Play size={12} />
+                                      )}
+                                      <span>
+                                        {isActive
+                                          ? '暂停'
+                                          : feed.status === 'completed'
+                                            ? '重新巡航'
+                                            : '继续'}
+                                      </span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      </section>
 
       <div className="sources-layout">
         {/* Left: Source Selection & Search */}

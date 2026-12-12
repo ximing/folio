@@ -70,9 +70,13 @@ export const envSchema = z.object({
     .positive()
     .default(100 * 1024 * 1024),
   WORKER_POLL_MS: z.coerce.number().int().positive().default(2000),
-  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(6),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(8),
   SOURCE_PROXY_URL: optionalUrl,
   SYNC_DEFAULT_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
+  SYNC_DISK_MIN_FREE_GB: z.coerce.number().min(1).max(500).default(15),
+  CATALOG_CRAWL_INTERVAL_MS: z.coerce.number().int().min(1000).max(300000).default(15000),
+  CATALOG_FEED_BUFFER_PER_GROUP: z.coerce.number().int().min(1).max(100).default(12),
+  CATALOG_DISCOVER_BUFFER_PER_SOURCE: z.coerce.number().int().min(20).max(2000).default(150),
 });
 
 export const config = envSchema.parse(process.env);

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolioApiClient, FolioApiError } from '../api-client.js';
+import { runCli } from '../cli.js';
 
 const tempDirs: string[] = [];
 
@@ -431,5 +432,273 @@ describe('FolioApiClient', () => {
 
     const fetchedBatch = await client.getSyncBatch(batchDetail.id);
     expect(fetchedBatch.jobs).toHaveLength(1);
+  });
+
+  it('supports catalog feeds, summary, crawl start/pause/update, and catalog entries API methods', async () => {
+    const sampleFeed = {
+      key: 'biquge:top-completed',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      label: '热门完本榜',
+      tier: 1 as const,
+      startUrl: 'https://source.example.com/top/completed',
+      defaultCategory: '玄幻奇幻' as const,
+      defaultStatus: 'completed' as const,
+    };
+
+    const sampleState = {
+      id: '77777777-7777-4777-8777-777777777777',
+      userId: '11111111-1111-4111-8111-111111111111',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      feedKey: 'biquge:top-completed',
+      label: '热门完本榜',
+      tier: 1,
+      startUrl: 'https://source.example.com/top/completed',
+      currentUrl: 'https://source.example.com/top/completed?page=2',
+      pagesCrawled: 2,
+      entriesDiscovered: 80,
+      newEntriesCount: 60,
+      status: 'active' as const,
+      autoEnqueue: true,
+      lastError: null,
+      lastCrawledAt: '2026-01-01T00:00:00.000Z',
+      nextCrawlAt: '2026-01-01T00:05:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const sampleSummary = {
+      totalEntries: 80,
+      uniqueBooks: 65,
+      discoveredCount: 10,
+      queuedCount: 15,
+      syncedCount: 30,
+      duplicateSkippedCount: 10,
+      failedCount: 0,
+      diskFreeBytes: 42 * 1024 * 1024 * 1024,
+      diskMinFreeBytes: 5 * 1024 * 1024 * 1024,
+      diskSafetyPaused: false,
+      activeFeeds: 1,
+      feeds: [sampleState],
+    };
+
+    const sampleEntry = {
+      id: 42,
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      feedKey: 'biquge:top-completed',
+      tier: 1,
+      sourceUrl: 'https://source.example.com/book/42',
+      title: '凡人修仙传',
+      author: '忘语',
+      normTitle: '凡人修仙传',
+      normAuthor: '忘语',
+      rawCategory: '仙侠',
+      category: '仙侠修真' as const,
+      serialStatus: 'completed' as const,
+      latestChapter: '大结局',
+      rankPosition: 1,
+      status: 'synced' as const,
+      linkedBookId: '22222222-2222-4222-8222-222222222222',
+      lastJobId: '33333333-3333-4333-8333-333333333333',
+      discoveredAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [sampleFeed] }))
+      .mockResolvedValueOnce(jsonResponse(sampleSummary))
+      .mockResolvedValueOnce(jsonResponse(sampleSummary))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...sampleSummary,
+          activeFeeds: 0,
+          feeds: [{ ...sampleState, status: 'paused' }],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ...sampleState, status: 'paused' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ items: [sampleEntry], total: 1, page: 1, pageSize: 20 }),
+      );
+
+    const client = new FolioApiClient({
+      baseUrl: 'https://folio.example.com',
+      apiKey: 'flo_catalog_key',
+      fetchImpl: fetchMock,
+    });
+
+    const feeds = await client.listCatalogFeeds();
+    expect(feeds).toEqual([sampleFeed]);
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://folio.example.com/api/sources/catalog/feeds');
+
+    const summary = await client.getCatalogSummary();
+    expect(summary.uniqueBooks).toBe(65);
+    expect(fetchMock.mock.calls[1]![0]).toBe('https://folio.example.com/api/sources/catalog/summary');
+
+    const started = await client.startCatalogCrawls({
+      maxTier: 3,
+      sourceIds: ['biquge'],
+      autoEnqueue: false,
+    });
+    expect(started.activeFeeds).toBe(1);
+    expect(fetchMock.mock.calls[2]![0]).toBe('https://folio.example.com/api/sources/catalog/crawls');
+    expect(fetchMock.mock.calls[2]![1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      maxTier: 3,
+      sourceIds: ['biquge'],
+      autoEnqueue: false,
+    });
+
+    const pausedAll = await client.pauseAllCatalogCrawls();
+    expect(pausedAll.activeFeeds).toBe(0);
+    expect(fetchMock.mock.calls[3]![0]).toBe(
+      'https://folio.example.com/api/sources/catalog/crawls/pause-all',
+    );
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('POST');
+
+    const updated = await client.updateCatalogCrawl(sampleState.id, {
+      status: 'paused',
+      autoEnqueue: false,
+      resetCursor: true,
+    });
+    expect(updated.status).toBe('paused');
+    expect(fetchMock.mock.calls[4]![0]).toBe(
+      `https://folio.example.com/api/sources/catalog/crawls/${sampleState.id}`,
+    );
+    expect(fetchMock.mock.calls[4]![1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
+      status: 'paused',
+      autoEnqueue: false,
+      resetCursor: true,
+    });
+
+    const entries = await client.listCatalogEntries({
+      q: '凡人',
+      sourceId: 'biquge',
+      category: '仙侠修真',
+      status: 'synced',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(entries.total).toBe(1);
+    expect(entries.items[0]!.title).toBe('凡人修仙传');
+    const entriesUrl = new URL(String(fetchMock.mock.calls[5]![0]));
+    expect(entriesUrl.pathname).toBe('/api/sources/catalog/entries');
+    expect(entriesUrl.searchParams.get('q')).toBe('凡人');
+    expect(entriesUrl.searchParams.get('sourceId')).toBe('biquge');
+    expect(entriesUrl.searchParams.get('category')).toBe('仙侠修真');
+    expect(entriesUrl.searchParams.get('status')).toBe('synced');
+    expect(entriesUrl.searchParams.get('page')).toBe('1');
+    expect(entriesUrl.searchParams.get('pageSize')).toBe('20');
+  });
+
+  it('runs folio source catalog status, start, and pause commands', async () => {
+    const activeFeed = {
+      id: '77777777-7777-4777-8777-777777777777',
+      userId: '11111111-1111-4111-8111-111111111111',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      feedKey: 'biquge:top-completed',
+      label: '热门完本榜',
+      tier: 1,
+      startUrl: 'https://source.example.com/top/completed',
+      currentUrl: 'https://source.example.com/top/completed?page=4',
+      pagesCrawled: 4,
+      entriesDiscovered: 160,
+      newEntriesCount: 120,
+      status: 'active' as const,
+      autoEnqueue: true,
+      lastError: null,
+      lastCrawledAt: '2026-01-01T00:00:00.000Z',
+      nextCrawlAt: '2026-01-01T00:05:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const statusSummary = {
+      totalEntries: 160,
+      uniqueBooks: 120,
+      discoveredCount: 25,
+      queuedCount: 20,
+      syncedCount: 55,
+      duplicateSkippedCount: 18,
+      failedCount: 2,
+      diskFreeBytes: 3 * 1024 * 1024 * 1024,
+      diskMinFreeBytes: 5 * 1024 * 1024 * 1024,
+      diskSafetyPaused: true,
+      activeFeeds: 1,
+      feeds: [activeFeed],
+    };
+
+    const pausedSummary = {
+      ...statusSummary,
+      diskSafetyPaused: false,
+      activeFeeds: 0,
+      feeds: [{ ...activeFeed, status: 'paused' as const }],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(statusSummary))
+      .mockResolvedValueOnce(jsonResponse(statusSummary))
+      .mockResolvedValueOnce(jsonResponse(pausedSummary));
+
+    const baseArgs = ['node', 'folio', '--url', 'https://folio.example.com', '--key', 'flo_test'];
+
+    // 1. status
+    const statusOut: string[] = [];
+    await runCli([...baseArgs, 'source', 'catalog', 'status'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => statusOut.push(l),
+      stderr: () => {},
+    });
+    const statusText = statusOut.join('\n');
+    expect(statusText).toContain('total=160, unique=120');
+    expect(statusText).toContain('synced=55, queued=20, duplicate_skipped=18');
+    expect(statusText).toContain('3.00 GB');
+    expect(statusText).toContain('[DISK SAFETY PAUSED]');
+    expect(statusText).toContain('[T1] [active] 笔趣阁 / 热门完本榜 — 4 pages, 160 entries');
+
+    // 2. start --tier 3 --source biquge,qidian --no-auto-enqueue
+    const startOut: string[] = [];
+    await runCli(
+      [
+        ...baseArgs,
+        'source',
+        'catalog',
+        'start',
+        '--tier',
+        '3',
+        '--source',
+        'biquge,qidian',
+        '--no-auto-enqueue',
+      ],
+      {
+        fetchImpl: fetchMock,
+        stdout: (l) => startOut.push(l),
+        stderr: () => {},
+      },
+    );
+    expect(startOut.join('\n')).toContain('Catalog crawl started (maxTier=3, autoEnqueue=false).');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      maxTier: 3,
+      sourceIds: ['biquge', 'qidian'],
+      autoEnqueue: false,
+    });
+
+    // 3. pause --json
+    const pauseOut: string[] = [];
+    await runCli([...baseArgs, '--json', 'source', 'catalog', 'pause'], {
+      fetchImpl: fetchMock,
+      stdout: (l) => pauseOut.push(l),
+      stderr: () => {},
+    });
+    const parsedPause = JSON.parse(pauseOut.join('\n')) as { activeFeeds: number };
+    expect(parsedPause.activeFeeds).toBe(0);
+    expect(fetchMock.mock.calls[2]![0]).toBe(
+      'https://folio.example.com/api/sources/catalog/crawls/pause-all',
+    );
   });
 });

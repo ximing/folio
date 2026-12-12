@@ -300,4 +300,156 @@ describe('Web API client', () => {
     expect(fetchedBatch.id).toBe('batch-1');
     expect(fetchMock.mock.calls[5]![0]).toBe('/api/sources/sync-batches/batch-1');
   });
+
+  it('supports catalog feeds, summary, crawl start/pause/update, and catalog entries', async () => {
+    const sampleFeedInfo = {
+      key: 'biquge:top-completed',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      label: '热门完本榜',
+      tier: 1 as const,
+      startUrl: 'https://example.com/top/completed',
+      defaultCategory: '玄幻奇幻' as const,
+      defaultStatus: 'completed' as const,
+    };
+
+    const sampleCrawlState = {
+      id: 'c-1',
+      userId: 'u-1',
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      feedKey: 'biquge:top-completed',
+      label: '热门完本榜',
+      tier: 1,
+      startUrl: 'https://example.com/top/completed',
+      currentUrl: 'https://example.com/top/completed?page=3',
+      pagesCrawled: 3,
+      entriesDiscovered: 120,
+      newEntriesCount: 95,
+      status: 'active' as const,
+      autoEnqueue: true,
+      lastError: null,
+      lastCrawledAt: '2026-01-01T00:00:00.000Z',
+      nextCrawlAt: '2026-01-01T00:05:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const sampleSummary = {
+      totalEntries: 120,
+      uniqueBooks: 90,
+      discoveredCount: 30,
+      queuedCount: 20,
+      syncedCount: 25,
+      duplicateSkippedCount: 15,
+      failedCount: 0,
+      diskFreeBytes: 50 * 1024 * 1024 * 1024,
+      diskMinFreeBytes: 5 * 1024 * 1024 * 1024,
+      diskSafetyPaused: false,
+      activeFeeds: 1,
+      feeds: [sampleCrawlState],
+    };
+
+    const sampleEntry = {
+      id: 101,
+      sourceId: 'biquge',
+      sourceName: '笔趣阁',
+      feedKey: 'biquge:top-completed',
+      tier: 1,
+      sourceUrl: 'https://example.com/book/101',
+      title: '诡秘之主',
+      author: '爱潜水的乌贼',
+      normTitle: '诡秘之主',
+      normAuthor: '爱潜水的乌贼',
+      rawCategory: '玄幻',
+      category: '玄幻奇幻' as const,
+      serialStatus: 'completed' as const,
+      latestChapter: '终章',
+      rankPosition: 1,
+      status: 'synced' as const,
+      linkedBookId: 'b-1',
+      lastJobId: 'j-1',
+      discoveredAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [sampleFeedInfo] }))
+      .mockResolvedValueOnce(jsonResponse(sampleSummary))
+      .mockResolvedValueOnce(jsonResponse(sampleSummary))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...sampleSummary,
+          activeFeeds: 0,
+          feeds: [{ ...sampleCrawlState, status: 'paused' }],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ...sampleCrawlState, status: 'paused' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ items: [sampleEntry], total: 1, page: 2, pageSize: 25 }),
+      );
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+
+    const feeds = await client.listCatalogFeeds();
+    expect(feeds).toHaveLength(1);
+    expect(feeds[0]!.key).toBe('biquge:top-completed');
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/sources/catalog/feeds');
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe('GET');
+
+    const summary = await client.getCatalogSummary();
+    expect(summary.uniqueBooks).toBe(90);
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/sources/catalog/summary');
+
+    const started = await client.startCatalogCrawls({
+      maxTier: 2,
+      sourceIds: ['biquge'],
+      autoEnqueue: true,
+    });
+    expect(started.activeFeeds).toBe(1);
+    expect(fetchMock.mock.calls[2]![0]).toBe('/api/sources/catalog/crawls');
+    expect(fetchMock.mock.calls[2]![1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      maxTier: 2,
+      sourceIds: ['biquge'],
+      autoEnqueue: true,
+    });
+
+    const pausedAll = await client.pauseAllCatalogCrawls();
+    expect(pausedAll.activeFeeds).toBe(0);
+    expect(fetchMock.mock.calls[3]![0]).toBe('/api/sources/catalog/crawls/pause-all');
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('POST');
+
+    const updated = await client.updateCatalogCrawl('c-1', {
+      status: 'paused',
+      resetCursor: false,
+    });
+    expect(updated.status).toBe('paused');
+    expect(fetchMock.mock.calls[4]![0]).toBe('/api/sources/catalog/crawls/c-1');
+    expect(fetchMock.mock.calls[4]![1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
+      status: 'paused',
+      resetCursor: false,
+    });
+
+    const entries = await client.listCatalogEntries({
+      q: '诡秘',
+      sourceId: 'biquge',
+      category: '玄幻奇幻',
+      status: 'synced',
+      page: 2,
+      pageSize: 25,
+    });
+    expect(entries.total).toBe(1);
+    expect(entries.items[0]!.title).toBe('诡秘之主');
+    const entriesUrl = String(fetchMock.mock.calls[5]![0]);
+    expect(entriesUrl).toContain('/api/sources/catalog/entries?');
+    expect(entriesUrl).toContain('q=%E8%AF%A1%E7%A7%98');
+    expect(entriesUrl).toContain('sourceId=biquge');
+    expect(entriesUrl).toContain('category=%E7%8E%84%E5%B9%BB%E5%A5%87%E5%B9%BB');
+    expect(entriesUrl).toContain('status=synced');
+    expect(entriesUrl).toContain('page=2');
+    expect(entriesUrl).toContain('pageSize=25');
+  });
 });

@@ -1,5 +1,6 @@
 import { config } from './config.js';
 import { pool } from './db/index.js';
+import { runCatalogTick } from './sources/catalog-crawler.js';
 import {
   processOneSyncJob,
   recoverStuckSyncJobs,
@@ -61,6 +62,7 @@ async function runWorker(): Promise<void> {
   logger.info?.('folio sync worker started', {
     pollMs: config.WORKER_POLL_MS,
     concurrency,
+    catalogIntervalMs: config.CATALOG_CRAWL_INTERVAL_MS,
   });
 
   let lastRecoveryAt = 0;
@@ -132,9 +134,43 @@ async function runWorker(): Promise<void> {
     }
   };
 
+  const runCatalogLoop = async (): Promise<void> => {
+    while (!shuttingDown) {
+      try {
+        const tick = await runCatalogTick({
+          signal: idleController.signal,
+          logger,
+        });
+        if (
+          tick.pagesCrawled > 0 ||
+          tick.entriesInserted > 0 ||
+          tick.jobsEnqueued > 0 ||
+          tick.entriesSkippedAsDuplicate > 0
+        ) {
+          logger.info?.('catalog crawl tick completed', { ...tick });
+        }
+      } catch (err: unknown) {
+        if (!shuttingDown) {
+          logger.error?.('unexpected error in catalog crawl loop', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      if (shuttingDown) {
+        break;
+      }
+
+      await sleepAbortable(config.CATALOG_CRAWL_INTERVAL_MS, idleController.signal);
+    }
+  };
+
   try {
     await runRecoveryIfDue();
-    await Promise.all(Array.from({ length: concurrency }, (_, idx) => runSlot(idx)));
+    await Promise.all([
+      ...Array.from({ length: concurrency }, (_, idx) => runSlot(idx)),
+      runCatalogLoop(),
+    ]);
   } finally {
     await pool.end();
     logger.info?.('folio sync worker stopped');

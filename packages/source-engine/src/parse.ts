@@ -4,14 +4,20 @@ import type {
   BookSerialStatus,
   SourceSearchResult,
 } from '@folio/dto';
-import { normalizeCategory, normalizeSerialStatus } from './normalize.js';
-import type { SourceRule } from './rules.js';
+import {
+  normalizeBookAuthor,
+  normalizeBookTitle,
+  normalizeCategory,
+  normalizeSerialStatus,
+} from './normalize.js';
+import type { CatalogFeedRule, SelectorSpec, SourceRule } from './rules.js';
 import {
   extractParagraphLines,
   readFirst,
   readLink,
   selectAll,
   selectOne,
+  splitSelector,
 } from './select.js';
 
 export type SearchResult = SourceSearchResult;
@@ -41,6 +47,28 @@ export interface TocPageResult {
 export interface ChapterPageResult {
   title: string;
   content: string;
+  nextPageUrl: string | null;
+}
+
+export interface CatalogBookItem {
+  sourceId: string;
+  sourceName: string;
+  feedKey: string;
+  tier: 1 | 2 | 3;
+  title: string;
+  author: string;
+  url: string;
+  normTitle: string;
+  normAuthor: string;
+  rawCategory: string | null;
+  category: BookCategory | null;
+  rawStatus: string | null;
+  serialStatus: BookSerialStatus;
+  latestChapter: string | null;
+}
+
+export interface ParsedCatalogPage {
+  items: CatalogBookItem[];
   nextPageUrl: string | null;
 }
 
@@ -437,6 +465,122 @@ export function parseChapterPage(
   return {
     title,
     content,
+    nextPageUrl,
+  };
+}
+
+function stripAttrFromSelector(spec: SelectorSpec): SelectorSpec {
+  if (typeof spec === 'string') {
+    return splitSelector(spec).css || spec;
+  }
+  return spec.map((item) => splitSelector(item).css || item);
+}
+
+export function parseCatalogPage(
+  html: string,
+  pageUrl: string,
+  feed: CatalogFeedRule,
+  source: Pick<SourceRule, 'id' | 'name'>,
+): ParsedCatalogPage {
+  const $ = load(html);
+  const root = $.root();
+  const seen = new Set<string>();
+  const items: CatalogBookItem[] = [];
+  const linkSpec = feed.link ?? stripAttrFromSelector(feed.name);
+  const categoryExtractRe = feed.categoryExtract
+    ? new RegExp(feed.categoryExtract)
+    : null;
+
+  selectAll($, root, feed.list).each((_idx, el) => {
+    const row = $(el);
+    const title = cleanText(readFirst($, row, feed.name), feed.nameClean);
+    if (!title) {
+      return;
+    }
+
+    const rawHref = readLink($, row, linkSpec);
+    const url = resolveUrl(pageUrl, rawHref);
+    if (!url || seen.has(url)) {
+      return;
+    }
+    seen.add(url);
+
+    let author = cleanText(readFirst($, row, feed.author), feed.authorClean);
+    author = author.replace(/^作\s*者\s*[:：]\s*/, '').trim();
+
+    let extractedCategory = '';
+    if (feed.category) {
+      const rawCatField = readFirst($, row, feed.category);
+      if (rawCatField) {
+        if (categoryExtractRe) {
+          const match = categoryExtractRe.exec(rawCatField);
+          extractedCategory = match?.[1] ?? '';
+        } else {
+          extractedCategory = rawCatField;
+        }
+      }
+      extractedCategory = cleanText(extractedCategory, feed.categoryClean);
+    }
+    const rawCategory = extractedCategory || feed.defaultCategory || null;
+    const category = normalizeCategory(rawCategory);
+
+    const statusText = feed.status
+      ? cleanText(readFirst($, row, feed.status), feed.statusClean)
+      : '';
+    const rawStatus = statusText || feed.defaultStatus || null;
+    const serialStatus = normalizeSerialStatus(rawStatus);
+
+    const latestText = feed.latest ? cleanText(readFirst($, row, feed.latest)) : '';
+    const latestChapter = latestText || null;
+
+    items.push({
+      sourceId: source.id,
+      sourceName: source.name,
+      feedKey: feed.key,
+      tier: feed.tier,
+      title,
+      author,
+      url,
+      normTitle: normalizeBookTitle(title),
+      normAuthor: normalizeBookAuthor(author),
+      rawCategory,
+      category,
+      rawStatus,
+      serialStatus,
+      latestChapter,
+    });
+  });
+
+  let nextPageUrl: string | null = null;
+  if (feed.next) {
+    if (feed.nextText) {
+      const needle = feed.nextText.trim();
+      const candidates = selectAll($, root, feed.next);
+      candidates.each((_idx, el) => {
+        if (nextPageUrl) {
+          return;
+        }
+        const elNode = $(el);
+        const text = elNode.text().replace(/[\s\u00a0]+/g, ' ').trim();
+        if (text === needle || text.includes(needle)) {
+          const rawHref = (elNode.attr('href') ?? '').trim();
+          const resolved = resolveUrl(pageUrl, rawHref);
+          if (resolved && resolved !== pageUrl) {
+            nextPageUrl = resolved;
+          }
+        }
+      });
+    } else {
+      const rawNext = readLink($, root, feed.next);
+      const resolved = resolveUrl(pageUrl, rawNext);
+      if (resolved && resolved !== pageUrl) {
+        nextPageUrl = resolved;
+      }
+    }
+  }
+
+  return {
+    items,
     nextPageUrl,
   };
 }

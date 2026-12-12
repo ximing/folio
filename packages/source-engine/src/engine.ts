@@ -18,16 +18,23 @@ import {
 import {
   cleanText,
   parseBookMeta,
+  parseCatalogPage,
   parseChapterPage,
   parseSearchResults,
   parseTocPage,
   resolveTocUrl,
   scoreName,
   shouldDropLine,
+  type ParsedCatalogPage,
   type SearchResult,
   type TocChapter,
 } from './parse.js';
-import { getSourceRateLimitKey, type SearchRule, type SourceRule } from './rules.js';
+import {
+  getSourceRateLimitKey,
+  type CatalogFeedRule,
+  type SearchRule,
+  type SourceRule,
+} from './rules.js';
 
 export const DEFAULT_MAX_TOC_PAGES = 200;
 export const DEFAULT_MAX_CHAPTER_PAGES = 30;
@@ -59,6 +66,18 @@ export interface FetchBookTocOptions {
   transport?: RawHttpTransport;
   client?: HttpClient;
   sourceKey?: string;
+}
+
+export interface FetchCatalogPageOptions {
+  timeout?: number;
+  retries?: number;
+  budget?: number;
+  delay?: number;
+  client?: HttpClient;
+  proxy?: string;
+  signal?: AbortSignal;
+  sourceKey?: string;
+  transport?: RawHttpTransport;
 }
 
 export interface BookTocResult {
@@ -402,6 +421,43 @@ export async function fetchBookToc(
       tocUrl: firstTocUrl,
       chapters,
     };
+  } finally {
+    if (ownsClient) {
+      await client.close();
+    }
+  }
+}
+
+export async function fetchCatalogPage(
+  source: SourceRule,
+  feed: CatalogFeedRule,
+  pageUrl?: string,
+  options: FetchCatalogPageOptions = {},
+): Promise<ParsedCatalogPage> {
+  if (options.signal?.aborted) {
+    throw createAbortError(options.signal);
+  }
+
+  const targetUrl = pageUrl || feed.url;
+  const ownsClient = !options.client;
+  const client =
+    options.client ??
+    createSourceClient(source, {
+      timeout: options.timeout,
+      retries: options.retries,
+      budget: options.budget,
+      delay: options.delay,
+      proxy: options.proxy,
+      transport: options.transport,
+      sourceKey: options.sourceKey ?? getSourceRateLimitKey(source),
+    });
+
+  try {
+    const html = await client.get(targetUrl, {
+      referer: source.homepage || targetUrl,
+      signal: options.signal,
+    });
+    return parseCatalogPage(html, targetUrl, feed, source);
   } finally {
     if (ownsClient) {
       await client.close();

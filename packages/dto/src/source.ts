@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { isoDateSchema } from './common.js';
-import { bookCategorySchema, tagsArraySchema } from './book.js';
+import {
+  bookCategorySchema,
+  bookSerialStatusSchema,
+  tagsArraySchema,
+} from './book.js';
 
 export const sourceInfoSchema = z.object({
   id: z.string(),
@@ -231,3 +235,137 @@ export const syncBatchListResponseSchema = z.object({
   items: z.array(syncBatchSchema),
 });
 export type SyncBatchListResponse = z.infer<typeof syncBatchListResponseSchema>;
+
+export const catalogCrawlStatusSchema = z.enum([
+  'active',
+  'paused',
+  'completed',
+  'error',
+]);
+export type CatalogCrawlStatus = z.infer<typeof catalogCrawlStatusSchema>;
+
+export const catalogEntryStatusSchema = z.enum([
+  'discovered',
+  'queued',
+  'synced',
+  'duplicate_skipped',
+  'failed',
+]);
+export type CatalogEntryStatus = z.infer<typeof catalogEntryStatusSchema>;
+
+export const catalogFeedInfoSchema = z.object({
+  key: z.string(),
+  sourceId: z.string(),
+  sourceName: z.string(),
+  label: z.string(),
+  tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  startUrl: z.string().url(),
+  defaultCategory: bookCategorySchema.nullable().optional(),
+  defaultStatus: bookSerialStatusSchema.optional(),
+});
+export type CatalogFeedInfo = z.infer<typeof catalogFeedInfoSchema>;
+
+export const catalogCrawlStateSchema = z.object({
+  id: z.string().uuid(),
+  userId: z.string().uuid(),
+  sourceId: z.string(),
+  sourceName: z.string().nullable(),
+  feedKey: z.string(),
+  label: z.string(),
+  tier: z.number().int().min(1).max(3),
+  startUrl: z.string(),
+  currentUrl: z.string().nullable(),
+  pagesCrawled: z.number().int().nonnegative(),
+  entriesDiscovered: z.number().int().nonnegative(),
+  newEntriesCount: z.number().int().nonnegative(),
+  status: catalogCrawlStatusSchema,
+  autoEnqueue: z.boolean(),
+  lastError: z.string().nullable(),
+  lastCrawledAt: isoDateSchema.nullable(),
+  nextCrawlAt: isoDateSchema.nullable(),
+  createdAt: isoDateSchema,
+  updatedAt: isoDateSchema,
+});
+export type CatalogCrawlState = z.infer<typeof catalogCrawlStateSchema>;
+
+export const catalogSummarySchema = z.object({
+  totalEntries: z.number().int().nonnegative(),
+  uniqueBooks: z.number().int().nonnegative(),
+  discoveredCount: z.number().int().nonnegative(),
+  queuedCount: z.number().int().nonnegative(),
+  syncedCount: z.number().int().nonnegative(),
+  duplicateSkippedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  diskFreeBytes: z.number().nonnegative().nullable(),
+  diskMinFreeBytes: z.number().nonnegative(),
+  diskSafetyPaused: z.boolean(),
+  activeFeeds: z.number().int().nonnegative(),
+  feeds: z.array(catalogCrawlStateSchema),
+});
+export type CatalogSummary = z.infer<typeof catalogSummarySchema>;
+
+export const startCatalogCrawlInputSchema = z.object({
+  sourceIds: z.array(z.string().trim().min(1).max(64)).optional(),
+  feedKeys: z.array(z.string().trim().min(1).max(64)).optional(),
+  maxTier: z.coerce.number().int().min(1).max(3).default(2),
+  autoEnqueue: z.boolean().default(true),
+});
+export type StartCatalogCrawlInput = z.infer<typeof startCatalogCrawlInputSchema>;
+
+export const updateCatalogCrawlInputSchema = z.object({
+  status: z.enum(['active', 'paused']).optional(),
+  autoEnqueue: z.boolean().optional(),
+  resetCursor: z.boolean().optional(),
+});
+export type UpdateCatalogCrawlInput = z.infer<typeof updateCatalogCrawlInputSchema>;
+
+export const catalogEntrySchema = z.object({
+  id: z.number().int(),
+  sourceId: z.string(),
+  sourceName: z.string().nullable(),
+  feedKey: z.string(),
+  tier: z.number().int(),
+  sourceUrl: z.string(),
+  title: z.string(),
+  author: z.string(),
+  normTitle: z.string(),
+  normAuthor: z.string(),
+  rawCategory: z.string().nullable(),
+  category: bookCategorySchema.nullable(),
+  serialStatus: bookSerialStatusSchema,
+  latestChapter: z.string().nullable(),
+  rankPosition: z.number().int().nonnegative(),
+  status: catalogEntryStatusSchema,
+  linkedBookId: z.string().uuid().nullable(),
+  lastJobId: z.string().uuid().nullable(),
+  discoveredAt: isoDateSchema,
+  updatedAt: isoDateSchema,
+});
+export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
+
+export const catalogEntryListQuerySchema = z.object({
+  q: z.string().trim().max(100).optional(),
+  sourceId: z.string().trim().min(1).max(64).optional(),
+  category: z.union([bookCategorySchema, z.literal('uncategorized')]).optional(),
+  status: catalogEntryStatusSchema.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type CatalogEntryListQuery = z.infer<typeof catalogEntryListQuerySchema>;
+
+export const catalogEntryListResponseSchema = z.object({
+  items: z.array(catalogEntrySchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1),
+});
+export type CatalogEntryListResponse = z.infer<
+  typeof catalogEntryListResponseSchema
+>;
+
+export const catalogFeedListResponseSchema = z.object({
+  items: z.array(catalogFeedInfoSchema),
+});
+export type CatalogFeedListResponse = z.infer<
+  typeof catalogFeedListResponseSchema
+>;

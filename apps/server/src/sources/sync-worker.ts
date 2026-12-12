@@ -42,6 +42,7 @@ import {
   saveSyncChapter,
   saveSyncManifest,
 } from '../storage/sync-cache.js';
+import { reconcileCatalogEntryForJob } from './catalog.service.js';
 import { loadAvailableSources, resolveSourceForJob } from './sources.service.js';
 import { toSyncJobDto } from './sync-jobs.service.js';
 
@@ -267,6 +268,39 @@ function classifySyncError(err: unknown): ClassifiedError {
   return { code: 'unknown', message, snippet: null, retryable: false };
 }
 
+async function safeReconcileCatalogEntry(
+  row: SyncJobRow | undefined | null,
+  logger?: SyncWorkerLogger,
+): Promise<void> {
+  if (!row) return;
+  if (
+    row.status !== 'completed' &&
+    row.status !== 'partial_completed' &&
+    row.status !== 'skipped' &&
+    row.status !== 'failed'
+  ) {
+    return;
+  }
+  try {
+    await reconcileCatalogEntryForJob({
+      id: row.id,
+      userId: row.userId,
+      bookId: row.bookId,
+      sourceId: row.sourceId,
+      sourceUrl: row.sourceUrl,
+      status: row.status,
+      title: row.title,
+      author: row.author,
+    });
+  } catch (err: unknown) {
+    logger?.warn?.('failed to reconcile catalog entry for sync job', {
+      jobId: row.id,
+      status: row.status,
+      error: toSafeErrorMessage(err),
+    });
+  }
+}
+
 async function fetchSyncJobById(jobId: string): Promise<SyncJobRow | null> {
   const [row] = await getDb()
     .select()
@@ -326,7 +360,11 @@ export async function recoverStuckSyncJobs(opts?: {
         sql`${syncJobs.attemptCount} >= ${syncJobs.maxRetries}`,
       ),
     )
-    .returning({ id: syncJobs.id });
+    .returning();
+
+  for (const failedRow of failed) {
+    await safeReconcileCatalogEntry(failedRow);
+  }
 
   return requeued.length + failed.length;
 }
@@ -755,7 +793,9 @@ export async function processOneSyncJob(
           .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
           .returning();
         await clearSyncCache(job.id);
-        return toSyncJobDto(skippedRow ?? (await fetchSyncJobById(job.id)) ?? job);
+        const finalSkippedRow = skippedRow ?? (await fetchSyncJobById(job.id)) ?? job;
+        await safeReconcileCatalogEntry(finalSkippedRow, opts.logger);
+        return toSyncJobDto(finalSkippedRow);
       }
 
       if (dedup.action === 'upgrade') {
@@ -830,7 +870,9 @@ export async function processOneSyncJob(
           .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
           .returning();
         await clearSyncCache(job.id);
-        return toSyncJobDto(skippedRow ?? (await fetchSyncJobById(job.id)) ?? job);
+        const finalSkippedRow = skippedRow ?? (await fetchSyncJobById(job.id)) ?? job;
+        await safeReconcileCatalogEntry(finalSkippedRow, opts.logger);
+        return toSyncJobDto(finalSkippedRow);
       }
 
       if (dedup.action === 'upgrade') {
@@ -992,10 +1034,12 @@ export async function processOneSyncJob(
     }
 
     if (completedRow) {
+      await safeReconcileCatalogEntry(completedRow, opts.logger);
       return toSyncJobDto(completedRow);
     }
 
     const latest = await fetchSyncJobById(job.id);
+    await safeReconcileCatalogEntry(latest, opts.logger);
     return toSyncJobDto(latest ?? job);
   } catch (err: unknown) {
     await progressChain;
@@ -1124,7 +1168,9 @@ export async function processOneSyncJob(
       error: classified.message,
     });
 
-    return toSyncJobDto(failedRow ?? latest ?? job);
+    const finalFailedRow = failedRow ?? latest ?? job;
+    await safeReconcileCatalogEntry(finalFailedRow, opts.logger);
+    return toSyncJobDto(finalFailedRow);
   } finally {
     if (acquiredRateLimitKey) {
       releaseRateLimitGroup(acquiredRateLimitKey);
