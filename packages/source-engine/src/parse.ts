@@ -135,8 +135,9 @@ export function resolveUrl(baseUrl: string, href: string): string | null {
   if (lower.startsWith('javascript:') || trimmed.startsWith('#')) {
     return null;
   }
+  const sanitized = trimmed.replace(/^(https?)\/\//i, '$1://');
   try {
-    return new URL(trimmed, baseUrl).toString();
+    return new URL(sanitized, baseUrl).toString();
   } catch {
     return null;
   }
@@ -324,14 +325,66 @@ export function parseTocPage(
   };
 }
 
-function shouldDropLine(line: string, patterns: RegExp[], title: string): boolean {
+/**
+ * Normalizes Unicode homoglyph obfuscation (enclosed/squared/negative-circled
+ * Latin letters and Mathematical Bold/Italic/Sans-Serif/Monospace variants)
+ * into plain ASCII so ad-line drop regexes match reliably.
+ */
+export function normalizeForDropMatch(line: string): string {
+  let mapped = '';
+  for (const ch of line) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0x24b6 && cp <= 0x24cf) {
+      // Enclosed Latin Capital Letters Ⓐ-Ⓩ
+      mapped += String.fromCharCode(0x41 + (cp - 0x24b6));
+    } else if (cp >= 0x24d0 && cp <= 0x24e9) {
+      // Enclosed Latin Small Letters ⓐ-ⓩ
+      mapped += String.fromCharCode(0x61 + (cp - 0x24d0));
+    } else if (cp >= 0x1f130 && cp <= 0x1f149) {
+      // Squared Latin Capital Letters 🄰-🅉
+      mapped += String.fromCharCode(0x41 + (cp - 0x1f130));
+    } else if (cp >= 0x1f150 && cp <= 0x1f169) {
+      // Negative Circled Latin Capital Letters 🅐-🅩
+      mapped += String.fromCharCode(0x41 + (cp - 0x1f150));
+    } else if (cp >= 0x1f170 && cp <= 0x1f189) {
+      // Negative Squared Latin Capital Letters 🅰-🆉
+      mapped += String.fromCharCode(0x41 + (cp - 0x1f170));
+    } else {
+      mapped += ch;
+    }
+  }
+  return mapped.normalize('NFKC');
+}
+
+function compactAsciiForDropMatch(normalized: string): string {
+  return normalized
+    .replace(/[\u200B-\u200D\uFEFF]+/g, '')
+    .replace(/(?<=[\x21-\x7e])\s+(?=[\x21-\x7e])/g, '');
+}
+
+function toCaseInsensitiveRegExp(re: RegExp): RegExp {
+  return re.ignoreCase ? re : new RegExp(re.source, `${re.flags}i`);
+}
+
+export function shouldDropLine(line: string, patterns: RegExp[], title = ''): boolean {
   if (!line) {
     return true;
   }
   if (title && line === title) {
     return true;
   }
-  return patterns.some((re) => re.test(line));
+  if (patterns.length === 0) {
+    return false;
+  }
+  const normalized = normalizeForDropMatch(line);
+  const compact = compactAsciiForDropMatch(normalized);
+  return patterns.some((re) => {
+    if (re.test(line)) {
+      return true;
+    }
+    const ci = toCaseInsensitiveRegExp(re);
+    return ci.test(normalized) || ci.test(compact);
+  });
 }
 
 export function parseChapterPage(
@@ -355,7 +408,7 @@ export function parseChapterPage(
     ? extractParagraphLines($, contentNode, chapter.paragraphs)
     : [];
 
-  const dropPatterns = (chapter.drop ?? []).map((pattern) => new RegExp(pattern));
+  const dropPatterns = (chapter.drop ?? []).map((pattern) => new RegExp(pattern, 'i'));
   const kept: string[] = [];
   for (const raw of lines) {
     const line = raw.replace(/[ \t\u00a0]+/g, ' ').trim();

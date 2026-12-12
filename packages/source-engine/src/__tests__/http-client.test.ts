@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeBody,
   encodeFormBody,
+  getOpenCircuitSourceKeys,
   getSourceLimiter,
   HttpClient,
   resetSourceLimiters,
@@ -297,5 +298,76 @@ describe('http-client', () => {
     const c = getSourceLimiter('biquge365');
     expect(c).not.toBe(a);
     resetSourceLimiters();
+  });
+
+  it('reports open circuit keys via getOpenCircuitSourceKeys and drops expired ones', () => {
+    resetSourceLimiters();
+    const t0 = 5_000_000;
+    const mirror = getSourceLimiter('d8zw-mirror', {
+      circuitThreshold: 2,
+      circuitCooldownMs: 60_000,
+    });
+    const healthy = getSourceLimiter('bqg-info', {
+      circuitThreshold: 2,
+      circuitCooldownMs: 60_000,
+    });
+
+    expect(getOpenCircuitSourceKeys(t0)).toEqual([]);
+
+    mirror.recordFailure({ backoff: true, now: t0 });
+    healthy.recordFailure({ backoff: true, now: t0 });
+    expect(getOpenCircuitSourceKeys(t0)).toEqual([]);
+
+    mirror.recordFailure({ backoff: true, now: t0 + 100 });
+    expect(getOpenCircuitSourceKeys(t0 + 200)).toEqual(['d8zw-mirror']);
+
+    // Once cooldown expires, it is no longer reported as open
+    expect(getOpenCircuitSourceKeys(t0 + 60_100)).toEqual([]);
+    resetSourceLimiters();
+  });
+
+  it('preserves earlier root cause when a retry times out only due to remaining budget clamp', async () => {
+    let calls = 0;
+    const transport: RawHttpTransport = async (req) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise((r) => setTimeout(r, 90));
+        return {
+          status: 502,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: Buffer.from('502 Bad Gateway from origin'),
+        };
+      }
+      // Second attempt hangs until budget-clamped timeout aborts it
+      return new Promise((_resolve, reject) => {
+        req.signal?.addEventListener('abort', () => {
+          reject(req.signal?.reason ?? new Error('aborted'));
+        });
+      });
+    };
+
+    const client = new HttpClient({
+      transport,
+      delay: 0,
+      retries: 2,
+      retryDelay: 0.01,
+      timeout: 5,
+      budget: 0.18,
+    });
+
+    let caught: unknown;
+    try {
+      await client.get('https://example.com/flaky');
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(SourceUnavailableError);
+    const err = caught as SourceUnavailableError;
+    expect(err.statusCode).toBe(502);
+    expect(err.responseSnippet).toContain('502 Bad Gateway from origin');
+    expect(err.message).toContain('HTTP 502');
+    expect(err.message).toContain('budget limit');
+    await client.close();
   });
 });

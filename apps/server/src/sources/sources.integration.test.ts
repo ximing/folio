@@ -15,6 +15,9 @@ import type {
 } from '@folio/dto';
 import {
   createAbortError,
+  getSourceLimiter,
+  resetSourceLimiters,
+  SourceCircuitOpenError,
   SourceUnavailableError,
   type BookTocResult,
   type DownloadBookOptions,
@@ -37,6 +40,7 @@ import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/
 import { parseSourceIdsFilter, searchAcrossSources } from './sources.service.js';
 import { createSyncBatch } from './sync-jobs.service.js';
 import {
+  claimNextPendingSyncJob,
   processOneSyncJob,
   recoverStuckSyncJobs,
   STUCK_JOB_ERROR_MESSAGE,
@@ -1475,5 +1479,200 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     ).json<BookListResponse>();
     expect(uncatList.items.some((b) => b.id === uncatBookId)).toBe(true);
     expect(uncatList.items.every((b) => b.category === null)).toBe(true);
+  });
+
+  it('defers jobs on SourceCircuitOpenError without incrementing attemptCount and excludes sibling mirror sources in rateLimitGroup', async () => {
+    resetSourceLimiters();
+
+    // 1) SourceCircuitOpenError must defer to pending WITHOUT incrementing attemptCount (even at maxRetries)
+    const circuitCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.d8zw.com/77/7701/',
+        maxRetries: 2,
+      },
+    });
+    expect(circuitCreate.statusCode).toBe(201);
+    const circuitJob = circuitCreate.json<SyncJob>();
+
+    // Pretend job already had attemptCount === maxRetries (2); hitting an open circuit must NOT exhaust it
+    await iso.db
+      .update(syncJobs)
+      .set({ attemptCount: 2 })
+      .where(eq(syncJobs.id, circuitJob.id));
+
+    const beforeMs = Date.now();
+    const deferred = await processOneSyncJob({
+      fetchBookTocFn: async () => {
+        throw new SourceCircuitOpenError('d8zw-mirror', 120_000);
+      },
+    });
+    expect(deferred).not.toBeNull();
+    expect(deferred?.id).toBe(circuitJob.id);
+    expect(deferred?.status).toBe('pending');
+    expect(deferred?.attemptCount).toBe(2);
+    expect(deferred?.errorCode).toBe('rate_limited');
+    expect(deferred?.errorMessage).toContain('d8zw-mirror');
+    expect(deferred?.nextRetryAt).toBeTruthy();
+    expect(new Date(deferred!.nextRetryAt!).getTime()).toBeGreaterThanOrEqual(beforeMs + 115_000);
+
+    // Cancel circuitJob so the next sub-test starts with a clean queue
+    await app.inject({
+      method: 'POST',
+      url: `/api/sources/sync-jobs/${circuitJob.id}/cancel`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+
+    // 2) Mirror rateLimitGroup (d8zw + xbiquge-info + fsshu -> d8zw-mirror):
+    //    While d8zw is running, claimNextPendingSyncJob must skip xbiquge-info & fsshu and claim bqg-info instead
+    const d8Create = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.d8zw.com/88/8801/' },
+    });
+    const xbqgCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.xbiquge.info/88/8802/' },
+    });
+    const fsshuCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.fsshu.com/biquge/88_8803/' },
+    });
+    const bqgCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.bqg.info/book/8804/' },
+    });
+
+    const d8Job = d8Create.json<SyncJob>();
+    const xbqgJob = xbqgCreate.json<SyncJob>();
+    const fsshuJob = fsshuCreate.json<SyncJob>();
+    const bqgJob = bqgCreate.json<SyncJob>();
+
+    // Claim #1 gets d8zw
+    const claimed1 = await claimNextPendingSyncJob();
+    expect(claimed1?.id).toBe(d8Job.id);
+
+    // Claim #2 must skip sibling mirrors xbiquge-info & fsshu and claim bqg-info
+    const claimed2 = await claimNextPendingSyncJob();
+    expect(claimed2?.id).toBe(bqgJob.id);
+
+    // Claim #3 gets null while d8zw (in d8zw-mirror) is still running
+    const claimed3 = await claimNextPendingSyncJob();
+    expect(claimed3).toBeNull();
+
+    // Mark d8zw and bqg-info completed, then trip d8zw-mirror circuit breaker
+    await iso.db
+      .update(syncJobs)
+      .set({ status: 'completed', finishedAt: new Date() })
+      .where(eq(syncJobs.id, d8Job.id));
+    await iso.db
+      .update(syncJobs)
+      .set({ status: 'completed', finishedAt: new Date() })
+      .where(eq(syncJobs.id, bqgJob.id));
+
+    const mirrorLimiter = getSourceLimiter('d8zw-mirror', {
+      circuitThreshold: 2,
+      circuitCooldownMs: 60_000,
+    });
+    mirrorLimiter.recordFailure({ backoff: true });
+    mirrorLimiter.recordFailure({ backoff: true });
+    expect(mirrorLimiter.isCircuitOpen()).toBe(true);
+
+    // With d8zw-mirror circuit open, neither xbiquge-info nor fsshu may be claimed
+    expect(await claimNextPendingSyncJob()).toBeNull();
+
+    // Once circuit resets, xbiquge-info becomes claimable again
+    resetSourceLimiters();
+    const claimedAfterReset = await claimNextPendingSyncJob();
+    expect(claimedAfterReset?.id).toBe(xbqgJob.id);
+
+    // Clean up remaining test jobs
+    await iso.db
+      .update(syncJobs)
+      .set({ status: 'cancelled', finishedAt: new Date() })
+      .where(eq(syncJobs.id, xbqgJob.id));
+    await iso.db
+      .update(syncJobs)
+      .set({ status: 'cancelled', finishedAt: new Date() })
+      .where(eq(syncJobs.id, fsshuJob.id));
+  });
+
+  it('backfills missing category and serialStatus on existing book when TOC pre-check skips duplicate', async () => {
+    // Seed an uncategorized book with serialStatus = 'unknown'
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { url: 'https://www.shuhaige.net/77777/' },
+    });
+    const seed = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title: '补全元数据测试书',
+        author: '补全作者',
+        description: '',
+        category: null,
+        rawCategory: null,
+        serialStatus: 'unknown',
+        coverUrl: null,
+        txtContent: '书名：补全元数据测试书\n作者：补全作者\n\n第一章 起\n\n正文一。\n\n第二章 承\n\n正文二。\n',
+        totalChapters: 2,
+        fetchedChapters: 2,
+        failedChapters: 0,
+        chapters: [],
+      }),
+    });
+    expect(seed?.status).toBe('completed');
+    const bookId = seed!.bookId!;
+
+    // Queue duplicate from bqg-info with same chapter count -> TOC pre-check skips, but backfills category & serialStatus
+    await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/backfill-77777/',
+        duplicatePolicy: 'upgrade_if_better',
+      },
+    });
+    const skipped = await processOneSyncJob({
+      fetchBookTocFn: async (): Promise<BookTocResult> => ({
+        title: '补全元数据测试书',
+        author: '补全作者',
+        description: '',
+        category: '仙侠修真',
+        rawCategory: '修真小说',
+        serialStatus: 'completed',
+        coverUrl: null,
+        tocUrl: 'https://www.bqg.info/book/backfill-77777/',
+        chapters: [
+          { title: '第一章 起', url: 'https://www.bqg.info/book/backfill-77777/1.html' },
+          { title: '第二章 承', url: 'https://www.bqg.info/book/backfill-77777/2.html' },
+        ],
+      }),
+      downloadBookFn: async () => {
+        throw new Error('Should not download skipped duplicate');
+      },
+    });
+    expect(skipped?.status).toBe('skipped');
+
+    const updated = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${bookId}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(updated.category).toBe('仙侠修真');
+    expect(updated.rawCategory).toBe('修真小说');
+    expect(updated.serialStatus).toBe('completed');
   });
 });

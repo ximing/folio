@@ -5,6 +5,7 @@ import { sourceInfoSchema } from '@folio/dto';
 import { describe, expect, it } from 'vitest';
 import {
   getSourceById,
+  getSourceRateLimitKey,
   loadSources,
   matchSourceByUrl,
   toSourceInfo,
@@ -46,6 +47,12 @@ describe('rules', () => {
 
     const biquge365 = getSourceById(sources, 'biquge365');
     expect(biquge365?.searchDelay).toBe(15);
+
+    // Mirror origin grouping: d8zw, xbiquge-info, and fsshu share d8zw-mirror
+    expect(getSourceRateLimitKey(getSourceById(sources, 'd8zw')!)).toBe('d8zw-mirror');
+    expect(getSourceRateLimitKey(getSourceById(sources, 'xbiquge-info')!)).toBe('d8zw-mirror');
+    expect(getSourceRateLimitKey(getSourceById(sources, 'fsshu')!)).toBe('d8zw-mirror');
+    expect(getSourceRateLimitKey(getSourceById(sources, 'bqg-info')!)).toBe('bqg-info');
 
     for (const source of sources) {
       expect(source.builtin).toBe(true);

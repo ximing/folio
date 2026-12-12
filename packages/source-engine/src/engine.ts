@@ -25,7 +25,7 @@ import {
   type SearchResult,
   type TocChapter,
 } from './parse.js';
-import type { SearchRule, SourceRule } from './rules.js';
+import { getSourceRateLimitKey, type SearchRule, type SourceRule } from './rules.js';
 
 export const DEFAULT_MAX_TOC_PAGES = 200;
 export const DEFAULT_MAX_CHAPTER_PAGES = 30;
@@ -149,7 +149,7 @@ function createSourceClient(
     encoding: source.encoding,
     headers: source.headers,
     transport: overrides.transport,
-    sourceKey: overrides.sourceKey ?? source.id,
+    sourceKey: overrides.sourceKey ?? getSourceRateLimitKey(source),
   });
 }
 
@@ -236,18 +236,19 @@ export async function searchSources(
       }
 
       const proxy = source.proxyRequired && options.proxy ? options.proxy : undefined;
+      const rateLimitKey = getSourceRateLimitKey(source);
       const client = createSourceClient(source, {
         timeout: options.timeout,
         retries: options.retries,
         budget: options.budget,
         proxy,
         transport: options.transport,
-        sourceKey: source.id,
+        sourceKey: rateLimitKey,
       });
 
       try {
         if (source.searchDelay && source.searchDelay > 0 && !options.transport) {
-          const limiter = getSourceLimiter(source.id);
+          const limiter = getSourceLimiter(rateLimitKey);
           await limiter.paceSearch(source.searchDelay * 1000, options.signal);
         }
 
@@ -320,7 +321,7 @@ export async function fetchBookToc(
       delay: options.delay,
       proxy: options.proxy,
       transport: options.transport,
-      sourceKey: options.sourceKey ?? source.id,
+      sourceKey: options.sourceKey ?? getSourceRateLimitKey(source),
     });
 
   const maxTocPages = Math.max(1, options.maxTocPages ?? DEFAULT_MAX_TOC_PAGES);
@@ -480,7 +481,7 @@ export async function downloadBook(
     delay: options.delay,
     proxy: options.proxy,
     transport: options.transport,
-    sourceKey: options.sourceKey ?? source.id,
+    sourceKey: options.sourceKey ?? getSourceRateLimitKey(source),
   });
 
   const concurrency = Math.max(

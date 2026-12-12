@@ -68,6 +68,7 @@ export const sourceRuleSchema = z.object({
   name: z.string().min(1),
   homepage: z.string().url(),
   hosts: z.array(z.string().min(1)).optional(),
+  rateLimitGroup: z.string().min(1).optional(),
   enabled: z.boolean().default(true),
   builtin: z.boolean().default(false),
   proxyRequired: z.boolean().default(false),
@@ -187,6 +188,12 @@ export function matchSourceByUrl(sources: SourceRule[], url: string): SourceRule
 
 export function getSourceById(sources: SourceRule[], id: string): SourceRule | null {
   return sources.find((s) => s.id === id) ?? null;
+}
+
+export function getSourceRateLimitKey(
+  source: Pick<SourceRule, 'id' | 'rateLimitGroup'>,
+): string {
+  return source.rateLimitGroup ?? source.id;
 }
 
 export function toSourceInfo(source: SourceRule): SourceInfo {

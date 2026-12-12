@@ -39,7 +39,8 @@
         "\\[笔趣阁信息\\]",
         "本章未完",
         "^\\(本章完\\)$",
-        "超级好记"
+        "超级好记",
+        "bqg\\.info"
       ]
     }
   },
@@ -91,6 +92,7 @@
     "name": "第八中文网",
     "homepage": "https://www.d8zw.com/",
     "hosts": ["d8zw.com", "www.d8zw.com"],
+    "rateLimitGroup": "d8zw-mirror",
     "enabled": true,
     "delay": 0.4,
     "timeout": 8,
@@ -141,6 +143,7 @@
     "name": "新笔趣阁",
     "homepage": "https://www.xbiquge.info/",
     "hosts": ["xbiquge.info", "www.xbiquge.info"],
+    "rateLimitGroup": "d8zw-mirror",
     "enabled": true,
     "delay": 0.4,
     "timeout": 8,
@@ -379,6 +382,7 @@
     "name": "笔趣屋",
     "homepage": "https://www.fsshu.com/",
     "hosts": ["fsshu.com", "www.fsshu.com"],
+    "rateLimitGroup": "d8zw-mirror",
     "enabled": true,
     "delay": 0.5,
     "timeout": 12,

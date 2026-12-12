@@ -2,12 +2,15 @@ import { sourceSearchResultSchema } from '@folio/dto';
 import { describe, expect, it } from 'vitest';
 import {
   isSameChapter,
+  normalizeForDropMatch,
   parseBookMeta,
   parseChapterPage,
   parseSearchResults,
   parseTocPage,
   resolveTocUrl,
+  resolveUrl,
   scoreName,
+  shouldDropLine,
 } from '../parse.js';
 import { getSourceById, loadSources, type SourceRule } from '../rules.js';
 
@@ -298,5 +301,43 @@ describe('parse', () => {
     expect(result.content).toBe('第一段\n\n第二段');
     expect(result.content).not.toContain('大');
     expect(result.content).not.toContain('console.log');
+  });
+
+  it('drops Unicode homoglyph obfuscated ad lines with normalizeForDropMatch and shouldDropLine', () => {
+    const patterns = [new RegExp('bqg\\.info')];
+    expect(normalizeForDropMatch('B 𝐐 ⓖ.𝙸n f 𝙊')).toBe('B Q g.In f O');
+    expect(normalizeForDropMatch('𝐁 𝑸 𝙂.🅘n f o')).toBe('B Q G.In f o');
+
+    expect(shouldDropLine('B 𝐐 ⓖ.𝙸n f 𝙊', patterns)).toBe(true);
+    expect(shouldDropLine('最新网址：𝐁 𝑸 𝙂.🅘n f o 欢迎收藏', patterns)).toBe(true);
+    expect(shouldDropLine('这是一段正常的正文内容，没有任何广告。', patterns)).toBe(false);
+
+    // End-to-end through parseChapterPage with builtin bqg-info rule
+    const html = `
+      <h1 class="readTitle">第十章 破阵</h1>
+      <div id="booktxt">
+        <p>剑光如虹，直破阵眼。</p>
+        <p>请记住本站：B 𝐐 ⓖ.𝙸n f 𝙊</p>
+        <p>𝐁 𝑸 𝙂.🅘n f o</p>
+        <p>阵法轰然崩塌。</p>
+      </div>
+    `;
+    const parsed = parseChapterPage(html, 'https://www.bqg.info/read/1/10.html', bqg);
+    expect(parsed.content).toBe('剑光如虹，直破阵眼。\n\n阵法轰然崩塌。');
+  });
+
+  it('fixes malformed scheme URLs missing colon (https// / http//) in resolveUrl', () => {
+    expect(
+      resolveUrl(
+        'https://www.bqg.info/book/116988/',
+        'https//www.bqg.info/images/116/116988/116988s.jpg',
+      ),
+    ).toBe('https://www.bqg.info/images/116/116988/116988s.jpg');
+    expect(
+      resolveUrl('https://www.bqg.info/book/1/', 'http//example.com/a.jpg'),
+    ).toBe('http://example.com/a.jpg');
+    expect(
+      resolveUrl('https://www.bqg.info/book/1/', 'https://www.bqg.info/images/ok.jpg'),
+    ).toBe('https://www.bqg.info/images/ok.jpg');
   });
 });

@@ -240,6 +240,16 @@ export function getSourceLimiter(
   return limiter;
 }
 
+export function getOpenCircuitSourceKeys(now = Date.now()): string[] {
+  const open: string[] = [];
+  for (const [key, limiter] of sourceLimiterRegistry.entries()) {
+    if (limiter.isCircuitOpen(now)) {
+      open.push(key);
+    }
+  }
+  return open;
+}
+
 export function resetSourceLimiters(): void {
   sourceLimiterRegistry.clear();
 }
@@ -625,6 +635,7 @@ export class HttpClient {
         break;
       }
 
+      const clampedToBudget = remaining < this.timeoutMs;
       const attemptTimeoutMs = Math.max(
         50,
         Math.min(this.timeoutMs, Math.max(50, remaining)),
@@ -654,10 +665,21 @@ export class HttpClient {
         }
         if (timeoutController.signal.aborted) {
           this.limiter?.recordFailure({ backoff: true });
-          lastError = new SourceUnavailableError(
-            `Request timeout after ${attemptTimeoutMs}ms`,
-            { cause: err },
-          );
+          if (clampedToBudget && lastError) {
+            const prevStatus =
+              lastError instanceof SourceUnavailableError ? lastError.statusCode : undefined;
+            const prevSnippet =
+              lastError instanceof SourceUnavailableError ? lastError.responseSnippet : undefined;
+            lastError = new SourceUnavailableError(
+              `${shortReason(lastError)} (retry timed out after ${attemptTimeoutMs}ms budget limit)`,
+              { statusCode: prevStatus, responseSnippet: prevSnippet, cause: lastError },
+            );
+          } else {
+            lastError = new SourceUnavailableError(
+              `Request timeout after ${attemptTimeoutMs}ms`,
+              { cause: err },
+            );
+          }
         } else {
           this.limiter?.recordFailure({ backoff: false });
           lastError = err;

@@ -1,5 +1,6 @@
 import type {
   BookCategory,
+  BookSerialStatus,
   SyncJob,
   SyncJobErrorCode,
   SyncJobStatus,
@@ -7,12 +8,15 @@ import type {
 import {
   downloadBook,
   fetchBookToc,
+  getOpenCircuitSourceKeys,
+  getSourceRateLimitKey,
   isAbortError,
   SourceCircuitOpenError,
   SourceRateLimitedError,
   SourceUnavailableError,
   type BookTocResult,
   type DownloadProgress,
+  type SourceRule,
 } from '@folio/source-engine';
 import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import {
@@ -24,6 +28,7 @@ import {
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import {
+  books,
   syncJobChapterFailures,
   syncJobs,
   type BookRow,
@@ -37,7 +42,7 @@ import {
   saveSyncChapter,
   saveSyncManifest,
 } from '../storage/sync-cache.js';
-import { resolveSourceForJob } from './sources.service.js';
+import { loadAvailableSources, resolveSourceForJob } from './sources.service.js';
 import { toSyncJobDto } from './sync-jobs.service.js';
 
 export const STUCK_JOB_TIMEOUT_MS = 10 * 60 * 1000;
@@ -52,6 +57,60 @@ const BASE_RETRY_BACKOFF_MS = 2 * 60 * 1000;
 const MAX_RETRY_BACKOFF_MS = 30 * 60 * 1000;
 
 let claimMutex: Promise<void> = Promise.resolve();
+const activeRateLimitGroupCounts = new Map<string, number>();
+
+function acquireRateLimitGroup(groupKey: string): void {
+  activeRateLimitGroupCounts.set(groupKey, (activeRateLimitGroupCounts.get(groupKey) ?? 0) + 1);
+}
+
+function releaseRateLimitGroup(groupKey: string): void {
+  const next = (activeRateLimitGroupCounts.get(groupKey) ?? 0) - 1;
+  if (next <= 0) {
+    activeRateLimitGroupCounts.delete(groupKey);
+  } else {
+    activeRateLimitGroupCounts.set(groupKey, next);
+  }
+}
+
+function expandSourceIdsByRateLimitGroup(
+  keysOrSourceIds: Iterable<string>,
+  sources: SourceRule[],
+): string[] {
+  const byGroup = new Map<string, string[]>();
+  const sourceToGroup = new Map<string, string>();
+  for (const source of sources) {
+    const group = getSourceRateLimitKey(source);
+    sourceToGroup.set(source.id, group);
+    const members = byGroup.get(group);
+    if (members) {
+      members.push(source.id);
+    } else {
+      byGroup.set(group, [source.id]);
+    }
+  }
+
+  const expanded = new Set<string>();
+  for (const key of keysOrSourceIds) {
+    if (!key) continue;
+    expanded.add(key);
+    const groupMembers = byGroup.get(key);
+    if (groupMembers) {
+      for (const memberId of groupMembers) {
+        expanded.add(memberId);
+      }
+    }
+    const groupForSource = sourceToGroup.get(key);
+    if (groupForSource) {
+      const siblings = byGroup.get(groupForSource);
+      if (siblings) {
+        for (const memberId of siblings) {
+          expanded.add(memberId);
+        }
+      }
+    }
+  }
+  return Array.from(expanded);
+}
 
 function withClaimLock<T>(fn: () => Promise<T>): Promise<T> {
   const prev = claimMutex;
@@ -250,15 +309,49 @@ export async function recoverStuckSyncJobs(opts?: {
   return requeued.length + failed.length;
 }
 
+export interface ClaimNextPendingSyncJobOptions {
+  excludedSourceIds?: string[];
+  customSourcesDir?: string;
+}
+
 /**
  * Atomically claims the oldest eligible `pending` sync job using PostgreSQL
- * `FOR UPDATE SKIP LOCKED` while enforcing per-source serialization
- * (at most one `running` job per `source_id` at a time).
+ * `FOR UPDATE SKIP LOCKED` while enforcing per-source and per-rate-limit-group
+ * serialization and skipping sources whose circuit breaker is currently open.
  */
-export async function claimNextPendingSyncJob(): Promise<SyncJobRow | null> {
+export async function claimNextPendingSyncJob(
+  opts?: ClaimNextPendingSyncJobOptions,
+): Promise<SyncJobRow | null> {
   return withClaimLock(async () => {
     const db = getDb();
+    const sources = loadAvailableSources(opts?.customSourcesDir);
     return db.transaction(async (tx) => {
+      const runningSources = await tx.execute<{ source_id: string }>(sql`
+        SELECT DISTINCT source_id
+        FROM sync_jobs
+        WHERE status = 'running' AND source_id IS NOT NULL
+      `);
+
+      const exclusionSeeds = new Set<string>([
+        ...(opts?.excludedSourceIds ?? []),
+        ...activeRateLimitGroupCounts.keys(),
+        ...getOpenCircuitSourceKeys(),
+      ]);
+      for (const row of runningSources.rows) {
+        if (row.source_id) {
+          exclusionSeeds.add(row.source_id);
+        }
+      }
+
+      const excludedSourceIds = expandSourceIdsByRateLimitGroup(exclusionSeeds, sources);
+      const excludedClause =
+        excludedSourceIds.length > 0
+          ? sql`AND (j.source_id IS NULL OR j.source_id NOT IN (${sql.join(
+              excludedSourceIds.map((id) => sql`${id}`),
+              sql`, `,
+            )}))`
+          : sql``;
+
       const claimed = await tx.execute<{ id: string }>(sql`
         SELECT j.id
         FROM sync_jobs j
@@ -271,6 +364,7 @@ export async function claimNextPendingSyncJob(): Promise<SyncJobRow | null> {
               WHERE r.status = 'running' AND r.source_id = j.source_id
             )
           )
+          ${excludedClause}
         ORDER BY j.created_at ASC
         FOR UPDATE SKIP LOCKED
         LIMIT 1
@@ -361,6 +455,31 @@ async function resolveDuplicateDecision(params: {
   return { action: 'upgrade', book: existingBook };
 }
 
+async function backfillSkippedBookMetadata(
+  existingBook: BookRow,
+  meta: {
+    category: BookCategory | null;
+    rawCategory: string | null;
+    serialStatus: BookSerialStatus;
+  },
+): Promise<void> {
+  const patch: Partial<typeof books.$inferInsert> = {};
+  if (existingBook.category === null && !existingBook.categoryLocked && meta.category) {
+    patch.category = meta.category;
+    if (meta.rawCategory) {
+      patch.rawCategory = meta.rawCategory;
+    }
+  }
+  if (existingBook.serialStatus === 'unknown' && meta.serialStatus !== 'unknown') {
+    patch.serialStatus = meta.serialStatus;
+  }
+  if (Object.keys(patch).length === 0) {
+    return;
+  }
+  patch.updatedAt = new Date();
+  await getDb().update(books).set(patch).where(eq(books.id, existingBook.id));
+}
+
 /**
  * Claims and executes at most one pending sync job.
  * Returns the final `SyncJob` DTO if a job was processed, or `null` if no eligible job exists.
@@ -368,10 +487,20 @@ async function resolveDuplicateDecision(params: {
 export async function processOneSyncJob(
   opts: ProcessOneSyncJobOptions = {},
 ): Promise<SyncJob | null> {
-  const job = await claimNextPendingSyncJob();
+  const availableSources = loadAvailableSources(opts.customSourcesDir);
+  const preExcludedSourceIds = expandSourceIdsByRateLimitGroup(
+    [...activeRateLimitGroupCounts.keys(), ...getOpenCircuitSourceKeys()],
+    availableSources,
+  );
+  const job = await claimNextPendingSyncJob({
+    excludedSourceIds: preExcludedSourceIds,
+    customSourcesDir: opts.customSourcesDir,
+  });
   if (!job) {
     return null;
   }
+
+  let acquiredRateLimitKey: string | null = null;
 
   const db = getDb();
   const downloadFn = opts.downloadBookFn ?? downloadBook;
@@ -490,7 +619,11 @@ export async function processOneSyncJob(
   try {
     const source = resolveSourceForJob(job.sourceId, job.sourceUrl, {
       customSourcesDir: opts.customSourcesDir,
+      sources: availableSources,
     });
+    const rateLimitKey = getSourceRateLimitKey(source);
+    acquiredRateLimitKey = rateLimitKey;
+    acquireRateLimitGroup(rateLimitKey);
     const proxy = source.proxyRequired ? config.SOURCE_PROXY_URL : undefined;
 
     const existingChapters = await loadSyncChapters(job.id);
@@ -525,7 +658,7 @@ export async function processOneSyncJob(
         const toc = await fetchTocFn(source, job.sourceUrl, {
           proxy,
           signal: jobController.signal,
-          sourceKey: source.id,
+          sourceKey: rateLimitKey,
         });
         if (toc.chapters.length === 0) {
           throw new Error(`${source.name}: failed to parse TOC from ${job.sourceUrl}`);
@@ -563,6 +696,11 @@ export async function processOneSyncJob(
       });
 
       if (dedup.action === 'skip') {
+        await backfillSkippedBookMetadata(dedup.book, {
+          category: prefetchedToc.category,
+          rawCategory: prefetchedToc.rawCategory,
+          serialStatus: prefetchedToc.serialStatus,
+        });
         const finishedAt = new Date();
         const [skippedRow] = await db
           .update(syncJobs)
@@ -598,7 +736,7 @@ export async function processOneSyncJob(
       titleHint: job.title ?? undefined,
       authorHint: job.author ?? undefined,
       proxy,
-      sourceKey: source.id,
+      sourceKey: rateLimitKey,
       signal: jobController.signal,
       onChapterResult: async (chapter) => {
         await saveSyncChapter(job.id, chapter);
@@ -633,6 +771,11 @@ export async function processOneSyncJob(
       });
 
       if (dedup.action === 'skip') {
+        await backfillSkippedBookMetadata(dedup.book, {
+          category: downloaded.category,
+          rawCategory: downloaded.rawCategory,
+          serialStatus: downloaded.serialStatus,
+        });
         const finishedAt = new Date();
         const [skippedRow] = await db
           .update(syncJobs)
@@ -827,6 +970,42 @@ export async function processOneSyncJob(
       return toSyncJobDto(requeuedRow ?? latest ?? job);
     }
 
+    if (err instanceof SourceCircuitOpenError) {
+      const now = new Date();
+      const deferMs = Math.max(30_000, err.retryAfterMs);
+      const nextRetryAt = new Date(now.getTime() + deferMs);
+      const errorMessage = toSafeErrorMessage(err);
+      const errorSnippet = err.responseSnippet
+        ? truncateText(err.responseSnippet, MAX_ERROR_SNIPPET_LENGTH)
+        : null;
+
+      const [deferredRow] = await db
+        .update(syncJobs)
+        .set({
+          status: 'pending',
+          attemptCount: job.attemptCount,
+          nextRetryAt,
+          errorCode: 'rate_limited',
+          errorMessage,
+          errorSnippet,
+          finishedAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running')))
+        .returning();
+
+      opts.logger?.warn?.('sync job deferred due to open source circuit', {
+        jobId: job.id,
+        sourceKey: err.sourceKey,
+        attempt: job.attemptCount,
+        maxRetries: job.maxRetries,
+        nextRetryAt: nextRetryAt.toISOString(),
+        error: errorMessage,
+      });
+
+      return toSyncJobDto(deferredRow ?? latest ?? job);
+    }
+
     const classified = classifySyncError(err);
     const nextAttempt = job.attemptCount + 1;
     const now = new Date();
@@ -889,6 +1068,9 @@ export async function processOneSyncJob(
 
     return toSyncJobDto(failedRow ?? latest ?? job);
   } finally {
+    if (acquiredRateLimitKey) {
+      releaseRateLimitGroup(acquiredRateLimitKey);
+    }
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
     }
