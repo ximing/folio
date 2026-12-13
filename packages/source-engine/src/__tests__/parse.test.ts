@@ -363,4 +363,33 @@ describe('parse', () => {
       resolveUrl('https://www.bqg.info/book/1/', 'https://www.bqg.info/images/ok.jpg'),
     ).toBe('https://www.bqg.info/images/ok.jpg');
   });
+
+  it('detects bqg-info upstream missing chapter placeholders via missingPatterns before paragraph filtering', () => {
+    const htmlMissing1 = `
+      <h1 class="readTitle">第120章 缺失</h1>
+      <div id="booktxt">章节内容缺失或章节不存在！请稍后重新尝试！</div>
+    `;
+    const parsed1 = parseChapterPage(
+      htmlMissing1,
+      'https://www.bqg.info/read/1/120.html',
+      bqg,
+    );
+    expect(parsed1.content).toBe('');
+    expect(parsed1.nextPageUrl).toBeNull();
+    expect(parsed1.missingReason).toBe('章节内容缺失或章节不存在');
+
+    const htmlMissing2 = `
+      <h1 class="readTitle">第121章 获取中</h1>
+      <div id="booktxt"><p>内容正在获取中，稍候重试...</p></div>
+      <a id="linkNext" href="/read/1/121_2.html">下一页</a>
+    `;
+    const parsed2 = parseChapterPage(
+      htmlMissing2,
+      'https://www.bqg.info/read/1/121.html',
+      bqg,
+    );
+    expect(parsed2.content).toBe('');
+    expect(parsed2.nextPageUrl).toBeNull();
+    expect(parsed2.missingReason).toBe('内容正在获取中，稍候重试');
+  });
 });

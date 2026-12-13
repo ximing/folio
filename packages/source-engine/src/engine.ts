@@ -5,6 +5,7 @@ import type {
   SourceSearchResponse,
 } from '@folio/dto';
 import {
+  ChapterMissingError,
   createAbortError,
   encodeFormBody,
   getSourceLimiter,
@@ -40,6 +41,7 @@ export const DEFAULT_MAX_TOC_PAGES = 200;
 export const DEFAULT_MAX_CHAPTER_PAGES = 30;
 export const DEFAULT_PER_SOURCE_RESULTS = 10;
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 12;
+export const DEFAULT_MAX_CONSECUTIVE_MISSING_FAILURES = 150;
 
 export interface SearchSourcesOptions {
   sourceIds?: string[];
@@ -109,6 +111,7 @@ export interface DownloadedChapter {
   content: string;
   status: 'fetched' | 'failed';
   error?: string;
+  permanent?: boolean;
 }
 
 export interface DownloadBookOptions {
@@ -128,8 +131,10 @@ export interface DownloadBookOptions {
   transport?: RawHttpTransport;
   prefetchedToc?: BookTocResult;
   existingChapters?: Map<number, DownloadedChapter>;
+  skipFailedIndices?: Set<number>;
   onChapterResult?: (chapter: DownloadedChapter) => void | Promise<void>;
   maxConsecutiveFailures?: number;
+  maxConsecutiveMissingFailures?: number;
   sourceKey?: string;
   onProgress?: (progress: DownloadProgress) => void | Promise<void>;
 }
@@ -477,6 +482,7 @@ async function fetchFullChapter(
   const seen = new Set<string>();
   let title = fallbackTitle;
   let currentUrl: string | null = chapterUrl;
+  let sawNonEmptyHtml = false;
 
   while (currentUrl && !seen.has(currentUrl) && seen.size < maxChapterPages) {
     if (signal?.aborted) {
@@ -488,9 +494,21 @@ async function fetchFullChapter(
       referer: chapterUrl,
       signal,
     });
+    if (html.trim().length > 0) {
+      sawNonEmptyHtml = true;
+    }
     const parsed = parseChapterPage(html, currentUrl, source);
     if (seen.size === 1 && parsed.title) {
       title = parsed.title;
+    }
+    if (parsed.missingReason) {
+      if (pages.length === 0) {
+        throw new ChapterMissingError(
+          `Chapter missing (${parsed.missingReason}): ${currentUrl}`,
+          { url: currentUrl, reason: parsed.missingReason },
+        );
+      }
+      break;
     }
     if (parsed.content) {
       pages.push(parsed.content);
@@ -502,7 +520,13 @@ async function fetchFullChapter(
   }
 
   if (pages.length === 0) {
-    throw new Error(`Empty chapter content: ${chapterUrl}`);
+    if (sawNonEmptyHtml) {
+      throw new ChapterMissingError(`Empty chapter content: ${chapterUrl}`, {
+        url: chapterUrl,
+        reason: 'empty_content',
+      });
+    }
+    throw new SourceUnavailableError(`Empty HTTP response body: ${chapterUrl}`);
   }
 
   return {
@@ -680,6 +704,10 @@ export async function downloadBook(
     options.maxConsecutiveFailures === undefined
       ? DEFAULT_MAX_CONSECUTIVE_FAILURES
       : Math.max(0, Math.floor(options.maxConsecutiveFailures));
+  const maxConsecutiveMissingFailures =
+    options.maxConsecutiveMissingFailures === undefined
+      ? DEFAULT_MAX_CONSECUTIVE_MISSING_FAILURES
+      : Math.max(0, Math.floor(options.maxConsecutiveMissingFailures));
 
   try {
     let toc: BookTocResult;
@@ -728,8 +756,9 @@ export async function downloadBook(
     let nextCursor = 0;
     let fetchedChapters = 0;
     let failedChapters = 0;
-    let consecutiveFailures = 0;
-    let abortError: SourceUnavailableError | null = null;
+    let consecutiveTransientFailures = 0;
+    let consecutiveMissingFailures = 0;
+    let abortError: Error | null = null;
 
     const internalAbort = new AbortController();
     const workerSignal = signal
@@ -773,6 +802,29 @@ export async function downloadBook(
           continue;
         }
 
+        if (options.skipFailedIndices?.has(absoluteIdx)) {
+          results[localIdx] = {
+            index: absoluteIdx,
+            title: existing?.title || chapter.title,
+            url: existing?.url || chapter.url,
+            content: '',
+            status: 'failed',
+            error: existing?.error || 'Chapter permanently missing',
+            permanent: true,
+          };
+          failedChapters += 1;
+          await options.onProgress?.({
+            totalChapters: targetChapters.length,
+            completedChapters: fetchedChapters + failedChapters,
+            fetchedChapters,
+            failedChapters,
+            currentChapterIndex: localIdx,
+            currentChapterTitle: existing?.title || chapter.title,
+            status: 'downloading',
+          });
+          continue;
+        }
+
         let chapterResult: DownloadedChapter;
         try {
           const fetched = await fetchFullChapter(
@@ -795,7 +847,8 @@ export async function downloadBook(
           };
           results[localIdx] = chapterResult;
           fetchedChapters += 1;
-          consecutiveFailures = 0;
+          consecutiveTransientFailures = 0;
+          consecutiveMissingFailures = 0;
         } catch (err) {
           if (signal?.aborted || (internalAbort.signal.aborted && isAbortError(err))) {
             return;
@@ -812,6 +865,7 @@ export async function downloadBook(
             return;
           }
 
+          const isPermanentMissing = err instanceof ChapterMissingError;
           chapterResult = {
             index: absoluteIdx,
             title: chapter.title,
@@ -819,34 +873,56 @@ export async function downloadBook(
             content: '',
             status: 'failed',
             error: errorMessage(err),
+            permanent: isPermanentMissing,
           };
           results[localIdx] = chapterResult;
           failedChapters += 1;
-          consecutiveFailures += 1;
 
           await options.onChapterResult?.(chapterResult);
 
-          if (
-            maxConsecutiveFailures > 0 &&
-            consecutiveFailures >= maxConsecutiveFailures
-          ) {
-            if (!abortError) {
-              abortError = new SourceRateLimitedError(
-                `${source.name}: aborted after ${consecutiveFailures} consecutive chapter failures (last: ${errorMessage(err)})`,
-                {
-                  consecutiveFailures,
-                  statusCode:
-                    err instanceof SourceUnavailableError ? err.statusCode : undefined,
-                  responseSnippet:
-                    err instanceof SourceUnavailableError
-                      ? err.responseSnippet
-                      : undefined,
-                  cause: err,
-                },
-              );
-              internalAbort.abort(abortError);
+          if (isPermanentMissing) {
+            consecutiveMissingFailures += 1;
+            if (
+              maxConsecutiveMissingFailures > 0 &&
+              consecutiveMissingFailures >= maxConsecutiveMissingFailures
+            ) {
+              if (!abortError) {
+                abortError = new ChapterMissingError(
+                  `${source.name}: aborted after ${consecutiveMissingFailures} consecutive missing chapters (last: ${errorMessage(err)})`,
+                  {
+                    url: chapter.url,
+                    reason: err.reason,
+                    cause: err,
+                  },
+                );
+                internalAbort.abort(abortError);
+              }
+              return;
             }
-            return;
+          } else {
+            consecutiveTransientFailures += 1;
+            if (
+              maxConsecutiveFailures > 0 &&
+              consecutiveTransientFailures >= maxConsecutiveFailures
+            ) {
+              if (!abortError) {
+                abortError = new SourceRateLimitedError(
+                  `${source.name}: aborted after ${consecutiveTransientFailures} consecutive chapter failures (last: ${errorMessage(err)})`,
+                  {
+                    consecutiveFailures: consecutiveTransientFailures,
+                    statusCode:
+                      err instanceof SourceUnavailableError ? err.statusCode : undefined,
+                    responseSnippet:
+                      err instanceof SourceUnavailableError
+                        ? err.responseSnippet
+                        : undefined,
+                    cause: err,
+                  },
+                );
+                internalAbort.abort(abortError);
+              }
+              return;
+            }
           }
 
           await options.onProgress?.({

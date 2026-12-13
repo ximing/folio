@@ -48,6 +48,7 @@ export interface ChapterPageResult {
   title: string;
   content: string;
   nextPageUrl: string | null;
+  missingReason?: string;
 }
 
 export interface CatalogBookItem {
@@ -431,6 +432,25 @@ export function parseChapterPage(
 
   const title = cleanText(readFirst($, root, chapter.title), chapter.titleClean);
   const contentNode = selectOne($, root, chapter.content);
+
+  if (chapter.missingPatterns && chapter.missingPatterns.length > 0) {
+    const rawContainerText = (contentNode ? contentNode.text() : root.text())
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (rawContainerText) {
+      for (const pattern of chapter.missingPatterns) {
+        const match = new RegExp(pattern, 'i').exec(rawContainerText);
+        if (match) {
+          return {
+            title,
+            content: '',
+            nextPageUrl: null,
+            missingReason: match[0],
+          };
+        }
+      }
+    }
+  }
 
   const lines = contentNode
     ? extractParagraphLines($, contentNode, chapter.paragraphs)

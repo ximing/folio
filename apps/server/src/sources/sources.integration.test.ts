@@ -15,8 +15,11 @@ import type {
 } from '@folio/dto';
 import {
   assembleTxtWithChapters,
+  ChapterMissingError,
   createAbortError,
   getSourceLimiter,
+  normalizeBookAuthor,
+  normalizeBookTitle,
   resetSourceLimiters,
   SourceCircuitOpenError,
   SourceUnavailableError,
@@ -35,9 +38,10 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { config } from '../config.js';
 import { setDb } from '../db/index.js';
-import { syncJobs } from '../db/schema.js';
+import { books, catalogEntries, syncJobs } from '../db/schema.js';
 import { loadSyncChapters } from '../storage/sync-cache.js';
 import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
+import { reconcileAutoSyncedCategories } from './catalog.service.js';
 import { parseSourceIdsFilter, searchAcrossSources } from './sources.service.js';
 import { createSyncBatch } from './sync-jobs.service.js';
 import {
@@ -978,7 +982,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       activeBySource.set(source.id, curSrc);
       maxBySource.set(source.id, Math.max(maxBySource.get(source.id) ?? 0, curSrc));
 
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 200));
 
       activeTotal -= 1;
       activeBySource.set(source.id, (activeBySource.get(source.id) ?? 1) - 1);
@@ -1940,5 +1944,370 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(exhaustedPass?.status).toBe('partial_completed');
     expect(exhaustedPass?.nextRetryAt).toBeNull();
     expect(exhaustedPass?.finishedAt).toBeTruthy();
+  });
+
+  it('never locks categoryLocked on automated sync and resolves multi-source category consensus', async () => {
+    const title = '太荒吞天诀';
+    const author = '铁马飞桥';
+    const normTitle = normalizeBookTitle(title);
+    const normAuthor = normalizeBookAuthor(author);
+
+    // Seed multi-source catalog_entries: bqg-info says 历史军事 (w=1), shuhaige & suduguu say 玄幻奇幻 (w=2 each)
+    await iso.db.insert(catalogEntries).values([
+      {
+        userId: userAId,
+        sourceId: 'bqg-info',
+        sourceName: '笔趣阁info',
+        feedKey: 'rank',
+        tier: 1,
+        sourceUrl: 'https://www.bqg.info/book/taihuang-consensus/',
+        title,
+        author,
+        normTitle,
+        normAuthor,
+        rawCategory: '历史军事',
+        category: '历史军事',
+        serialStatus: 'ongoing',
+        status: 'discovered',
+      },
+      {
+        userId: userAId,
+        sourceId: 'shuhaige',
+        sourceName: '书海阁',
+        feedKey: 'rank',
+        tier: 1,
+        sourceUrl: 'https://www.shuhaige.net/taihuang-consensus/',
+        title,
+        author,
+        normTitle,
+        normAuthor,
+        rawCategory: '玄幻奇幻',
+        category: '玄幻奇幻',
+        serialStatus: 'ongoing',
+        status: 'discovered',
+      },
+      {
+        userId: userAId,
+        sourceId: 'suduguu',
+        sourceName: '速读谷',
+        feedKey: 'wanjie',
+        tier: 1,
+        sourceUrl: 'https://www.suduguu.com/book/taihuang-consensus/',
+        title,
+        author,
+        normTitle,
+        normAuthor,
+        rawCategory: '玄幻',
+        category: '玄幻奇幻',
+        serialStatus: 'ongoing',
+        status: 'discovered',
+      },
+    ]);
+
+    // Enqueue sync job from bqg-info WITH job.category = '历史军事' (as catalog crawler does)
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        sourceId: 'bqg-info',
+        url: 'https://www.bqg.info/book/taihuang-consensus/',
+        title,
+        author,
+        category: '历史军事',
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+
+    const chapters: DownloadedChapter[] = [
+      {
+        index: 0,
+        title: '第一章 太荒鼎',
+        url: 'https://www.bqg.info/book/taihuang-consensus/1.html',
+        content: '太荒世界灵气充沛，柳无邪开启吞天神鼎。',
+        status: 'fetched',
+      },
+    ];
+    const assembled = assembleTxtWithChapters(title, author, chapters);
+
+    const jobResult = await processOneSyncJob({
+      downloadBookFn: async () => ({
+        title,
+        author,
+        description: '玄幻修真巨著',
+        category: '历史军事',
+        rawCategory: '历史军事',
+        serialStatus: 'ongoing',
+        coverUrl: null,
+        txtContent: assembled.txtContent,
+        assembledChapters: assembled.chapters,
+        totalChapters: 1,
+        fetchedChapters: 1,
+        failedChapters: 0,
+        chapters,
+      }),
+    });
+    expect(jobResult?.status).toBe('completed');
+    expect(jobResult?.bookId).toBeTruthy();
+
+    const syncedBook = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${jobResult!.bookId!}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+
+    // Multi-source consensus (玄幻奇幻 w=4 > 历史军事 w=1) won, AND categoryLocked stayed false!
+    expect(syncedBook.category).toBe('玄幻奇幻');
+    expect(syncedBook.categoryLocked).toBe(false);
+
+    // Manually corrupt unlocked book category back to '历史军事' and verify reconcileAutoSyncedCategories fixes it
+    await iso.db
+      .update(books)
+      .set({ category: '历史军事', categoryLocked: false })
+      .where(eq(books.id, syncedBook.id));
+
+    const reconcileRes = await reconcileAutoSyncedCategories(userAId);
+    expect(reconcileRes.updated).toBeGreaterThanOrEqual(1);
+    expect(reconcileRes.updates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          bookId: syncedBook.id,
+          from: '历史军事',
+          to: '玄幻奇幻',
+        }),
+      ]),
+    );
+  });
+
+  it('handles permanent ChapterMissingError in autoPatchPartial: skips pure-permanent jobs, patches mixed jobs, and skips confirmed permanent holes on retry', async () => {
+    // Case 1: Book with ONLY permanent upstream missing chapters settles immediately to partial_completed
+    const permOnlyCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/perm-only-holes/',
+        maxRetries: 3,
+      },
+    });
+    expect(permOnlyCreate.statusCode).toBe(201);
+    const permOnlyJobId = permOnlyCreate.json<SyncJob>().id;
+
+    const permOnlyChapters: DownloadedChapter[] = [
+      {
+        index: 0,
+        title: '第一章 正常',
+        url: 'https://www.bqg.info/book/perm-only-holes/1.html',
+        content: '第一章正常内容。',
+        status: 'fetched',
+      },
+      {
+        index: 1,
+        title: '第二章 永久缺失',
+        url: 'https://www.bqg.info/book/perm-only-holes/2.html',
+        content: '',
+        status: 'failed',
+        error: 'Chapter missing (章节内容缺失或章节不存在)',
+        permanent: true,
+      },
+    ];
+    const permOnlyAssembled = assembleTxtWithChapters('纯永久缺章书', '测试作者', permOnlyChapters);
+
+    const permOnlyResult = await processOneSyncJob({
+      autoPatchPartial: true,
+      autoPatchCooldownMs: 0,
+      downloadBookFn: async () => ({
+        title: '纯永久缺章书',
+        author: '测试作者',
+        description: '',
+        category: '玄幻奇幻',
+        rawCategory: '玄幻',
+        serialStatus: 'completed',
+        coverUrl: null,
+        txtContent: permOnlyAssembled.txtContent,
+        assembledChapters: permOnlyAssembled.chapters,
+        totalChapters: 2,
+        fetchedChapters: 1,
+        failedChapters: 1,
+        chapters: permOnlyChapters,
+      }),
+    });
+
+    expect(permOnlyResult?.id).toBe(permOnlyJobId);
+    expect(permOnlyResult?.status).toBe('partial_completed');
+    expect(permOnlyResult?.nextRetryAt).toBeNull();
+    expect(permOnlyResult?.finishedAt).toBeTruthy();
+
+    const permFailures = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/sources/sync-jobs/${permOnlyJobId}/failures`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<SyncJobChapterFailureListResponse>();
+    expect(permFailures.items).toHaveLength(1);
+    expect(permFailures.items[0]?.isPermanent).toBe(true);
+
+    // Case 2: Mixed book with 25 permanent missing + 5 transient timeouts STILL triggers autoPatchPartial!
+    const mixedCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/mixed-perm-transient/',
+        maxRetries: 3,
+      },
+    });
+    expect(mixedCreate.statusCode).toBe(201);
+    const mixedJobId = mixedCreate.json<SyncJob>().id;
+
+    const mixedChaptersAttempt1: DownloadedChapter[] = [
+      {
+        index: 0,
+        title: '第1章 正常',
+        url: 'https://www.bqg.info/book/mixed-perm-transient/1.html',
+        content: '正常章节内容。',
+        status: 'fetched',
+      },
+      ...Array.from({ length: 25 }, (_, i): DownloadedChapter => ({
+        index: i + 1,
+        title: `第${i + 2}章 永久缺失`,
+        url: `https://www.bqg.info/book/mixed-perm-transient/${i + 2}.html`,
+        content: '',
+        status: 'failed',
+        error: 'Chapter missing (章节内容缺失或章节不存在)',
+        permanent: true,
+      })),
+      ...Array.from({ length: 5 }, (_, i): DownloadedChapter => ({
+        index: 26 + i,
+        title: `第${27 + i}章 临时超时`,
+        url: `https://www.bqg.info/book/mixed-perm-transient/${27 + i}.html`,
+        content: '',
+        status: 'failed',
+        error: 'Request timeout after 8000ms',
+        permanent: false,
+      })),
+    ];
+    const mixedAssembled1 = assembleTxtWithChapters('混合缺章书', '测试作者', mixedChaptersAttempt1);
+
+    // Attempt 1: 25 permanent + 5 transient -> transientCount = 5 <= 30 -> schedules auto-patch!
+    const mixedPass1 = await processOneSyncJob({
+      autoPatchPartial: true,
+      autoPatchCooldownMs: 0,
+      downloadBookFn: async (_source, _url, options) => {
+        expect(options?.skipFailedIndices).toBeUndefined();
+        return {
+          title: '混合缺章书',
+          author: '测试作者',
+          description: '',
+          category: '玄幻奇幻',
+          rawCategory: '玄幻',
+          serialStatus: 'completed',
+          coverUrl: null,
+          txtContent: mixedAssembled1.txtContent,
+          assembledChapters: mixedAssembled1.chapters,
+          totalChapters: 31,
+          fetchedChapters: 1,
+          failedChapters: 30,
+          chapters: mixedChaptersAttempt1,
+        };
+      },
+    });
+    expect(mixedPass1?.id).toBe(mixedJobId);
+    expect(mixedPass1?.status).toBe('pending');
+    expect(mixedPass1?.attemptCount).toBe(1);
+
+    // Attempt 2: permanent holes fail a second time (attempts -> 2), 4 transient heal, 1 transient still fails
+    const mixedChaptersAttempt2: DownloadedChapter[] = mixedChaptersAttempt1.map((ch) => {
+      if (ch.index >= 26 && ch.index <= 29) {
+        return { ...ch, status: 'fetched', content: `补抓成功 ${ch.index}`, error: undefined };
+      }
+      return ch;
+    });
+    const mixedAssembled2 = assembleTxtWithChapters('混合缺章书', '测试作者', mixedChaptersAttempt2);
+
+    const mixedPass2 = await processOneSyncJob({
+      autoPatchPartial: true,
+      autoPatchCooldownMs: 0,
+      downloadBookFn: async () => ({
+        title: '混合缺章书',
+        author: '测试作者',
+        description: '',
+        category: '玄幻奇幻',
+        rawCategory: '玄幻',
+        serialStatus: 'completed',
+        coverUrl: null,
+        txtContent: mixedAssembled2.txtContent,
+        assembledChapters: mixedAssembled2.chapters,
+        totalChapters: 31,
+        fetchedChapters: 5,
+        failedChapters: 26,
+        chapters: mixedChaptersAttempt2,
+      }),
+    });
+    expect(mixedPass2?.status).toBe('pending');
+    expect(mixedPass2?.attemptCount).toBe(2);
+
+    // Attempt 3: confirmed permanent chapters (attempts >= 2) are passed in skipFailedIndices!
+    // Last transient chapter heals -> 0 transient left -> settles cleanly to partial_completed!
+    let sawSkipCount = 0;
+    const mixedChaptersAttempt3: DownloadedChapter[] = mixedChaptersAttempt2.map((ch) => {
+      if (ch.index === 30) {
+        return { ...ch, status: 'fetched', content: '最后一章临时超时补抓成功', error: undefined };
+      }
+      return ch;
+    });
+    const mixedAssembled3 = assembleTxtWithChapters('混合缺章书', '测试作者', mixedChaptersAttempt3);
+
+    const mixedPass3 = await processOneSyncJob({
+      autoPatchPartial: true,
+      autoPatchCooldownMs: 0,
+      downloadBookFn: async (_source, _url, options) => {
+        sawSkipCount = options?.skipFailedIndices?.size ?? 0;
+        return {
+          title: '混合缺章书',
+          author: '测试作者',
+          description: '',
+          category: '玄幻奇幻',
+          rawCategory: '玄幻',
+          serialStatus: 'completed',
+          coverUrl: null,
+          txtContent: mixedAssembled3.txtContent,
+          assembledChapters: mixedAssembled3.chapters,
+          totalChapters: 31,
+          fetchedChapters: 6,
+          failedChapters: 25,
+          chapters: mixedChaptersAttempt3,
+        };
+      },
+    });
+    expect(sawSkipCount).toBe(25);
+    expect(mixedPass3?.status).toBe('partial_completed');
+    expect(mixedPass3?.failedChapters).toBe(25);
+    expect(mixedPass3?.nextRetryAt).toBeNull();
+
+    // Case 3: Job aborting with ChapterMissingError fails fast as non-retryable empty_content
+    const abortMissingCreate = await app.inject({
+      method: 'POST',
+      url: '/api/sources/sync-jobs',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        url: 'https://www.bqg.info/book/all-missing-abort/',
+        maxRetries: 3,
+      },
+    });
+    expect(abortMissingCreate.statusCode).toBe(201);
+
+    const abortMissingResult = await processOneSyncJob({
+      downloadBookFn: async () => {
+        throw new ChapterMissingError('笔趣阁info: aborted after 150 consecutive missing chapters');
+      },
+    });
+    expect(abortMissingResult?.status).toBe('failed');
+    expect(abortMissingResult?.errorCode).toBe('empty_content');
+    expect(abortMissingResult?.attemptCount).toBe(1);
+    expect(abortMissingResult?.nextRetryAt).toBeNull();
   });
 });

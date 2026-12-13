@@ -15,6 +15,8 @@ import {
   type ConfirmCoverInput,
   type CoverPresignInput,
   type CoverPresignResponse,
+  type DedupBooksResponse,
+  type DedupMergedPair,
   type InBookSearchResponse,
   type ReadingProgress,
   type SyncJobChapterFailureListResponse,
@@ -22,19 +24,41 @@ import {
   type UpdateBookInput,
   type UpdateReadingProgressInput,
 } from '@folio/dto';
-import { normalizeBookAuthor, normalizeBookTitle } from '@folio/source-engine';
+import {
+  computeShingleOverlap,
+  extractProseFingerprint,
+  isNearDuplicateShingleOverlap,
+  normalizeBookAuthor,
+  normalizeBookTitle,
+} from '@folio/source-engine';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
   bookChapters,
   books,
   bookSources,
   bookTags,
+  catalogEntries,
   readingProgress,
   syncJobChapterFailures,
+  syncJobs,
   type BookRow,
   type BookSourceRow,
   type ReadingProgressRow,
@@ -245,6 +269,88 @@ export async function findBookByIdentity(
   return matched ?? null;
 }
 
+export async function findNearDuplicateBook(
+  userId: string,
+  params: {
+    contentFingerprint: string | null;
+    proseShingles: string[];
+    normTitle: string;
+    normAuthor: string;
+    wordCount: number;
+  },
+): Promise<BookRow | null> {
+  const { contentFingerprint, proseShingles, normTitle, normAuthor, wordCount } = params;
+  if (!contentFingerprint && proseShingles.length === 0) {
+    return null;
+  }
+
+  const db = getDb();
+
+  if (contentFingerprint) {
+    const [exact] = await db
+      .select()
+      .from(books)
+      .where(
+        and(
+          eq(books.userId, userId),
+          eq(books.contentFingerprint, contentFingerprint),
+        ),
+      )
+      .orderBy(asc(books.missingChapterCount), desc(books.chapterCount), desc(books.wordCount))
+      .limit(1);
+    if (exact) {
+      return exact;
+    }
+  }
+
+  if (proseShingles.length === 0) {
+    return null;
+  }
+
+  const matchOrs: SQL[] = [];
+  if (normAuthor) {
+    matchOrs.push(eq(books.normAuthor, normAuthor));
+  }
+  if (normTitle) {
+    matchOrs.push(eq(books.normTitle, normTitle));
+  }
+  const minWords = Math.max(0, Math.floor(wordCount * 0.7));
+  const maxWords = Math.ceil(wordCount * 1.35);
+  matchOrs.push(and(gte(books.wordCount, minWords), lte(books.wordCount, maxWords))!);
+
+  const candidates = await db
+    .select()
+    .from(books)
+    .where(
+      and(
+        eq(books.userId, userId),
+        sql`jsonb_array_length(${books.proseShingles}) > 0`,
+        or(...matchOrs),
+      ),
+    )
+    .orderBy(asc(books.missingChapterCount), desc(books.chapterCount), desc(books.wordCount))
+    .limit(100);
+
+  let bestBook: BookRow | null = null;
+  let bestRatio = 0;
+  let bestShared = 0;
+
+  for (const candidate of candidates) {
+    const candShingles = Array.isArray(candidate.proseShingles) ? candidate.proseShingles : [];
+    if (!isNearDuplicateShingleOverlap(proseShingles, candShingles)) {
+      continue;
+    }
+    const { shared, ratio } = computeShingleOverlap(proseShingles, candShingles);
+    if (!bestBook || ratio > bestRatio || (ratio === bestRatio && shared > bestShared)) {
+      bestBook = candidate;
+      bestRatio = ratio;
+      bestShared = shared;
+    }
+  }
+
+  return bestBook;
+}
+
 export async function upsertBookSourceLink(params: {
   userId: string;
   bookId: string;
@@ -404,6 +510,7 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
   const utf8Buffer = Buffer.from(normalized, 'utf8');
   const fileSizeBytes = utf8Buffer.length;
   const contentSha256 = sha256Hex(utf8Buffer);
+  const { contentFingerprint, proseShingles } = extractProseFingerprint(normalized);
   const parsedChapters =
     (normalized === input.utf8Content
       ? resolveExplicitChapters(input.explicitChapters, utf8Buffer)
@@ -414,6 +521,8 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
   const explicitAuthor = input.author !== undefined ? truncateText(input.author, 120) : undefined;
   const resolvedTitle = explicitTitle || inferred.title;
   const resolvedAuthor = explicitAuthor !== undefined ? explicitAuthor : inferred.author;
+  const resolvedNormTitle = truncateText(normalizeBookTitle(resolvedTitle), 200);
+  const resolvedNormAuthor = truncateText(normalizeBookAuthor(resolvedAuthor), 120);
   const normalizedTags = input.tags !== undefined ? normalizeTags(input.tags) : undefined;
 
   const db = getDb();
@@ -435,6 +544,53 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
       }
       if (onDuplicate === 'replace') {
         targetBook = duplicate;
+      }
+    } else if (onDuplicate !== 'keep') {
+      const nearDup = await findNearDuplicateBook(input.userId, {
+        contentFingerprint,
+        proseShingles,
+        normTitle: resolvedNormTitle,
+        normAuthor: resolvedNormAuthor,
+        wordCount,
+      });
+
+      if (nearDup) {
+        if (onDuplicate === 'error') {
+          throw AppError.of(409, 'DUPLICATE_BOOK', { existingBookId: nearDup.id });
+        }
+        if (onDuplicate === 'replace') {
+          const existingIsStrictlyBetter =
+            nearDup.missingChapterCount === 0 &&
+            nearDup.chapterCount >= parsedChapters.length &&
+            nearDup.wordCount >= wordCount * 0.98;
+
+          if (existingIsStrictlyBetter) {
+            const trimmedSourceUrl = input.sourceUrl?.trim();
+            if (trimmedSourceUrl) {
+              await upsertBookSourceLink({
+                userId: input.userId,
+                bookId: nearDup.id,
+                sourceId: input.sourceId ?? null,
+                sourceName: input.sourceName ?? null,
+                sourceUrl: trimmedSourceUrl,
+                isPrimary: false,
+                lastChapterCount: parsedChapters.length,
+                lastSyncedAt: new Date(),
+              });
+            }
+            const [tagsMap, progressMap] = await Promise.all([
+              loadTagsForBooks([nearDup.id]),
+              loadProgressForBooks(input.userId, [nearDup.id]),
+            ]);
+            return toBookDto(
+              nearDup,
+              tagsMap.get(nearDup.id) ?? [],
+              progressMap.get(nearDup.id) ?? null,
+            );
+          }
+
+          targetBook = nearDup;
+        }
       }
     }
   }
@@ -511,6 +667,8 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             wordCount,
             chapterCount: parsedChapters.length,
             contentSha256,
+            contentFingerprint,
+            proseShingles,
             coverKey: nextCoverKey,
             category: nextCategory,
             rawCategory: nextRawCategory,
@@ -544,6 +702,8 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             wordCount,
             chapterCount: parsedChapters.length,
             contentSha256,
+            contentFingerprint,
+            proseShingles,
             coverKey: uploadedCoverKey,
             category: input.category ?? null,
             rawCategory:
@@ -955,6 +1115,7 @@ export async function listBookMissingChapters(
       chapterUrl: row.chapterUrl,
       errorMessage: row.errorMessage,
       attempts: row.attempts,
+      isPermanent: row.isPermanent,
       resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -1271,4 +1432,238 @@ export async function upsertReadingProgress(
   const dto = toReadingProgressDto(row);
   if (!dto) throw AppError.of(500, 'INTERNAL_ERROR');
   return dto;
+}
+
+export async function deduplicateUserBooks(userId: string): Promise<DedupBooksResponse> {
+  const db = getDb();
+  const userBooks = await db
+    .select()
+    .from(books)
+    .where(eq(books.userId, userId))
+    .orderBy(asc(books.createdAt));
+
+  if (userBooks.length < 2) {
+    return { mergedPairs: [], removedBookIds: [] };
+  }
+
+  // Ensure every book has prose shingles computed (backfilling pre-migration books lazily)
+  const fingerprints = new Map<string, { fp: string | null; shingles: string[] }>();
+  for (const book of userBooks) {
+    const existingShingles = Array.isArray(book.proseShingles) ? book.proseShingles : [];
+    if (existingShingles.length > 0) {
+      fingerprints.set(book.id, { fp: book.contentFingerprint ?? null, shingles: existingShingles });
+      continue;
+    }
+    try {
+      const fullPath = resolveSafeBookPath(book.fileRelPath);
+      const raw = await readFile(fullPath, 'utf8');
+      const computed = extractProseFingerprint(normalizeTxtContent(raw));
+      fingerprints.set(book.id, {
+        fp: computed.contentFingerprint,
+        shingles: computed.proseShingles,
+      });
+      if (computed.proseShingles.length > 0) {
+        await db
+          .update(books)
+          .set({
+            contentFingerprint: computed.contentFingerprint,
+            proseShingles: computed.proseShingles,
+          })
+          .where(eq(books.id, book.id));
+      }
+    } catch {
+      fingerprints.set(book.id, { fp: book.contentFingerprint ?? null, shingles: [] });
+    }
+  }
+
+  // Union-Find clustering by exact fingerprint or MinHash shingle overlap
+  const parent = userBooks.map((_, idx) => idx);
+  const find = (x: number): number => {
+    let cur = x;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]!]!;
+      cur = parent[cur]!;
+    }
+    return cur;
+  };
+  const unite = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      parent[rb] = ra;
+    }
+  };
+
+  for (let i = 0; i < userBooks.length; i += 1) {
+    const bookA = userBooks[i]!;
+    const fpA = fingerprints.get(bookA.id)!;
+    for (let j = i + 1; j < userBooks.length; j += 1) {
+      const bookB = userBooks[j]!;
+      const fpB = fingerprints.get(bookB.id)!;
+
+      const sameExactFp =
+        (fpA.fp !== null && fpA.fp === fpB.fp) ||
+        bookA.contentSha256 === bookB.contentSha256;
+      const sameNearProse =
+        !sameExactFp &&
+        fpA.shingles.length > 0 &&
+        fpB.shingles.length > 0 &&
+        isNearDuplicateShingleOverlap(fpA.shingles, fpB.shingles);
+
+      if (sameExactFp || sameNearProse) {
+        unite(i, j);
+      }
+    }
+  }
+
+  const groups = new Map<number, BookRow[]>();
+  for (let i = 0; i < userBooks.length; i += 1) {
+    const root = find(i);
+    const list = groups.get(root);
+    if (list) list.push(userBooks[i]!);
+    else groups.set(root, [userBooks[i]!]);
+  }
+
+  const mergedPairs: DedupMergedPair[] = [];
+  const removedBookIds: string[] = [];
+
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+
+    // Pick highest-quality primary: most chapters, fewest missing chapters, largest wordCount
+    group.sort((a, b) => {
+      if (b.chapterCount !== a.chapterCount) return b.chapterCount - a.chapterCount;
+      if (a.missingChapterCount !== b.missingChapterCount) {
+        return a.missingChapterCount - b.missingChapterCount;
+      }
+      if (b.wordCount !== a.wordCount) return b.wordCount - a.wordCount;
+      return a.createdAt.getTime() - b.createdAt.getTime();
+    });
+
+    const primary = group[0]!;
+    const duplicates = group.slice(1);
+    const now = new Date();
+
+    for (const dup of duplicates) {
+      await db.transaction(async (tx) => {
+        // 1. Migrate book_sources
+        await tx
+          .update(bookSources)
+          .set({ bookId: primary.id, isPrimary: false })
+          .where(and(eq(bookSources.userId, userId), eq(bookSources.bookId, dup.id)));
+
+        const dupSourceUrl = dup.sourceUrl?.trim();
+        if (dupSourceUrl) {
+          await tx
+            .insert(bookSources)
+            .values({
+              bookId: primary.id,
+              userId,
+              sourceId: dup.sourceId ?? null,
+              sourceName: null,
+              sourceUrl: dupSourceUrl,
+              isPrimary: false,
+              lastChapterCount: dup.chapterCount,
+              lastSyncedAt: dup.lastSyncedAt ?? now,
+              createdAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [bookSources.userId, bookSources.sourceUrl],
+              set: {
+                bookId: primary.id,
+                isPrimary: false,
+              },
+            });
+        }
+
+        // 2. Merge book_tags
+        const dupTags = await tx
+          .select({ tag: bookTags.tag, tagLower: bookTags.tagLower })
+          .from(bookTags)
+          .where(eq(bookTags.bookId, dup.id));
+        if (dupTags.length > 0) {
+          await tx
+            .insert(bookTags)
+            .values(
+              dupTags.map((t) => ({
+                bookId: primary.id,
+                userId,
+                tag: t.tag,
+                tagLower: t.tagLower,
+              })),
+            )
+            .onConflictDoNothing();
+        }
+
+        // 3. Migrate reading_progress if primary has none
+        const [primaryProgress] = await tx
+          .select({ bookId: readingProgress.bookId })
+          .from(readingProgress)
+          .where(
+            and(
+              eq(readingProgress.userId, userId),
+              eq(readingProgress.bookId, primary.id),
+            ),
+          )
+          .limit(1);
+        if (!primaryProgress) {
+          await tx
+            .update(readingProgress)
+            .set({ bookId: primary.id })
+            .where(
+              and(
+                eq(readingProgress.userId, userId),
+                eq(readingProgress.bookId, dup.id),
+              ),
+            );
+        }
+
+        // 4. Re-point sync_jobs, sync_job_chapter_failures, and catalog_entries
+        await tx
+          .update(syncJobs)
+          .set({ bookId: primary.id, updatedAt: now })
+          .where(and(eq(syncJobs.userId, userId), eq(syncJobs.bookId, dup.id)));
+
+        await tx
+          .update(syncJobChapterFailures)
+          .set({ bookId: primary.id, updatedAt: now })
+          .where(
+            and(
+              eq(syncJobChapterFailures.userId, userId),
+              eq(syncJobChapterFailures.bookId, dup.id),
+            ),
+          );
+
+        await tx
+          .update(catalogEntries)
+          .set({ linkedBookId: primary.id, updatedAt: now })
+          .where(
+            and(
+              eq(catalogEntries.userId, userId),
+              eq(catalogEntries.linkedBookId, dup.id),
+            ),
+          );
+
+        // 5. Delete duplicate book row
+        await tx
+          .delete(books)
+          .where(and(eq(books.id, dup.id), eq(books.userId, userId)));
+      });
+
+      await deleteBookDir(userId, dup.id).catch(() => undefined);
+      if (dup.coverKey) {
+        await deleteObject(dup.coverKey).catch(() => undefined);
+      }
+
+      mergedPairs.push({
+        keptBookId: primary.id,
+        keptTitle: primary.title,
+        removedBookId: dup.id,
+        removedTitle: dup.title,
+      });
+      removedBookIds.push(dup.id);
+    }
+  }
+
+  return { mergedPairs, removedBookIds };
 }

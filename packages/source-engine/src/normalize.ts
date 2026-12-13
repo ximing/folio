@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BOOK_CATEGORIES,
   type BookCategory,
@@ -299,4 +300,150 @@ export function normalizeSerialStatus(raw?: string | null): BookSerialStatus {
     return 'ongoing';
   }
   return 'unknown';
+}
+
+export interface ProseFingerprint {
+  contentFingerprint: string | null;
+  proseShingles: string[];
+}
+
+export interface ShingleOverlapResult {
+  shared: number;
+  ratio: number;
+}
+
+const PROSE_MIN_LENGTH = 300;
+const PROSE_SAMPLE_LIMIT = 40_000;
+const PROSE_SHINGLE_SIZE = 32;
+const PROSE_MINHASH_COUNT = 24;
+
+const LEADING_META_LINE_RE = /^(?:书名|作者|简介|内容简介|来源|网址)\s*[:：]/;
+const SHORT_CHAPTER_HEADING_RE =
+  /^(?:第.{1,12}[章节回卷集部篇]|序\s*[章曲言]?|楔\s*子|引\s*子|前\s*言|尾\s*声|番\s*外|后\s*记)(?:[\s:：\-—·.,，。].*)?$/i;
+const NON_PROSE_CHAR_RE = /[^\p{L}]+/gu;
+
+export function extractProseFingerprint(utf8Content: string): ProseFingerprint {
+  if (!utf8Content) {
+    return { contentFingerprint: null, proseShingles: [] };
+  }
+
+  const lines = utf8Content
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n');
+
+  const keptLines: string[] = [];
+  let inHeader = true;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      continue;
+    }
+    if (inHeader && LEADING_META_LINE_RE.test(trimmed)) {
+      continue;
+    }
+    inHeader = false;
+
+    if (trimmed.length <= 40 && SHORT_CHAPTER_HEADING_RE.test(trimmed)) {
+      continue;
+    }
+    keptLines.push(trimmed);
+  }
+
+  const normalizedProse = toSimplified(keptLines.join('').normalize('NFKC'))
+    .toLowerCase()
+    .replace(NON_PROSE_CHAR_RE, '');
+
+  if (normalizedProse.length < PROSE_MIN_LENGTH) {
+    return { contentFingerprint: null, proseShingles: [] };
+  }
+
+  const body = normalizedProse.slice(0, PROSE_SAMPLE_LIMIT);
+  const top: string[] = [];
+  const topSet = new Set<string>();
+
+  for (let i = 0; i + PROSE_SHINGLE_SIZE <= body.length; i += 1) {
+    const hash = createHash('sha256')
+      .update(body.slice(i, i + PROSE_SHINGLE_SIZE))
+      .digest('hex')
+      .slice(0, 8);
+
+    if (topSet.has(hash)) {
+      continue;
+    }
+
+    if (top.length < PROSE_MINHASH_COUNT) {
+      top.push(hash);
+      topSet.add(hash);
+      if (top.length === PROSE_MINHASH_COUNT) {
+        top.sort();
+      }
+    } else if (hash < top[PROSE_MINHASH_COUNT - 1]!) {
+      const removed = top.pop()!;
+      topSet.delete(removed);
+      topSet.add(hash);
+      let idx = top.length;
+      while (idx > 0 && hash < top[idx - 1]!) {
+        top[idx] = top[idx - 1]!;
+        idx -= 1;
+      }
+      top[idx] = hash;
+    }
+  }
+
+  if (top.length < PROSE_MINHASH_COUNT) {
+    top.sort();
+  }
+
+  if (top.length === 0) {
+    return { contentFingerprint: null, proseShingles: [] };
+  }
+
+  const contentFingerprint = createHash('sha256')
+    .update(top.join(','))
+    .digest('hex');
+
+  return {
+    contentFingerprint,
+    proseShingles: top,
+  };
+}
+
+export function computeShingleOverlap(
+  a: string[],
+  b: string[],
+): ShingleOverlapResult {
+  if (a.length === 0 || b.length === 0) {
+    return { shared: 0, ratio: 0 };
+  }
+  const setA = new Set(a);
+  const setB = new Set(b);
+  const denom = Math.min(setA.size, setB.size);
+  if (denom === 0) {
+    return { shared: 0, ratio: 0 };
+  }
+  let shared = 0;
+  for (const shingle of setA) {
+    if (setB.has(shingle)) {
+      shared += 1;
+    }
+  }
+  return {
+    shared,
+    ratio: shared / denom,
+  };
+}
+
+export function isNearDuplicateShingleOverlap(a: string[], b: string[]): boolean {
+  if (a.length === 0 || b.length === 0) {
+    return false;
+  }
+  const minLen = Math.min(new Set(a).size, new Set(b).size);
+  if (minLen === 0) {
+    return false;
+  }
+  const { shared, ratio } = computeShingleOverlap(a, b);
+  return (shared >= 5 && ratio >= 0.35) || (minLen < 12 && shared >= 3 && ratio >= 0.5);
 }

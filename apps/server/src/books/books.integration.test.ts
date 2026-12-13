@@ -1,9 +1,11 @@
 import type {
   Book,
+  BookDetail,
   BookListResponse,
   CategoryCount,
   ChapterDetail,
   ChapterListResponse,
+  DedupBooksResponse,
   InBookSearchResponse,
   ReadingProgress,
   TagCount,
@@ -481,5 +483,157 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     expect(ch1.content).toBe('第2章 澹州海风\n\n海风吹过窗棂。\n\n序章 幻觉\n\n一切平静如常。');
     expect(ch1.prevIndex).toBe(0);
     expect(ch1.nextIndex).toBeNull();
+  });
+
+  it('deduplicates near-duplicate alias books on ingest and merges existing near-duplicates via POST /api/books/dedup', async () => {
+    function makeNovelProse(seed: number, length: number): string {
+      const chars: string[] = [];
+      let state = (seed * 2654435761) >>> 0;
+      for (let i = 0; i < length; i += 1) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        chars.push(String.fromCharCode(0x4e00 + (state % 2800)));
+      }
+      return chars.join('');
+    }
+
+    const body1 = makeNovelProse(101, 2500);
+    const body2 = makeNovelProse(102, 2500);
+
+    // 1. Ingest original book: 医胥叶凡唐若雪
+    const primary = await ingestNormalizedBook({
+      userId: userAId,
+      title: '医胥叶凡唐若雪',
+      author: '一起成功',
+      utf8Content: `书名：医胥叶凡唐若雪\n作者：一起成功\n\n第一章 初入唐家\n${body1}\n\n第二章 医道惊人\n${body2}`,
+      sourceId: 'suduguu',
+      sourceName: '速读谷',
+      sourceUrl: 'https://www.suduguu.com/book/yixu-1/',
+      onDuplicate: 'replace',
+    });
+    expect(primary.chapterCount).toBe(2);
+
+    // 2. Near-duplicate retitled alias (王胥叶凡唐若雪) with identical prose merges into primary without creating a new row
+    const mergedTitleAlias = await ingestNormalizedBook({
+      userId: userAId,
+      title: '王胥叶凡唐若雪',
+      author: '一起成功',
+      utf8Content: `书名：王胥叶凡唐若雪\n作者：一起成功\n\n第1章 初遇\n${body1}\n\n第2章 逆袭\n${body2}`,
+      sourceId: 'bqg-info',
+      sourceName: '笔趣阁info',
+      sourceUrl: 'https://www.bqg.info/book/wangxu-1/',
+      onDuplicate: 'replace',
+    });
+    expect(mergedTitleAlias.id).toBe(primary.id);
+
+    // 3. Same prose with DIFFERENT upstream author string (锤子5920 vs 炎黄暴君) also merges into primary
+    const mergedAuthorAlias = await ingestNormalizedBook({
+      userId: userAId,
+      title: '为了炎黄',
+      author: '炎黄暴君',
+      utf8Content: `书名：为了炎黄\n作者：炎黄暴君\n\n第一章 启程\n${body1}\n\n第二章 征途\n${body2}`,
+      sourceId: 'd8zw',
+      sourceName: '第八中文网',
+      sourceUrl: 'https://www.d8zw.com/1/yanhuang/',
+      onDuplicate: 'replace',
+    });
+    expect(mergedAuthorAlias.id).toBe(primary.id);
+
+    // Verify all 3 source URLs are linked to the single primary book
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${primary.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(detailRes.statusCode).toBe(200);
+    const detail = detailRes.json<BookDetail>();
+    expect(detail.sources.map((s) => s.sourceUrl).sort()).toEqual([
+      'https://www.bqg.info/book/wangxu-1/',
+      'https://www.d8zw.com/1/yanhuang/',
+      'https://www.suduguu.com/book/yixu-1/',
+    ]);
+
+    // 4. Create an explicit near-duplicate pair using onDuplicate='keep' (simulating legacy pre-dedup books)
+    //    One shorter with 1 missing chapter + reading progress; one longer & complete with 3,307-char prologue
+    const scifiMain = makeNovelProse(202, 26_000);
+    const scifiPrologue = makeNovelProse(203, 3307);
+
+    const dupShorter = await ingestNormalizedBook({
+      userId: userAId,
+      title: '球状闪电',
+      author: '刘慈欣',
+      missingChapterCount: 1,
+      utf8Content: `书名：球状闪电\n作者：刘慈欣\n\n第一章 生日\n${scifiMain.slice(0, 12_000)}\n\n第二章 闪电\n${scifiMain.slice(12_000)}`,
+      sourceId: 'bqg-info',
+      sourceName: '笔趣阁info',
+      sourceUrl: 'https://www.bqg.info/book/ball-lightning-short/',
+      onDuplicate: 'keep',
+    });
+
+    // Save reading progress on the shorter duplicate to verify migration to primary
+    const progPut = await app.inject({
+      method: 'PUT',
+      url: `/api/books/${dupShorter.id}/progress`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { chapterIndex: 1, scrollRatio: 0.75 },
+    });
+    expect(progPut.statusCode).toBe(200);
+
+    const dupLonger = await ingestNormalizedBook({
+      userId: userAId,
+      title: '三体前传：球状闪电',
+      author: '刘慈欣',
+      missingChapterCount: 0,
+      utf8Content: `书名：三体前传：球状闪电\n作者：刘慈欣\n\n序 曲\n${scifiPrologue}\n\n第一章 生日\n${scifiMain.slice(0, 12_000)}\n\n第二章 闪电\n${scifiMain.slice(12_000)}\n\n第三章 尾声\n${makeNovelProse(204, 1500)}`,
+      sourceId: 'suduguu',
+      sourceName: '速读谷',
+      sourceUrl: 'https://www.suduguu.com/book/ball-lightning-full/',
+      onDuplicate: 'keep',
+    });
+    expect(dupLonger.id).not.toBe(dupShorter.id);
+
+    const dupShorterDiskPath = path.join(tempDataDir, 'books', userAId, dupShorter.id, 'book.txt');
+    expect(existsSync(dupShorterDiskPath)).toBe(true);
+
+    // 5. Call POST /api/books/dedup -> keeps dupLonger (3 chapters, 0 missing) and removes dupShorter
+    const dedupRes = await app.inject({
+      method: 'POST',
+      url: '/api/books/dedup',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(dedupRes.statusCode).toBe(200);
+    const dedupBody = dedupRes.json<DedupBooksResponse>();
+    expect(dedupBody.removedBookIds).toContain(dupShorter.id);
+    expect(dedupBody.mergedPairs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          keptBookId: dupLonger.id,
+          removedBookId: dupShorter.id,
+        }),
+      ]),
+    );
+
+    // Duplicate book row and disk file are gone
+    expect(existsSync(dupShorterDiskPath)).toBe(false);
+    const goneRes = await app.inject({
+      method: 'GET',
+      url: `/api/books/${dupShorter.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(goneRes.statusCode).toBe(404);
+
+    // Kept primary inherited source link and reading progress
+    const keptDetail = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/books/${dupLonger.id}`,
+        headers: { authorization: `Bearer ${tokenA}` },
+      })
+    ).json<BookDetail>();
+    expect(keptDetail.sources.map((s) => s.sourceUrl).sort()).toEqual([
+      'https://www.bqg.info/book/ball-lightning-short/',
+      'https://www.suduguu.com/book/ball-lightning-full/',
+    ]);
+    expect(keptDetail.readingProgress?.chapterIndex).toBe(1);
+    expect(keptDetail.readingProgress?.scrollRatio).toBe(0.75);
   });
 });

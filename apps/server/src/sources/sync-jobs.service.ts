@@ -131,6 +131,7 @@ export function toSyncJobChapterFailureDto(row: SyncJobChapterFailureRow): SyncJ
     chapterUrl: row.chapterUrl,
     errorMessage: row.errorMessage,
     attempts: row.attempts,
+    isPermanent: row.isPermanent,
     resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

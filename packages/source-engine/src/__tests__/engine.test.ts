@@ -9,7 +9,11 @@ import {
   type DownloadedChapter,
   type DownloadProgress,
 } from '../engine.js';
-import { SourceRateLimitedError, type RawHttpTransport } from '../http-client.js';
+import {
+  ChapterMissingError,
+  SourceRateLimitedError,
+  type RawHttpTransport,
+} from '../http-client.js';
 import { getSourceById, loadSources, type SourceRule } from '../rules.js';
 
 const allBuiltin = loadSources();
@@ -574,5 +578,105 @@ describe('engine', () => {
         )
         .toString('utf8'),
     ).toBe('第1章 楔子 一块黑布\n\n第一页正文。\n\n第二页正文。');
+  });
+
+  it('does not abort with SourceRateLimitedError on 15 consecutive missing chapters and marks them permanent', async () => {
+    const source: SourceRule = {
+      ...bqg,
+      delay: 0,
+      retries: 0,
+      concurrency: 1,
+    };
+
+    const prefetchedToc: BookTocResult = {
+      title: '深海余烬',
+      author: '远瞳',
+      description: '',
+      category: '科幻未来',
+      rawCategory: '科幻',
+      serialStatus: 'completed',
+      coverUrl: null,
+      tocUrl: 'https://www.bqg.info/book/777/',
+      chapters: Array.from({ length: 30 }, (_, idx) => ({
+        title: `第${idx + 1}章`,
+        url: `https://www.bqg.info/read/777/${idx + 1}.html`,
+      })),
+    };
+
+    // Chapters 1..15 are upstream missing holes on HTTP 200; chapters 16..30 are intact!
+    const transport: RawHttpTransport = async (req) => {
+      const m = /\/(\d+)\.html$/.exec(req.url);
+      const num = m ? Number(m[1]) : 0;
+      if (num >= 1 && num <= 15) {
+        return htmlResponse(`
+          <h1 class="readTitle">第${num}章</h1>
+          <div id="booktxt">章节内容缺失或章节不存在！请稍后重新尝试！</div>
+        `);
+      }
+      return htmlResponse(`
+        <h1 class="readTitle">第${num}章</h1>
+        <div id="booktxt"><p>第${num}章完整正文内容。</p></div>
+      `);
+    };
+
+    const result = await downloadBook(source, 'https://www.bqg.info/book/777/', {
+      concurrency: 1,
+      delay: 0,
+      transport,
+      prefetchedToc,
+      maxConsecutiveFailures: 5, // Lower than 15, proving missing chapters do NOT trip transient limit!
+    });
+
+    expect(result.totalChapters).toBe(30);
+    expect(result.fetchedChapters).toBe(15);
+    expect(result.failedChapters).toBe(15);
+    for (let i = 0; i < 15; i += 1) {
+      expect(result.chapters[i]?.status).toBe('failed');
+      expect(result.chapters[i]?.permanent).toBe(true);
+    }
+    for (let i = 15; i < 30; i += 1) {
+      expect(result.chapters[i]?.status).toBe('fetched');
+      expect(result.chapters[i]?.content).toContain(`第${i + 1}章完整正文内容`);
+    }
+  });
+
+  it('aborts with ChapterMissingError when maxConsecutiveMissingFailures is exceeded', async () => {
+    const source: SourceRule = {
+      ...bqg,
+      delay: 0,
+      retries: 0,
+      concurrency: 1,
+    };
+
+    const prefetchedToc: BookTocResult = {
+      title: '全空书',
+      author: '作者',
+      description: '',
+      category: null,
+      rawCategory: null,
+      serialStatus: 'unknown',
+      coverUrl: null,
+      tocUrl: 'https://www.bqg.info/book/888/',
+      chapters: Array.from({ length: 10 }, (_, idx) => ({
+        title: `第${idx + 1}章`,
+        url: `https://www.bqg.info/read/888/${idx + 1}.html`,
+      })),
+    };
+
+    const transport: RawHttpTransport = async () =>
+      htmlResponse(`
+        <h1 class="readTitle">空章</h1>
+        <div id="booktxt">内容正在获取中，稍候重试</div>
+      `);
+
+    await expect(
+      downloadBook(source, 'https://www.bqg.info/book/888/', {
+        concurrency: 1,
+        delay: 0,
+        transport,
+        prefetchedToc,
+        maxConsecutiveMissingFailures: 4,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof ChapterMissingError);
   });
 });

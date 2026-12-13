@@ -16,6 +16,7 @@ import { AppError } from '../errors.js';
 import { COVER_MAX_BYTES } from '../storage/s3.js';
 import {
   confirmBookCover,
+  deduplicateUserBooks,
   deleteBook,
   deleteBookCover,
   getBookChapter,
@@ -178,6 +179,10 @@ export function registerBookRoutes(app: FastifyInstance): void {
   app.get('/api/books/categories', auth, async (req) => {
     const items = await listUserCategories(requireUser(req).id);
     return { items };
+  });
+
+  app.post('/api/books/dedup', auth, async (req) => {
+    return deduplicateUserBooks(requireUser(req).id);
   });
 
   app.get('/api/books/:id', auth, async (req) => {

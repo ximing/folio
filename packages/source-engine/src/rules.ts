@@ -60,6 +60,7 @@ export const chapterRuleSchema = z.object({
   nextMode: z.enum(['same-chapter', 'always']).optional(),
   remove: z.array(z.string()).optional(),
   drop: z.array(z.string()).optional(),
+  missingPatterns: z.array(z.string()).optional(),
 });
 export type ChapterRule = z.infer<typeof chapterRuleSchema>;
 

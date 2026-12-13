@@ -156,6 +156,7 @@ export const syncJobChapterFailureSchema = z.object({
   chapterUrl: z.string(),
   errorMessage: z.string(),
   attempts: z.number().int().nonnegative(),
+  isPermanent: z.boolean().optional(),
   resolvedAt: isoDateSchema.nullable(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,

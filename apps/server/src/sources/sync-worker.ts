@@ -6,11 +6,14 @@ import type {
   SyncJobStatus,
 } from '@folio/dto';
 import {
+  ChapterMissingError,
   downloadBook,
   fetchBookToc,
   getOpenCircuitSourceKeys,
   getSourceRateLimitKey,
   isAbortError,
+  normalizeBookAuthor,
+  normalizeBookTitle,
   SourceCircuitOpenError,
   SourceRateLimitedError,
   SourceUnavailableError,
@@ -18,7 +21,7 @@ import {
   type DownloadProgress,
   type SourceRule,
 } from '@folio/source-engine';
-import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import {
   findBookByIdentity,
   findBookBySourceUrl,
@@ -42,7 +45,10 @@ import {
   saveSyncChapter,
   saveSyncManifest,
 } from '../storage/sync-cache.js';
-import { reconcileCatalogEntryForJob } from './catalog.service.js';
+import {
+  reconcileCatalogEntryForJob,
+  resolveConsensusCategory,
+} from './catalog.service.js';
 import { loadAvailableSources, resolveSourceForJob } from './sources.service.js';
 import { toSyncJobDto } from './sync-jobs.service.js';
 
@@ -197,6 +203,15 @@ interface ClassifiedError {
 
 function classifySyncError(err: unknown): ClassifiedError {
   const message = toSafeErrorMessage(err);
+
+  if (err instanceof ChapterMissingError) {
+    return {
+      code: 'empty_content',
+      message,
+      snippet: null,
+      retryable: false,
+    };
+  }
 
   if (err instanceof SourceCircuitOpenError) {
     return {
@@ -803,9 +818,45 @@ export async function processOneSyncJob(
       }
     }
 
+    const confirmedPermanentIndices = new Set<number>();
+    if (job.attemptCount > 0 || job.failedChapters > 0) {
+      const confirmedPermanentRows = await db
+        .select({
+          chapterIndex: syncJobChapterFailures.chapterIndex,
+          chapterTitle: syncJobChapterFailures.chapterTitle,
+          chapterUrl: syncJobChapterFailures.chapterUrl,
+          errorMessage: syncJobChapterFailures.errorMessage,
+        })
+        .from(syncJobChapterFailures)
+        .where(
+          and(
+            eq(syncJobChapterFailures.jobId, job.id),
+            eq(syncJobChapterFailures.isPermanent, true),
+            gte(syncJobChapterFailures.attempts, 2),
+            isNull(syncJobChapterFailures.resolvedAt),
+          ),
+        );
+      for (const row of confirmedPermanentRows) {
+        confirmedPermanentIndices.add(row.chapterIndex);
+        if (!existingChapters.has(row.chapterIndex)) {
+          existingChapters.set(row.chapterIndex, {
+            index: row.chapterIndex,
+            title: row.chapterTitle,
+            url: row.chapterUrl,
+            content: '',
+            status: 'failed',
+            error: row.errorMessage,
+            permanent: true,
+          });
+        }
+      }
+    }
+
     const downloaded = await downloadFn(source, job.sourceUrl, {
       prefetchedToc,
       existingChapters: existingChapters.size > 0 ? existingChapters : undefined,
+      skipFailedIndices:
+        confirmedPermanentIndices.size > 0 ? confirmedPermanentIndices : undefined,
       maxChapters: job.maxChapters ?? undefined,
       titleHint: job.title ?? undefined,
       authorHint: job.author ?? undefined,
@@ -826,6 +877,12 @@ export async function processOneSyncJob(
     }
 
     if (downloaded.fetchedChapters === 0) {
+      const allPermanentMissing =
+        downloaded.chapters.length > 0 &&
+        downloaded.chapters.every((ch) => ch.status === 'failed' && Boolean(ch.permanent));
+      if (allPermanentMissing) {
+        throw new ChapterMissingError('所有章节内容缺失（0 章有效正文）');
+      }
       throw new SourceUnavailableError('所有章节抓取失败（0 章成功）');
     }
 
@@ -895,9 +952,29 @@ export async function processOneSyncJob(
           ? undefined
           : null;
 
-    const categoryToApply: BookCategory | undefined = job.category
-      ? (job.category as BookCategory)
-      : (downloaded.category ?? undefined);
+    let existingCategoryLocked = false;
+    if (targetBookId) {
+      const [existingMeta] = await db
+        .select({ categoryLocked: books.categoryLocked })
+        .from(books)
+        .where(and(eq(books.id, targetBookId), eq(books.userId, job.userId)))
+        .limit(1);
+      existingCategoryLocked = Boolean(existingMeta?.categoryLocked);
+    }
+
+    const jobCategory = (job.category as BookCategory | null) ?? null;
+    const normTitle = truncateText(normalizeBookTitle(finalTitle), 200);
+    const normAuthor = truncateText(normalizeBookAuthor(finalAuthor), 120);
+    const categoryToApply: BookCategory | undefined = existingCategoryLocked
+      ? undefined
+      : await resolveConsensusCategory(
+          job.userId,
+          normTitle,
+          normAuthor,
+          downloaded.category,
+          jobCategory,
+          source.id,
+        );
 
     const ingestedBook = await ingestNormalizedBook({
       userId: job.userId,
@@ -907,7 +984,7 @@ export async function processOneSyncJob(
       tags: tagsToApply,
       category: categoryToApply,
       rawCategory: downloaded.rawCategory ?? undefined,
-      forceCategory: Boolean(job.category),
+      forceCategory: false,
       serialStatus: downloaded.serialStatus,
       missingChapterCount: failedCount,
       utf8Content: downloaded.txtContent,
@@ -924,6 +1001,23 @@ export async function processOneSyncJob(
 
     // Persist chapter failures & mark recovered chapters as resolved
     for (const ch of failedList) {
+      if (confirmedPermanentIndices.has(ch.index)) {
+        await db
+          .update(syncJobChapterFailures)
+          .set({
+            bookId: ingestedBook.id,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(syncJobChapterFailures.jobId, job.id),
+              eq(syncJobChapterFailures.chapterIndex, ch.index),
+            ),
+          );
+        continue;
+      }
+
+      const isPermanent = Boolean(ch.permanent);
       await db
         .insert(syncJobChapterFailures)
         .values({
@@ -935,6 +1029,7 @@ export async function processOneSyncJob(
           chapterUrl: ch.url,
           errorMessage: truncateText(ch.error || '章节抓取失败', MAX_ERROR_MESSAGE_LENGTH),
           attempts: 1,
+          isPermanent,
           resolvedAt: null,
           createdAt: now,
           updatedAt: now,
@@ -947,6 +1042,7 @@ export async function processOneSyncJob(
             chapterUrl: ch.url,
             errorMessage: truncateText(ch.error || '章节抓取失败', MAX_ERROR_MESSAGE_LENGTH),
             attempts: sql`${syncJobChapterFailures.attempts} + 1`,
+            isPermanent,
             resolvedAt: null,
             updatedAt: now,
           },
@@ -984,10 +1080,15 @@ export async function processOneSyncJob(
         );
     }
 
+    const transientFailedCount =
+      failedList.length > 0
+        ? failedList.filter((ch) => !ch.permanent).length
+        : failedCount;
+
     const shouldAutoPatch =
       Boolean(opts.autoPatchPartial) &&
-      failedCount > 0 &&
-      failedCount <= AUTO_PATCH_MAX_FAILED_CHAPTERS &&
+      transientFailedCount > 0 &&
+      transientFailedCount <= AUTO_PATCH_MAX_FAILED_CHAPTERS &&
       job.attemptCount < job.maxRetries;
 
     const finalStatus: SyncJobStatus =

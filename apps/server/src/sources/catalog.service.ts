@@ -15,7 +15,7 @@ import {
   type UpdateCatalogCrawlInput,
 } from '@folio/dto';
 import { normalizeCategory, normalizeSerialStatus } from '@folio/source-engine';
-import { and, asc, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { upsertBookSourceLink } from '../books/books.service.js';
 import { getDb } from '../db/index.js';
 import {
@@ -31,6 +31,23 @@ import { loadAvailableSources } from './sources.service.js';
 
 const BOOK_CATEGORY_SET = new Set<string>(BOOK_CATEGORIES);
 const BOOK_SERIAL_STATUS_SET = new Set<string>(BOOK_SERIAL_STATUSES);
+
+const HIGH_QUALITY_CATEGORY_SOURCES = new Set<string>([
+  'suduguu',
+  'shuhaige',
+  'd8zw',
+  'xbiquge-info',
+  'fsshu',
+]);
+
+const NOISY_CATEGORY_SOURCES = new Set<string>(['biquge365', 'bqg-info']);
+
+export function getSourceCategoryWeight(sourceId: string | null | undefined): number {
+  if (!sourceId) return 1;
+  if (HIGH_QUALITY_CATEGORY_SOURCES.has(sourceId)) return 2;
+  if (NOISY_CATEGORY_SOURCES.has(sourceId)) return 1;
+  return 1;
+}
 
 const VALID_CRAWL_STATUSES = new Set<CatalogCrawlStatus>([
   'active',
@@ -580,4 +597,160 @@ export async function reconcileCatalogEntryForJob(job: ReconcileCatalogJobInput)
       }
     }
   }
+}
+
+export async function resolveConsensusCategory(
+  userId: string,
+  normTitle: string,
+  normAuthor: string,
+  downloadedCategory: BookCategory | null | undefined,
+  jobCategory: BookCategory | null | undefined,
+  currentSourceId: string,
+): Promise<BookCategory | undefined> {
+  const detailSpecific =
+    downloadedCategory && downloadedCategory !== '其他' ? downloadedCategory : null;
+  const jobSpecific = jobCategory && jobCategory !== '其他' ? jobCategory : null;
+  const currentVote = detailSpecific ?? jobSpecific;
+
+  const votesBySource = new Map<string, BookCategory>();
+
+  if (normTitle) {
+    const db = getDb();
+    const identityFilter = normAuthor
+      ? and(
+          eq(catalogEntries.normTitle, normTitle),
+          eq(catalogEntries.normAuthor, normAuthor),
+        )
+      : eq(catalogEntries.normTitle, normTitle);
+
+    const rows = await db
+      .select({
+        sourceId: catalogEntries.sourceId,
+        category: catalogEntries.category,
+        tier: catalogEntries.tier,
+      })
+      .from(catalogEntries)
+      .where(
+        and(
+          eq(catalogEntries.userId, userId),
+          identityFilter,
+          isNotNull(catalogEntries.category),
+          ne(catalogEntries.category, '其他'),
+        ),
+      )
+      .orderBy(asc(catalogEntries.tier), asc(catalogEntries.id));
+
+    for (const row of rows) {
+      const cat = toBookCategory(row.category);
+      if (!cat || cat === '其他') continue;
+      if (!votesBySource.has(row.sourceId)) {
+        votesBySource.set(row.sourceId, cat);
+      }
+    }
+  }
+
+  if (currentVote) {
+    const key = currentSourceId || '__current__';
+    votesBySource.set(key, currentVote);
+  }
+
+  if (votesBySource.size === 0) {
+    return downloadedCategory ?? jobCategory ?? undefined;
+  }
+
+  const scoreByCategory = new Map<BookCategory, number>();
+  for (const [srcId, cat] of votesBySource.entries()) {
+    const weight = getSourceCategoryWeight(srcId);
+    scoreByCategory.set(cat, (scoreByCategory.get(cat) ?? 0) + weight);
+  }
+
+  let bestCategory: BookCategory | undefined;
+  let bestScore = -1;
+
+  for (const [cat, score] of scoreByCategory.entries()) {
+    if (score > bestScore) {
+      bestCategory = cat;
+      bestScore = score;
+    } else if (score === bestScore && bestCategory) {
+      if (detailSpecific && cat === detailSpecific) {
+        bestCategory = cat;
+      } else if (
+        (!detailSpecific || bestCategory !== detailSpecific) &&
+        jobSpecific &&
+        cat === jobSpecific
+      ) {
+        bestCategory = cat;
+      }
+    }
+  }
+
+  return bestCategory ?? downloadedCategory ?? jobCategory ?? undefined;
+}
+
+export interface ReconcileAutoSyncedCategoriesResult {
+  checked: number;
+  updated: number;
+  updates: Array<{
+    bookId: string;
+    from: BookCategory | null;
+    to: BookCategory;
+  }>;
+}
+
+export async function reconcileAutoSyncedCategories(
+  userId: string,
+): Promise<ReconcileAutoSyncedCategoriesResult> {
+  const db = getDb();
+  const unlockedBooks = await db
+    .select({
+      id: books.id,
+      normTitle: books.normTitle,
+      normAuthor: books.normAuthor,
+      category: books.category,
+      sourceId: books.sourceId,
+    })
+    .from(books)
+    .where(and(eq(books.userId, userId), eq(books.categoryLocked, false)));
+
+  const updates: Array<{ bookId: string; from: BookCategory | null; to: BookCategory }> = [];
+  const now = new Date();
+
+  for (const book of unlockedBooks) {
+    if (!book.normTitle) continue;
+    const currentCategory = toBookCategory(book.category);
+    const consensus = await resolveConsensusCategory(
+      userId,
+      book.normTitle,
+      book.normAuthor,
+      currentCategory,
+      null,
+      book.sourceId ?? '',
+    );
+    if (consensus && consensus !== currentCategory) {
+      await db
+        .update(books)
+        .set({
+          category: consensus,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(books.id, book.id),
+            eq(books.userId, userId),
+            eq(books.categoryLocked, false),
+          ),
+        );
+      updates.push({
+        bookId: book.id,
+        from: currentCategory,
+        to: consensus,
+      });
+    }
+  }
+
+  return {
+    checked: unlockedBooks.length,
+    updated: updates.length,
+    updates,
+  };
 }

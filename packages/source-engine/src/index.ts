@@ -37,13 +37,19 @@ export {
 } from './select.js';
 
 export {
+  computeShingleOverlap,
+  extractProseFingerprint,
+  isNearDuplicateShingleOverlap,
   normalizeBookAuthor,
   normalizeBookTitle,
   normalizeCategory,
   normalizeSerialStatus,
+  type ProseFingerprint,
+  type ShingleOverlapResult,
 } from './normalize.js';
 
 export {
+  ChapterMissingError,
   createAbortError,
   decodeBody,
   DEFAULT_BUDGET,
@@ -104,6 +110,7 @@ export {
   assembleTxtWithChapters,
   DEFAULT_MAX_CHAPTER_PAGES,
   DEFAULT_MAX_CONSECUTIVE_FAILURES,
+  DEFAULT_MAX_CONSECUTIVE_MISSING_FAILURES,
   DEFAULT_MAX_TOC_PAGES,
   DEFAULT_PER_SOURCE_RESULTS,
   downloadBook,

@@ -74,6 +74,25 @@ export class SourceRateLimitedError extends SourceUnavailableError {
   }
 }
 
+export class ChapterMissingError extends Error {
+  readonly url?: string;
+  readonly reason?: string;
+
+  constructor(
+    message: string,
+    options?: {
+      url?: string;
+      reason?: string;
+      cause?: unknown;
+    },
+  ) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'ChapterMissingError';
+    this.url = options?.url;
+    this.reason = options?.reason;
+  }
+}
+
 export interface SourceRateLimiterOptions {
   jitterRatio?: number;
   circuitThreshold?: number;

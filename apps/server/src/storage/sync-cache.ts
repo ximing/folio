@@ -86,6 +86,7 @@ export async function saveSyncChapter(
     content: chapter.content,
     status: chapter.status,
     ...(chapter.error !== undefined ? { error: chapter.error } : {}),
+    ...(chapter.permanent !== undefined ? { permanent: chapter.permanent } : {}),
   });
 }
 

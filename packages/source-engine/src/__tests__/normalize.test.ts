@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeShingleOverlap,
+  extractProseFingerprint,
+  isNearDuplicateShingleOverlap,
   normalizeBookAuthor,
   normalizeBookTitle,
   normalizeCategory,
@@ -92,6 +95,79 @@ describe('normalize', () => {
       expect(normalizeSerialStatus('')).toBe('unknown');
       expect(normalizeSerialStatus(null)).toBe('unknown');
       expect(normalizeSerialStatus(undefined)).toBe('unknown');
+    });
+  });
+
+  describe('extractProseFingerprint & computeShingleOverlap', () => {
+    function makeNovelProse(seed: number, length: number): string {
+      const chars: string[] = [];
+      let state = (seed * 2654435761) >>> 0;
+      for (let i = 0; i < length; i += 1) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        const cp = 0x4e00 + (state % 2800);
+        chars.push(String.fromCharCode(cp));
+      }
+      return chars.join('');
+    }
+
+    it('returns null fingerprint and empty shingles for very short content (<300 chars)', () => {
+      const short = '书名：短篇\n作者：某人\n\n第一章 开头\n这是一段很短的文字。';
+      expect(extractProseFingerprint(short)).toEqual({
+        contentFingerprint: null,
+        proseShingles: [],
+      });
+    });
+
+    it('produces high overlap (>= 0.8) for identical prose with 1-char retitling (医胥叶凡唐若雪 vs 王胥叶凡唐若雪)', () => {
+      const body = makeNovelProse(1, 6000);
+      const bookA = `书名：医胥叶凡唐若雪\n作者：一起成功\n\n第一章 天价彩礼\n${body.slice(0, 3000)}\n\n第二章 医道圣手\n${body.slice(3000)}`;
+      const bookB = `书名：王胥叶凡唐若雪\n作者：一起成功\n\n第1章 初遇\n${body.slice(0, 3000)}\n\n第2章 觉醒\n${body.slice(3000)}`;
+
+      const fpA = extractProseFingerprint(bookA);
+      const fpB = extractProseFingerprint(bookB);
+
+      expect(fpA.contentFingerprint).toBeTruthy();
+      expect(fpA.proseShingles).toHaveLength(24);
+      expect(fpB.proseShingles).toHaveLength(24);
+      expect(fpA.contentFingerprint).toBe(fpB.contentFingerprint);
+
+      const overlap = computeShingleOverlap(fpA.proseShingles, fpB.proseShingles);
+      expect(overlap.ratio).toBeGreaterThanOrEqual(0.8);
+      expect(overlap.shared).toBe(24);
+      expect(isNearDuplicateShingleOverlap(fpA.proseShingles, fpB.proseShingles)).toBe(true);
+    });
+
+    it('survives a 3,300+ char prepended prologue (三体前传：球状闪电 vs 球状闪电) with overlap >= 0.5', () => {
+      const mainNovel = makeNovelProse(7, 30_000);
+      const prologue = makeNovelProse(99, 3307); // intentionally not a multiple of 16
+
+      const plainEdition = `书名：球状闪电\n作者：刘慈欣\n\n第一章 生日\n${mainNovel}`;
+      const prologueEdition = `书名：三体前传：球状闪电\n作者：刘慈欣\n\n序 曲\n${prologue}\n\n第一章 生日\n${mainNovel}`;
+
+      const fpPlain = extractProseFingerprint(plainEdition);
+      const fpPrologue = extractProseFingerprint(prologueEdition);
+
+      expect(fpPlain.proseShingles).toHaveLength(24);
+      expect(fpPrologue.proseShingles).toHaveLength(24);
+
+      const overlap = computeShingleOverlap(fpPlain.proseShingles, fpPrologue.proseShingles);
+      expect(overlap.ratio).toBeGreaterThanOrEqual(0.5);
+      expect(isNearDuplicateShingleOverlap(fpPlain.proseShingles, fpPrologue.proseShingles)).toBe(
+        true,
+      );
+    });
+
+    it('produces 0 overlap for two completely different novels', () => {
+      const novelA = `书名：小说甲\n作者：作者甲\n\n第一章\n${makeNovelProse(11, 8000)}`;
+      const novelB = `书名：小说乙\n作者：作者乙\n\n第一章\n${makeNovelProse(53, 8000)}`;
+
+      const fpA = extractProseFingerprint(novelA);
+      const fpB = extractProseFingerprint(novelB);
+
+      const overlap = computeShingleOverlap(fpA.proseShingles, fpB.proseShingles);
+      expect(overlap.shared).toBe(0);
+      expect(overlap.ratio).toBe(0);
+      expect(isNearDuplicateShingleOverlap(fpA.proseShingles, fpB.proseShingles)).toBe(false);
     });
   });
 });

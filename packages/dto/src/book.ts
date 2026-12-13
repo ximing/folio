@@ -236,3 +236,17 @@ export const confirmCoverInputSchema = z.object({
   key: z.string().min(1).max(512),
 });
 export type ConfirmCoverInput = z.infer<typeof confirmCoverInputSchema>;
+
+export const dedupMergedPairSchema = z.object({
+  keptBookId: z.string().uuid(),
+  keptTitle: z.string(),
+  removedBookId: z.string().uuid(),
+  removedTitle: z.string(),
+});
+export type DedupMergedPair = z.infer<typeof dedupMergedPairSchema>;
+
+export const dedupBooksResponseSchema = z.object({
+  mergedPairs: z.array(dedupMergedPairSchema),
+  removedBookIds: z.array(z.string().uuid()),
+});
+export type DedupBooksResponse = z.infer<typeof dedupBooksResponseSchema>;
