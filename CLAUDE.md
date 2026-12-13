@@ -11,7 +11,9 @@ Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同
 - `apps/server` — Fastify 5 + Drizzle ORM + PostgreSQL 后端服务（默认端口 `3026`），含独立异步 `worker` 进程（`src/worker.ts`），生产环境同时托管 `apps/web/dist` 静态资源。
 - `apps/web` — Vite + React 19 + React Router 7 书架与在线阅读器（开发端口 `5197`，代理 `/api` 与 `/health` 到 `:3026`）。
 - `apps/cli` — `folio` CLI 工具（`commander`），支持 `folio config set`、`folio upload`、`folio list`、`folio download`、`folio delete`、`folio source search`、`folio source sync`。
+- `apps/mobile` — Expo 54 + React Native 0.81 + Expo Router 6 Android 阅读器（`@folio/mobile`，包名 `plus.aimo.folio`），支持上下滚动/左右分页双模式阅读、整本离线缓存、OIDC/PAT/邮箱登录及 `apk-updater` 应用内自更新。
 - `packages/dto` — 跨端共享的 Zod Schema 与类型定义（`@folio/dto`，API 契约唯一来源）。
+- `packages/api-client` — 跨端 HTTP 客户端（`@folio/api-client`，Bearer/Cookie 鉴权与 401 自动续期）。
 - `packages/source-engine` — 书源规则解析与抓取引擎（`@folio/source-engine`），内置 `sources/builtin.json`，运行时支持从 `DATA_DIR/sources/*.json` 加载自定义书源。
 - `deploy/nginx/folio.aimo.plus.conf` — 入口 Nginx 反代配置模板（`client_max_body_size 110m;`、`proxy_buffering off;`）。
 
@@ -39,10 +41,13 @@ pnpm dev:worker                                  # 书源同步 worker
 pnpm typecheck                                   # 全仓库 tsc
 pnpm build                                       # 全仓库构建
 
-# 测试
+# 测试与移动端校验
 pnpm --filter @folio/source-engine test
+pnpm --filter @folio/api-client test
 pnpm --filter @folio/cli test
 pnpm --filter @folio/web test
+pnpm --filter @folio/mobile test
+pnpm --filter @folio/mobile lint:tokens
 pnpm --filter @folio/server test
 
 # 数据库迁移

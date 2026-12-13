@@ -55,6 +55,11 @@ export const oidcAccountSchema = z.object({
 });
 export type OidcAccount = z.infer<typeof oidcAccountSchema>;
 
+export const oidcMobileExchangeInputSchema = z.object({
+  code: z.string().trim().min(16).max(256),
+});
+export type OidcMobileExchangeInput = z.infer<typeof oidcMobileExchangeInputSchema>;
+
 export const accessTokenSchema = z.object({
   id: z.string().uuid(),
   name: z.string().min(1).max(64),

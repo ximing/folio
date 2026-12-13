@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { AuthResponse } from '@folio/dto';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import {
@@ -14,7 +15,7 @@ import { isUniqueViolation } from '../db/pg.js';
 import { oidcIdentities, users, type UserRow } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { readSessionUser } from './authenticate.js';
-import { issueAuthForMode } from './auth.service.js';
+import { issueAuthForMode, issueAuthResponse } from './auth.service.js';
 import { consumeLoginIp } from './auth-rate-limit.js';
 import { readSignedCookie } from './cookies.js';
 import {
@@ -40,6 +41,10 @@ import {
 export const OIDC_COOKIE = 'folio_oidc';
 const COOKIE_TTL_SECONDS = 600;
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
+const MOBILE_CODE_TTL_MS = 60_000;
+const MOBILE_CODE_MAX_ENTRIES = 1000;
+
+export type OidcClient = 'web' | 'mobile';
 
 type Discovery = {
   issuer: string;
@@ -54,8 +59,15 @@ type Tx = {
   nonce: string;
   verifier: string;
   mode: 'login' | 'bind';
+  client?: OidcClient;
   returnTo: string;
   iat: number;
+};
+
+type MobileExchangeRecord = {
+  userId: string;
+  sessionVersion: number;
+  exp: number;
 };
 
 type DiscoveryCache = { issuer: string; doc: Discovery; at: number };
@@ -63,18 +75,27 @@ type DiscoveryCache = { issuer: string; doc: Discovery; at: number };
 let discoveryCache: DiscoveryCache | null = null;
 const jwksByIssuer = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 let adminToken: { value: string; exp: number } | null = null;
+const mobileExchangeCodes = new Map<string, MobileExchangeRecord>();
 
 export function resetOidcCaches(): void {
   discoveryCache = null;
   jwksByIssuer.clear();
   adminToken = null;
+  mobileExchangeCodes.clear();
 }
 
 function web(path: string): string {
   return `${config.WEB_ORIGIN.replace(/\/$/, '')}${path}`;
 }
 
-export function oidcFailureLocation(mode: 'login' | 'bind', code?: OidcErrorCode): string {
+export function oidcFailureLocation(
+  mode: 'login' | 'bind',
+  code?: OidcErrorCode,
+  client: OidcClient = 'web',
+): string {
+  if (client === 'mobile') {
+    return `folio://auth/callback?oidc_error=${encodeURIComponent(code ?? 'OIDC_UNAVAILABLE')}`;
+  }
   if (!code) return web(mode === 'bind' ? '/settings' : '/login');
   if (code === 'OIDC_BIND_SESSION') return web('/login?oidc_error=OIDC_BIND_SESSION');
   if (mode === 'bind' || code === 'OIDC_IDENTITY_TAKEN' || code === 'OIDC_IDENTITY_EXISTS') {
@@ -111,12 +132,57 @@ function readTx(req: FastifyRequest): Tx | null {
   try {
     const tx = JSON.parse(raw) as Tx;
     if (tx.mode !== 'login' && tx.mode !== 'bind') return null;
+    if (tx.client !== undefined && tx.client !== 'web' && tx.client !== 'mobile') return null;
     if (!tx.state || !tx.nonce || !tx.verifier || typeof tx.iat !== 'number') return null;
     if (Date.now() / 1000 - tx.iat > COOKIE_TTL_SECONDS) return null;
     return tx;
   } catch {
     return null;
   }
+}
+
+export function readOidcCookieClient(req: FastifyRequest): OidcClient {
+  return readTx(req)?.client === 'mobile' ? 'mobile' : 'web';
+}
+
+function pruneMobileExchangeCodes(now: number): void {
+  for (const [key, record] of mobileExchangeCodes) {
+    if (record.exp <= now) {
+      mobileExchangeCodes.delete(key);
+    }
+  }
+}
+
+function createMobileExchangeCode(userId: string, sessionVersion: number, now = Date.now()): string {
+  pruneMobileExchangeCodes(now);
+  while (mobileExchangeCodes.size >= MOBILE_CODE_MAX_ENTRIES) {
+    const oldestKey = mobileExchangeCodes.keys().next().value;
+    if (oldestKey === undefined) break;
+    mobileExchangeCodes.delete(oldestKey);
+  }
+  const code = randomBytes(32).toString('base64url');
+  mobileExchangeCodes.set(code, {
+    userId,
+    sessionVersion,
+    exp: now + MOBILE_CODE_TTL_MS,
+  });
+  return code;
+}
+
+export async function exchangeMobileOidcCode(
+  code: string,
+  reply: FastifyReply,
+): Promise<AuthResponse> {
+  const record = mobileExchangeCodes.get(code);
+  mobileExchangeCodes.delete(code);
+  if (!record || record.exp <= Date.now()) {
+    throw AppError.of(401, 'INVALID_TOKEN');
+  }
+  const [user] = await getDb().select().from(users).where(eq(users.id, record.userId)).limit(1);
+  if (!user || user.sessionVersion !== record.sessionVersion) {
+    throw AppError.of(401, 'INVALID_TOKEN');
+  }
+  return issueAuthResponse(reply, user, 'bearer');
 }
 
 function enabledConfig(): OidcConfig | null {
@@ -431,12 +497,18 @@ export async function beginOidc(
   reply: FastifyReply,
   mode: 'login' | 'bind',
   returnRaw: string | undefined,
+  client: OidcClient = 'web',
 ): Promise<string> {
+  const effectiveClient: OidcClient = mode === 'login' ? client : 'web';
   const cfg = enabledConfig();
   const fallback = mode === 'bind' ? '/settings' : '/login';
-  if (!cfg) return web(fallback);
+  if (!cfg) {
+    return effectiveClient === 'mobile'
+      ? oidcFailureLocation(mode, 'OIDC_UNAVAILABLE', 'mobile')
+      : web(fallback);
+  }
   if (config.NODE_ENV !== 'test' && !consumeLoginIp(req.ip)) {
-    return oidcFailureLocation(mode, 'RATE_LIMITED');
+    return oidcFailureLocation(mode, 'RATE_LIMITED', effectiveClient);
   }
   let current: UserRow | undefined;
   if (mode === 'bind') {
@@ -450,16 +522,18 @@ export async function beginOidc(
     logEnd(req.log, {
       oidcError: 'OIDC_UNAVAILABLE',
       issuerHost: cfg.issuerHost,
+      client: effectiveClient,
       reason:
         err instanceof Error && err.message === 'issuer_mismatch' ? 'issuer_mismatch' : 'discovery',
     });
-    return oidcFailureLocation(mode, 'OIDC_UNAVAILABLE');
+    return oidcFailureLocation(mode, 'OIDC_UNAVAILABLE', effectiveClient);
   }
   const tx: Tx = {
     state: randomBytes(32).toString('base64url'),
     nonce: randomBytes(32).toString('base64url'),
     verifier: randomBytes(32).toString('base64url'),
     mode,
+    client: effectiveClient,
     returnTo:
       sanitizeReturnTo(returnRaw, config.WEB_ORIGIN) || (mode === 'bind' ? '/settings' : '/'),
     iat: Math.floor(Date.now() / 1000),
@@ -475,10 +549,15 @@ export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Pr
   const query = req.query as { code?: string; state?: string; error?: string };
   const tx = readTx(req);
   const mode = tx?.mode ?? 'login';
-  if (!cfg) return web('/login');
+  const client: OidcClient = mode === 'login' && tx?.client === 'mobile' ? 'mobile' : 'web';
+  if (!cfg) {
+    return client === 'mobile'
+      ? oidcFailureLocation(mode, 'OIDC_UNAVAILABLE', 'mobile')
+      : web('/login');
+  }
   const fail = (code: OidcErrorCode, extra: Record<string, unknown> = {}) => {
-    logEnd(req.log, { oidcError: code, issuerHost: cfg.issuerHost, mode, ...extra });
-    return oidcFailureLocation(mode, code);
+    logEnd(req.log, { oidcError: code, issuerHost: cfg.issuerHost, mode, client, ...extra });
+    return oidcFailureLocation(mode, code, client);
   };
   if (!tx) return fail('OIDC_STATE');
   if (query.error) return fail('OIDC_DENIED', { error: query.error });
@@ -533,7 +612,11 @@ export async function completeOidc(req: FastifyRequest, reply: FastifyReply): Pr
       logged.error === 'OIDC_EMAIL_CONFLICT' ? { emailConflict: true } : {},
     );
   }
-  logEnd(req.log, { oidcError: null, mode, jit: logged.jit, issuerHost: cfg.issuerHost });
+  logEnd(req.log, { oidcError: null, mode, client, jit: logged.jit, issuerHost: cfg.issuerHost });
+  if (client === 'mobile') {
+    const exchangeCode = createMobileExchangeCode(logged.user.id, logged.user.sessionVersion);
+    return `folio://auth/callback?code=${encodeURIComponent(exchangeCode)}`;
+  }
   return finish(reply, logged.user, tx.returnTo);
 }
 

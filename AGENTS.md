@@ -7,7 +7,9 @@ Folio 是多用户私有小说书库、在线阅读器、CLI 上传与书源同�
 - `apps/server` — Fastify 5、Drizzle ORM、PostgreSQL（端口 `3026`），含独立异步 `worker` 进程（`src/worker.ts`），生产环境同时托管 `apps/web/dist`。
 - `apps/web` — Vite、React 19、React Router 7（开发端口 `5197`，代理 `/api` 与 `/health` 到 `:3026`）。
 - `apps/cli` — `folio` CLI（`commander`），支持上传 TXT、管理书库与触发/监听书源同步。
+- `apps/mobile` — Expo 54 + React Native 0.81 + Expo Router 6 Android 阅读器（`@folio/mobile`，包名 `plus.aimo.folio`），支持双模式阅读（上下滚动/左右分页）、整本离线缓存、OIDC/PAT/邮箱登录与 `apk-updater` 应用内自更新。
 - `packages/dto` — 跨端 Zod 契约与类型（`@folio/dto`）。
+- `packages/api-client` — 跨端 HTTP 客户端（`@folio/api-client`，支持 Bearer/Cookie、401 自动 refresh 去重与全量业务接口）。
 - `packages/source-engine` — 书源规则解析与抓取引擎（`@folio/source-engine`），内置 `sources/builtin.json`。
 
 Claude 的同文根指令在 `CLAUDE.md`。改全局规则、命令或子系统名单时，两处一起改。
@@ -26,7 +28,9 @@ Claude 的同文根指令在 `CLAUDE.md`。改全局规则、命令或子系统�
 - `./dev.sh`：构建 `@folio/dto` 与 `@folio/source-engine`、跑迁移并启动 server `:3026` + worker + web `:5197`（`./dev.sh stop` 停止残留进程）。
 - `pnpm typecheck`：全仓库 TypeScript 类型检查。
 - `pnpm build`：全仓库构建。
-- `pnpm --filter @folio/source-engine test`、`pnpm --filter @folio/cli test`、`pnpm --filter @folio/web test`、`pnpm --filter @folio/server test`。
+- `pnpm --filter @folio/source-engine test`、`pnpm --filter @folio/api-client test`、`pnpm --filter @folio/cli test`、`pnpm --filter @folio/web test`、`pnpm --filter @folio/mobile test`、`pnpm --filter @folio/server test`。
+- `pnpm --filter @folio/mobile lint:tokens`：检查移动端 `src/`（除 `palette.ts`）与 `app/` 无硬编码颜色。
+- `pnpm --filter @folio/mobile exec expo prebuild --platform android --clean`：生成 Android 原生工程。
 - `pnpm --filter @folio/server migrate:generate` / `pnpm --filter @folio/server migrate`。
 
 ## 部署与运维约定

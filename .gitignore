@@ -24,3 +24,8 @@ coverage/
 .DS_Store
 .vscode/
 .idea/
+
+# mobile / expo
+.expo/
+apps/mobile/android/
+apps/mobile/ios/

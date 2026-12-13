@@ -2,6 +2,7 @@ import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import { registerAppReleaseRoutes } from './app-release/app-release.routes.js';
 import { registerAuthRoutes } from './auth/auth.routes.js';
 import { authenticate } from './auth/authenticate.js';
 import { oidcReqSerializer } from './auth/oidc-logic.js';
@@ -57,6 +58,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   registerAuthRoutes(app);
   registerOidcRoutes(app);
   logOidcStartup(app.log);
+  registerAppReleaseRoutes(app);
   registerUserRoutes(app);
   registerBookRoutes(app);
 

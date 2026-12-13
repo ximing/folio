@@ -1,0 +1,34 @@
+import { useLocalSearchParams } from 'expo-router';
+import { RequireAuth } from '../../src/components/RequireAuth';
+import { ReaderScreen } from '../../src/features/reader/ReaderScreen';
+
+function pickSingleParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+export default function ReaderRoute() {
+  const { id, chapter, q } = useLocalSearchParams<{
+    id: string;
+    chapter?: string | string[];
+    q?: string | string[];
+  }>();
+  const bookId = pickSingleParam(id);
+  if (!bookId) return null;
+
+  const rawChapter = pickSingleParam(chapter);
+  const parsedChapter = rawChapter !== undefined ? Number.parseInt(rawChapter, 10) : NaN;
+  const initialChapterIndex =
+    Number.isFinite(parsedChapter) && parsedChapter >= 0 ? parsedChapter : undefined;
+  const rawQuery = pickSingleParam(q)?.trim();
+  const initialQuery = rawQuery ? rawQuery : undefined;
+
+  return (
+    <RequireAuth>
+      <ReaderScreen
+        bookId={bookId}
+        initialChapterIndex={initialChapterIndex}
+        initialQuery={initialQuery}
+      />
+    </RequireAuth>
+  );
+}

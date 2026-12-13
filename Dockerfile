@@ -9,10 +9,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
   && rm -rf /var/lib/apt/lists/*
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/dto/package.json packages/dto/
+COPY packages/api-client/package.json packages/api-client/
 COPY packages/source-engine/package.json packages/source-engine/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY apps/cli/package.json apps/cli/
+COPY apps/mobile/package.json apps/mobile/
+COPY apps/mobile/modules/apk-updater/package.json apps/mobile/modules/apk-updater/
 RUN pnpm install --frozen-lockfile --filter=@folio/server...
 
 FROM deps AS build
@@ -27,10 +30,13 @@ RUN pnpm --filter @folio/dto build \
 FROM base AS web-build
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/dto/package.json packages/dto/
+COPY packages/api-client/package.json packages/api-client/
 COPY packages/source-engine/package.json packages/source-engine/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY apps/cli/package.json apps/cli/
+COPY apps/mobile/package.json apps/mobile/
+COPY apps/mobile/modules/apk-updater/package.json apps/mobile/modules/apk-updater/
 RUN pnpm install --frozen-lockfile --filter=@folio/web...
 COPY tsconfig.base.json ./
 COPY packages/dto packages/dto
@@ -43,10 +49,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
   && rm -rf /var/lib/apt/lists/*
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/dto/package.json packages/dto/
+COPY packages/api-client/package.json packages/api-client/
 COPY packages/source-engine/package.json packages/source-engine/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY apps/cli/package.json apps/cli/
+COPY apps/mobile/package.json apps/mobile/
+COPY apps/mobile/modules/apk-updater/package.json apps/mobile/modules/apk-updater/
 RUN pnpm install --frozen-lockfile --prod --filter=@folio/server...
 
 FROM base AS runtime

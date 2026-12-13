@@ -1,0 +1,882 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { observer, useService } from '@rabjs/react';
+import {
+  ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  List,
+  ScrollText,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { ChapterDetail, ChapterSummary } from '@folio/dto';
+import { Button } from '../../components/Button';
+import { toast } from '../../components/toast';
+import { client } from '../../lib/api';
+import { humanError } from '../../lib/errors';
+import { computeReadingPercent } from '../../lib/format';
+import { getOfflineBookMeta, readOfflineChapters } from '../../lib/offline-storage';
+import {
+  DEFAULT_READER_PREFS,
+  loadReaderPrefs,
+  mergeReaderPrefs,
+  saveReaderPrefs,
+  type ReaderPrefs,
+} from '../../lib/reader-prefs';
+import { OfflineService } from '../../services/offline.service';
+import type { ReaderThemeId } from '../../theme/palette';
+import { useReaderTheme, useTheme } from '../../theme/use-theme';
+import { chapterCache } from './chapter-cache';
+import { ChapterScrubber } from './ChapterScrubber';
+import { InBookSearchSheet } from './InBookSearchSheet';
+import { PagedReaderView } from './PagedReaderView';
+import {
+  flushPendingProgress,
+  loadLocalProgress,
+  recordReadingProgress,
+  resolveInitialProgress,
+} from './progress-sync';
+import { ReaderSettingsSheet } from './ReaderSettingsSheet';
+import { ScrollReaderView } from './ScrollReaderView';
+import { TocSheet } from './TocSheet';
+
+const READER_THEME_IDS: readonly ReaderThemeId[] = ['paper', 'sepia', 'dark'];
+const KEEP_AWAKE_TAG = 'folio-reader';
+
+export interface ReaderScreenProps {
+  bookId: string;
+  initialChapterIndex?: number;
+  initialQuery?: string;
+}
+
+export const ReaderScreen = observer(function ReaderScreen({
+  bookId,
+  initialChapterIndex,
+  initialQuery,
+}: ReaderScreenProps) {
+  const t = useTheme();
+  const insets = useSafeAreaInsets();
+  const offline = useService(OfflineService);
+
+  const [prefs, setPrefs] = useState<ReaderPrefs>(DEFAULT_READER_PREFS);
+  const [bookTitle, setBookTitle] = useState('阅读');
+  const [chapters, setChapters] = useState<ChapterSummary[]>([]);
+  const [chapterIndex, setChapterIndex] = useState(0);
+  const [chapter, setChapter] = useState<ChapterDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [chapterLoading, setChapterLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [chromeVisible, setChromeVisible] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [highlightQuery, setHighlightQuery] = useState(initialQuery?.trim() ?? '');
+  const [scrubPreviewIndex, setScrubPreviewIndex] = useState<number | null>(null);
+
+  const [restoreScrollRatio, setRestoreScrollRatio] = useState(0);
+  const [enterAtEnd, setEnterAtEnd] = useState(false);
+
+  const currentRatioRef = useRef(0);
+  const currentChapterIndexRef = useRef(0);
+  const chaptersLengthRef = useRef(0);
+  const loadSeqRef = useRef(0);
+
+  const rt = useReaderTheme(prefs.theme);
+
+  useEffect(() => {
+    setHighlightQuery(initialQuery?.trim() ?? '');
+  }, [initialQuery]);
+
+  useEffect(() => {
+    void loadReaderPrefs().then(setPrefs);
+    void offline.refresh();
+  }, [offline]);
+
+  // Dynamic keep-awake controlled by prefs.keepAwake
+  useEffect(() => {
+    if (!prefs.keepAwake) {
+      try {
+        void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+      } catch {
+        // Ignore unsupported platform/test env
+      }
+      return;
+    }
+
+    try {
+      void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
+    } catch {
+      // Ignore unsupported platform/test env
+    }
+
+    return () => {
+      try {
+        void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+      } catch {
+        // Ignore unsupported platform/test env
+      }
+    };
+  }, [prefs.keepAwake]);
+
+  // Flush pending progress on app background & unmount
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        void flushPendingProgress(bookId);
+      }
+    });
+    return () => {
+      sub.remove();
+      void flushPendingProgress(bookId);
+    };
+  }, [bookId]);
+
+  const updatePrefs = useCallback((patch: Partial<ReaderPrefs>) => {
+    setPrefs((prev) => {
+      const next = mergeReaderPrefs(prev, patch);
+      if (patch.mode && patch.mode !== prev.mode) {
+        setRestoreScrollRatio(currentRatioRef.current);
+        setEnterAtEnd(false);
+      }
+      void saveReaderPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const resetPrefs = useCallback(() => {
+    setPrefs((prev) => {
+      if (prev.mode !== DEFAULT_READER_PREFS.mode) {
+        setRestoreScrollRatio(currentRatioRef.current);
+        setEnterAtEnd(false);
+      }
+      return { ...DEFAULT_READER_PREFS };
+    });
+    void saveReaderPrefs(DEFAULT_READER_PREFS);
+    toast('已恢复默认排版');
+  }, []);
+
+  const loadChapter = useCallback(
+    async (
+      index: number,
+      options?: {
+        scrollRatio?: number;
+        enterAtEnd?: boolean;
+        totalCount?: number;
+        skipRecord?: boolean;
+      },
+    ) => {
+      const total = options?.totalCount ?? chaptersLengthRef.current;
+      const clamped =
+        total > 0 ? Math.max(0, Math.min(total - 1, index)) : Math.max(0, index);
+      const seq = ++loadSeqRef.current;
+      const targetEnterAtEnd = Boolean(options?.enterAtEnd);
+      const targetRatio = targetEnterAtEnd
+        ? 1
+        : Math.max(0, Math.min(1, options?.scrollRatio ?? 0));
+
+      setError(null);
+
+      // Instant 0ms path from memory LRU
+      const memHit = chapterCache.peek(bookId, clamped);
+      if (memHit) {
+        setChapter(memHit);
+        setChapterIndex(clamped);
+        currentChapterIndexRef.current = clamped;
+        currentRatioRef.current = targetRatio;
+        setEnterAtEnd(targetEnterAtEnd);
+        setRestoreScrollRatio(targetRatio);
+        setLoading(false);
+        setChapterLoading(false);
+        chapterCache.prefetchNeighbors(bookId, clamped, total || memHit.totalChapters);
+        if (!options?.skipRecord) {
+          void recordReadingProgress(
+            bookId,
+            { chapterIndex: clamped, scrollRatio: targetRatio },
+            { immediate: true },
+          );
+        }
+        return;
+      }
+
+      setChapterLoading(true);
+      try {
+        const detail = await chapterCache.getChapter(bookId, clamped);
+        if (loadSeqRef.current !== seq) return;
+        setChapter(detail);
+        setChapterIndex(clamped);
+        currentChapterIndexRef.current = clamped;
+        currentRatioRef.current = targetRatio;
+        setEnterAtEnd(targetEnterAtEnd);
+        setRestoreScrollRatio(targetRatio);
+        chapterCache.prefetchNeighbors(bookId, clamped, total || detail.totalChapters);
+        if (!options?.skipRecord) {
+          void recordReadingProgress(
+            bookId,
+            { chapterIndex: clamped, scrollRatio: targetRatio },
+            { immediate: true },
+          );
+        }
+      } catch (err) {
+        if (loadSeqRef.current !== seq) return;
+        setError(humanError(err, '加载章节失败'));
+      } finally {
+        if (loadSeqRef.current === seq) {
+          setLoading(false);
+          setChapterLoading(false);
+        }
+      }
+    },
+    [bookId],
+  );
+
+  // Initial book & TOC load (supports full offline mode when cached)
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setChapter(null);
+
+    void (async () => {
+      try {
+        const [detail, offlineMeta, offlineToc, localProgress] = await Promise.all([
+          client.getBook(bookId).catch(() => null),
+          getOfflineBookMeta(bookId),
+          readOfflineChapters(bookId),
+          loadLocalProgress(bookId),
+        ]);
+
+        const toc = offlineToc ?? (await client.listChapters(bookId));
+        if (!active) return;
+
+        setBookTitle(detail?.title || offlineMeta?.title || '阅读');
+        setChapters(toc.chapters);
+        chaptersLengthRef.current = toc.chapters.length;
+
+        const maxIdx = Math.max(0, toc.chapters.length - 1);
+        let startIdx = 0;
+        let startRatio = 0;
+
+        if (initialChapterIndex !== undefined) {
+          startIdx = Math.max(0, Math.min(maxIdx, initialChapterIndex));
+          startRatio = 0;
+        } else {
+          const resolved = resolveInitialProgress(detail?.readingProgress, localProgress);
+          startIdx = Math.max(0, Math.min(maxIdx, resolved.chapterIndex));
+          startRatio = resolved.scrollRatio;
+          if (resolved.shouldSyncToRemote) {
+            void flushPendingProgress(bookId);
+          }
+        }
+
+        await loadChapter(startIdx, {
+          scrollRatio: startRatio,
+          totalCount: toc.chapters.length,
+          skipRecord: initialChapterIndex === undefined,
+        });
+      } catch (err) {
+        if (!active) return;
+        setError(humanError(err, '打开书籍失败'));
+        setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [bookId, initialChapterIndex, loadChapter]);
+
+  const handleProgressChange = useCallback(
+    (ratio: number) => {
+      currentRatioRef.current = ratio;
+      void recordReadingProgress(bookId, {
+        chapterIndex: currentChapterIndexRef.current,
+        scrollRatio: ratio,
+      });
+    },
+    [bookId],
+  );
+
+  const handleToggleChrome = useCallback(() => {
+    setChromeVisible((v) => !v);
+  }, []);
+
+  const handlePrevChapter = useCallback(
+    (landAtEnd = false) => {
+      const prevIdx = chapter?.prevIndex;
+      if (prevIdx === null || prevIdx === undefined) {
+        toast('已经是第一章');
+        return;
+      }
+      void loadChapter(prevIdx, { enterAtEnd: landAtEnd, scrollRatio: landAtEnd ? 1 : 0 });
+    },
+    [chapter?.prevIndex, loadChapter],
+  );
+
+  const handleNextChapter = useCallback(() => {
+    const nextIdx = chapter?.nextIndex;
+    if (nextIdx === null || nextIdx === undefined) {
+      toast('已经是最后一章');
+      return;
+    }
+    void loadChapter(nextIdx, { enterAtEnd: false, scrollRatio: 0 });
+  }, [chapter?.nextIndex, loadChapter]);
+
+  const handleBack = useCallback(() => {
+    void flushPendingProgress(bookId);
+    router.back();
+  }, [bookId]);
+
+  const offlineMeta = offline.getMeta(bookId);
+  const downloadStage = offline.downloading[bookId];
+
+  const handleOfflineAction = useCallback(() => {
+    if (downloadStage) return;
+    if (offlineMeta) {
+      toast('本书已离线缓存，支持无网阅读与检索');
+      return;
+    }
+    void offline.download(bookId, bookTitle);
+  }, [bookId, bookTitle, downloadStage, offline, offlineMeta]);
+
+  const showTopChrome = chromeVisible || loading || Boolean(error && !chapter);
+  const statusBarHidden = !showTopChrome && !tocOpen && !searchOpen && !settingsOpen;
+
+  const previewChapter = useMemo(() => {
+    if (scrubPreviewIndex === null) return null;
+    return chapters[scrubPreviewIndex] ?? null;
+  }, [chapters, scrubPreviewIndex]);
+
+  const previewPercent =
+    scrubPreviewIndex !== null
+      ? computeReadingPercent(scrubPreviewIndex, 0, chapters.length)
+      : 0;
+
+  return (
+    <View
+      style={[
+        styles.root,
+        {
+          backgroundColor: rt.sheetBg,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <StatusBar hidden={statusBarHidden} style={rt.isDark ? 'light' : 'dark'} />
+
+      {loading && !chapter ? (
+        <View style={[styles.center, { backgroundColor: rt.sheetBg }]}>
+          <ActivityIndicator size="small" color={rt.accent} />
+          <Text style={[styles.metaText, { color: rt.muted }]}>正在加载章节...</Text>
+        </View>
+      ) : error && !chapter ? (
+        <View style={[styles.center, { backgroundColor: rt.sheetBg }]}>
+          <Text style={[styles.metaText, { color: rt.muted }]}>{error}</Text>
+          <Button onPress={() => void loadChapter(chapterIndex)}>重试</Button>
+        </View>
+      ) : chapter ? (
+        prefs.mode === 'page' ? (
+          <PagedReaderView
+            chapter={chapter}
+            chaptersCount={chapters.length}
+            chapterIndex={chapterIndex}
+            prefs={prefs}
+            initialScrollRatio={restoreScrollRatio}
+            enterAtEnd={enterAtEnd}
+            highlightQuery={highlightQuery}
+            onPageRatioChange={(ratio) => handleProgressChange(ratio)}
+            onToggleChrome={handleToggleChrome}
+            onRequestPrevChapter={() => handlePrevChapter(true)}
+            onRequestNextChapter={handleNextChapter}
+          />
+        ) : (
+          <ScrollReaderView
+            chapter={chapter}
+            chaptersCount={chapters.length}
+            chapterIndex={chapterIndex}
+            prefs={prefs}
+            initialScrollRatio={restoreScrollRatio}
+            highlightQuery={highlightQuery}
+            onScrollRatioChange={handleProgressChange}
+            onToggleChrome={handleToggleChrome}
+            onRequestPrevChapter={() => handlePrevChapter(false)}
+            onRequestNextChapter={handleNextChapter}
+          />
+        )
+      ) : null}
+
+      {chapterLoading && chapter ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.loadingToast,
+            {
+              top: insets.top + 60,
+              backgroundColor: rt.barBg,
+              borderColor: rt.border,
+            },
+          ]}
+        >
+          <ActivityIndicator size="small" color={rt.accent} />
+          <Text style={[styles.loadingToastText, { color: rt.muted }]}>切换章节...</Text>
+        </View>
+      ) : null}
+
+      {highlightQuery ? (
+        <View
+          style={[
+            styles.highlightBanner,
+            {
+              top: showTopChrome ? insets.top + 62 : insets.top + 8,
+              backgroundColor: rt.barBg,
+              borderColor: rt.border,
+            },
+          ]}
+        >
+          <Text style={[styles.highlightLabel, { color: rt.text }]} numberOfLines={1}>
+            高亮：「{highlightQuery}」
+          </Text>
+          <Pressable
+            onPress={() => setHighlightQuery('')}
+            hitSlop={8}
+            style={styles.highlightClearBtn}
+          >
+            <X size={14} color={rt.muted} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {showTopChrome ? (
+        <View
+          style={[
+            styles.topBar,
+            {
+              paddingTop: insets.top,
+              height: insets.top + 54,
+              backgroundColor: rt.barBg,
+              borderBottomColor: rt.border,
+            },
+          ]}
+        >
+          <Pressable onPress={handleBack} hitSlop={8} style={styles.iconBtn}>
+            <ArrowLeft size={20} color={rt.text} />
+          </Pressable>
+
+          <View style={styles.topTitleWrap}>
+            <Text style={[styles.topTitle, { color: rt.text }]} numberOfLines={1}>
+              {bookTitle}
+            </Text>
+            <Text style={[styles.topSub, { color: rt.muted }]} numberOfLines={1}>
+              {chapters.length > 0
+                ? `第 ${chapterIndex + 1}/${chapters.length} 章${chapter ? ` · ${chapter.title}` : ''}`
+                : chapter?.title ?? ''}
+            </Text>
+          </View>
+
+          <Pressable
+            onPress={handleOfflineAction}
+            hitSlop={8}
+            style={styles.iconBtn}
+            accessibilityLabel="离线缓存"
+          >
+            {downloadStage ? (
+              <ActivityIndicator size="small" color={rt.accent} />
+            ) : offlineMeta ? (
+              <CheckCircle2 size={19} color={rt.success} />
+            ) : (
+              <Download size={19} color={rt.text} />
+            )}
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              setChromeVisible(false);
+              setSearchOpen(true);
+            }}
+            hitSlop={8}
+            style={styles.iconBtn}
+            accessibilityLabel="书内搜索"
+          >
+            <Search size={19} color={rt.text} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              setChromeVisible(false);
+              setTocOpen(true);
+            }}
+            hitSlop={8}
+            style={styles.iconBtn}
+            accessibilityLabel="目录"
+          >
+            <List size={20} color={rt.text} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {chromeVisible ? (
+        <View
+          style={[
+            styles.bottomChromeWrap,
+            {
+              paddingBottom: Math.max(insets.bottom, 10),
+              backgroundColor: rt.barBg,
+              borderTopColor: rt.border,
+            },
+          ]}
+        >
+          {previewChapter ? (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.scrubTooltip,
+                {
+                  backgroundColor: rt.surface,
+                  borderColor: rt.border,
+                },
+              ]}
+            >
+              <Text style={[styles.scrubTooltipTitle, { color: rt.text }]} numberOfLines={1}>
+                {previewChapter.title}
+              </Text>
+              <Text style={[styles.scrubTooltipMeta, { color: rt.muted }]}>
+                第 {(scrubPreviewIndex ?? 0) + 1} / {chapters.length} 章 · {previewPercent}%
+              </Text>
+            </View>
+          ) : null}
+
+          <View style={styles.scrubberRow}>
+            <Pressable
+              disabled={chapter?.prevIndex === null || chapter?.prevIndex === undefined}
+              onPress={() => handlePrevChapter(false)}
+              style={[
+                styles.chapterStepBtn,
+                chapter?.prevIndex === null || chapter?.prevIndex === undefined
+                  ? styles.disabled
+                  : null,
+              ]}
+            >
+              <ChevronLeft size={16} color={rt.text} />
+              <Text style={[styles.chapterStepText, { color: rt.text }]}>上一章</Text>
+            </Pressable>
+
+            <ChapterScrubber
+              currentIndex={chapterIndex}
+              totalChapters={chapters.length}
+              readerTheme={rt}
+              onPreviewChange={setScrubPreviewIndex}
+              onCommit={(targetIndex) => {
+                void loadChapter(targetIndex, { scrollRatio: 0, enterAtEnd: false });
+              }}
+            />
+
+            <Pressable
+              disabled={chapter?.nextIndex === null || chapter?.nextIndex === undefined}
+              onPress={handleNextChapter}
+              style={[
+                styles.chapterStepBtn,
+                chapter?.nextIndex === null || chapter?.nextIndex === undefined
+                  ? styles.disabled
+                  : null,
+              ]}
+            >
+              <Text style={[styles.chapterStepText, { color: rt.text }]}>下一章</Text>
+              <ChevronRight size={16} color={rt.text} />
+            </Pressable>
+          </View>
+
+          <View style={styles.controlsRow}>
+            <View style={styles.themeGroup}>
+              {READER_THEME_IDS.map((id) => {
+                const selected = prefs.theme === id;
+                const themeToken = t.readerThemes[id];
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => updatePrefs({ theme: id })}
+                    style={[
+                      styles.themePill,
+                      {
+                        backgroundColor: selected ? rt.accent : rt.surface,
+                        borderColor: selected ? rt.accent : rt.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.themePillText,
+                        { color: selected ? rt.onAccent : rt.text },
+                      ]}
+                    >
+                      {themeToken.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.actionGroup}>
+              <Pressable
+                onPress={() =>
+                  updatePrefs({ mode: prefs.mode === 'page' ? 'scroll' : 'page' })
+                }
+                style={[
+                  styles.modeBtn,
+                  {
+                    backgroundColor: rt.surface,
+                    borderColor: rt.border,
+                  },
+                ]}
+              >
+                {prefs.mode === 'page' ? (
+                  <BookOpen size={15} color={rt.accent} />
+                ) : (
+                  <ScrollText size={15} color={rt.accent} />
+                )}
+                <Text style={[styles.modeBtnText, { color: rt.text }]}>
+                  {prefs.mode === 'page' ? '翻页' : '滚动'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setChromeVisible(false);
+                  setSettingsOpen(true);
+                }}
+                style={[
+                  styles.modeBtn,
+                  {
+                    backgroundColor: rt.surface,
+                    borderColor: rt.border,
+                  },
+                ]}
+              >
+                <SlidersHorizontal size={15} color={rt.text} />
+                <Text style={[styles.modeBtnText, { color: rt.text }]}>排版</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      <TocSheet
+        visible={tocOpen}
+        chapters={chapters}
+        currentChapterIndex={chapterIndex}
+        onSelectChapter={(idx) => {
+          void loadChapter(idx, { scrollRatio: 0, enterAtEnd: false });
+        }}
+        onClose={() => setTocOpen(false)}
+      />
+
+      <InBookSearchSheet
+        visible={searchOpen}
+        bookId={bookId}
+        readerThemeId={prefs.theme}
+        initialQuery={highlightQuery}
+        onSelectMatch={(targetChapterIndex, query) => {
+          setHighlightQuery(query);
+          void loadChapter(targetChapterIndex, { scrollRatio: 0, enterAtEnd: false });
+        }}
+        onClose={() => setSearchOpen(false)}
+      />
+
+      <ReaderSettingsSheet
+        visible={settingsOpen}
+        prefs={prefs}
+        onUpdatePrefs={updatePrefs}
+        onResetPrefs={resetPrefs}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    padding: 24,
+  },
+  metaText: {
+    fontSize: 14,
+    textAlign: 'center',
+  },
+  topBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    borderBottomWidth: 1,
+    gap: 6,
+  },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 18,
+  },
+  topTitleWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  topTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  topSub: {
+    fontSize: 11,
+  },
+  loadingToast: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  loadingToastText: {
+    fontSize: 12,
+  },
+  highlightBanner: {
+    position: 'absolute',
+    right: 12,
+    maxWidth: '72%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  highlightLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  highlightClearBtn: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bottomChromeWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderTopWidth: 1,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    gap: 10,
+  },
+  scrubTooltip: {
+    position: 'absolute',
+    left: 24,
+    right: 24,
+    bottom: '100%',
+    marginBottom: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  scrubTooltipTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  scrubTooltipMeta: {
+    fontSize: 12,
+  },
+  scrubberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  chapterStepBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  chapterStepText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  disabled: {
+    opacity: 0.35,
+  },
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  themeGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  themePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  themePillText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  actionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  modeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  modeBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+});

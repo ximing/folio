@@ -77,6 +77,13 @@ export const envSchema = z.object({
   CATALOG_CRAWL_INTERVAL_MS: z.coerce.number().int().min(1000).max(300000).default(15000),
   CATALOG_FEED_BUFFER_PER_GROUP: z.coerce.number().int().min(1).max(100).default(12),
   CATALOG_DISCOVER_BUFFER_PER_SOURCE: z.coerce.number().int().min(20).max(2000).default(150),
+
+  GITHUB_RELEASES_REPO: optionalNonEmpty,
+  GITHUB_RELEASES_TOKEN: optionalNonEmpty,
+  ANDROID_RELEASE_MIN_VERSION_CODE: z.preprocess(
+    blankToUndef,
+    z.coerce.number().int().positive().optional(),
+  ),
 });
 
 export const config = envSchema.parse(process.env);

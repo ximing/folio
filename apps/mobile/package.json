@@ -1,0 +1,46 @@
+{
+  "name": "@folio/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "lint:tokens": "! grep -rnE '#[0-9a-fA-F]{3,8}\\b|rgba\\(' --include='*.ts' --include='*.tsx' --exclude='palette.ts' src/ app/",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@folio/api-client": "workspace:*",
+    "@folio/dto": "workspace:*",
+    "@rabjs/react": "^9.4.0",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "apk-updater": "file:./modules/apk-updater",
+    "babel-preset-expo": "~54.0.12",
+    "expo": "~54.0.0",
+    "expo-constants": "~18.0.5",
+    "expo-file-system": "~19.0.5",
+    "expo-keep-awake": "~15.0.7",
+    "expo-linking": "~8.0.5",
+    "expo-router": "~6.0.4",
+    "expo-secure-store": "~15.0.5",
+    "expo-status-bar": "~3.0.8",
+    "expo-web-browser": "~15.0.7",
+    "lucide-react-native": "^1.41.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.4",
+    "react-native-gesture-handler": "~2.28.0",
+    "react-native-safe-area-context": "~5.6.0",
+    "react-native-screens": "~4.16.0",
+    "react-native-svg": "^15.15.5"
+  },
+  "devDependencies": {
+    "@expo/config-plugins": "^57.0.9",
+    "@types/react": "~19.1.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.0.9"
+  }
+}
