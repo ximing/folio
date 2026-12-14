@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { setDb } from '../db/index.js';
 import { books, readingProgress, syncJobs, users, type NewBookRow } from '../db/schema.js';
 import { closeIsolatedDb, createIsolatedDb, dropIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
+import { claimNextPendingSyncJob } from './sync-worker.js';
 import { runAutoRefreshTick } from './auto-refresh.js';
 import { createSyncJob, retrySyncJob } from './sync-jobs.service.js';
 
@@ -51,6 +52,17 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
     });
     return id;
   }
+
+  it('claims a fresh TOC check before an older bulk import, then lets the import run', async () => {
+    const queued = await createSyncJob(userId, {
+      sourceId: 'bqg-info', url: 'https://www.bqg.info/book/10001/',
+    });
+    await iso.db.update(syncJobs).set({ createdAt: ago(48) });
+    const id = await addBook();
+    expect(await runAutoRefreshTick(tick)).toBe(1);
+    expect(await claimNextPendingSyncJob()).toMatchObject({ bookId: id, autoRefresh: true });
+    expect(await claimNextPendingSyncJob()).toMatchObject({ id: queued.id });
+  });
 
   it('prioritizes recent readers, dispatches once per source group, and throttles unchanged checks', async () => {
     const regular = await addBook();

@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, rm, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { constants, gunzip, zstdCompress, zstdDecompress } from 'node:zlib';
+import { constants, zstdCompress, zstdDecompress } from 'node:zlib';
 import type { ParsedChapter } from '../books/txt-parser.js';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
@@ -19,13 +19,14 @@ import {
 
 const zstd = promisify(zstdCompress);
 const decompress = promisify(zstdDecompress);
-const legacyDecompress = promisify(gunzip);
 
 function compress(data: Buffer) {
   return zstd(data, { params: { [constants.ZSTD_c_compressionLevel]: 9 } });
 }
 
-type Location = { userId: string; id: string; storageDriver: string; fileRelPath: string };
+type Location = {
+  userId: string; id: string; storageDriver: string; fileRelPath: string; storageEncoding?: string;
+};
 type Book = Location & {
   contentSha256: string;
   fileSizeBytes: number;
@@ -58,7 +59,7 @@ function storage() {
 }
 
 // Validate the entire pointer, including ownership, before any filesystem or OSS operation.
-function paths(book: Location, allowGzip = true) {
+function paths(book: Location, maintenance = false) {
   const legacyPath = bookRelPathFor(book.userId, book.id);
   const root = path.posix.dirname(legacyPath);
   const remote = book.storageDriver === 's3';
@@ -66,7 +67,10 @@ function paths(book: Location, allowGzip = true) {
   const revision = book.fileRelPath.split('/')[3]!;
   if (!legacy) assertSafeSegment(revision, 'revision');
   const prefix = legacy ? root : `${root}/${revision}`;
-  const gzip = allowGzip && book.fileRelPath.endsWith('.gz');
+  if (remote && !maintenance && book.storageEncoding !== undefined && book.storageEncoding !== 'zstd') {
+    throw AppError.of(400, 'VALIDATION_ERROR');
+  }
+  const gzip = maintenance && book.fileRelPath.endsWith('.gz');
   const suffix = remote ? (gzip ? '.gz' : '.zst') : '';
   if ((!remote && book.storageDriver !== 'local') || book.fileRelPath !== `${prefix}/book.txt${suffix}`) {
     throw AppError.of(400, 'VALIDATION_ERROR');
@@ -158,10 +162,9 @@ export async function writeBookBlobs(input: {
   }
 }
 
-async function fetchBlob(
-  Key: string, maxOutputLength: number,
-  unpack = Key.endsWith('.gz') ? legacyDecompress : decompress,
-): Promise<Buffer> {
+type Unpack = (data: Uint8Array, options: { maxOutputLength: number }) => Promise<Buffer>;
+
+async function fetchBlob(Key: string, maxOutputLength: number, unpack: Unpack = decompress): Promise<Buffer> {
   const { client, Bucket } = storage();
   const { Body } = await client.send(new GetObjectCommand({ Bucket, Key }));
   if (!Body) throw new Error('Empty book object');
@@ -197,7 +200,7 @@ function fetchIndex(book: Book, key: string) {
 }
 
 // Offline conversion only. Neither the filesystem cache nor the in-memory LRU participates.
-export async function loadGzipForConversion(book: Book) {
+export async function loadGzipForConversion(book: Book, legacyDecompress: Unpack) {
   const p = paths(book, true);
   if (!p.remote || !p.bodyKey.endsWith('.gz')) throw new Error('Expected a gzip revision');
   const [body, index] = await Promise.all([

@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip, gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config, envSchema } from '../config.js';
 import { evictBookCache } from './book-cache.js';
@@ -175,12 +176,24 @@ describe('book revisions', () => {
     objects.set(fileRelPath.replace('book.txt', 'chapters.json'), gzipSync(JSON.stringify({
       v: 1, chapters: [['一', 2, 0, 6], ['二', 2, 6, 6]],
     })));
-    expect(await loadGzipForConversion(old)).toEqual({ utf8Buffer, chapters });
+    expect(await loadGzipForConversion(old, promisify(gunzip))).toEqual({ utf8Buffer, chapters });
     await expect(stat(resolveSafeBookPath('book-cache'))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readBookChapters(old)).toEqual(chapters);
-    expect(await readBookBodyForSync(old)).toEqual(utf8Buffer);
-    expect(await readFile(await ensureLocalBookFile(old))).toEqual(utf8Buffer);
+    // Even old plaintext left by the transition release must never be served.
+    const cachedBody = fileRelPath.replace('books/', 'book-cache/').slice(0, -3);
+    await writeBookFileAtomic(cachedBody, utf8Buffer);
+    await writeBookFileAtomic(cachedBody.replace('book.txt', 'chapters.json'), Buffer.from(JSON.stringify({
+      v: 1, chapters: [['一', 2, 0, 6], ['二', 2, 6, 6]],
+    })));
+    send.mockClear();
+    await expect(readBookChapters(old)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(readBookBodyForSync(old)).rejects.toThrow();
+    await expect(readChaptersForSync(old)).rejects.toThrow();
+    await expect(ensureLocalBookFile(old)).rejects.toThrow();
+    await expect(openLocalBook({ ...old, storageEncoding: 'zstd' })).rejects.toThrow();
+    await expect(verifyBookBlobs(old, true)).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
     await deleteBookBlobs(old);
+    await expect(stat(resolveSafeBookPath(cachedBody))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(objects.size).toBe(2);
     await verifyBookBlobs(book, true, chapters);
   });

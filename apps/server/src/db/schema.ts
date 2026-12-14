@@ -84,7 +84,7 @@ export const books = pgTable(
     visibility: varchar('visibility', { length: 16 }).notNull().default('private'),
     fileRelPath: varchar('file_rel_path', { length: 512 }).notNull(),
     storageDriver: varchar('storage_driver', { length: 16, enum: ['local', 's3'] }).notNull().default('local'),
-    storageEncoding: varchar('storage_encoding', { length: 16, enum: ['plain', 'gzip', 'zstd'] }).notNull().default('plain'),
+    storageEncoding: varchar('storage_encoding', { length: 16, enum: ['plain', 'zstd'] }).notNull().default('plain'),
     storedSizeBytes: bigint('stored_size_bytes', { mode: 'number' }).notNull().default(0),
     originalFilename: varchar('original_filename', { length: 255 }),
     fileSizeBytes: bigint('file_size_bytes', { mode: 'number' }).notNull().default(0),

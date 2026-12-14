@@ -1,5 +1,6 @@
 import { and, eq, ne, sql } from 'drizzle-orm';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import { bookBlobCleanup, books, type BookRow } from '../db/schema.js';
@@ -24,12 +25,13 @@ export function conversionOptions(args: string[]) {
   };
 }
 
+const inflateGzip = promisify(gunzip);
 const remote = eq(books.storageDriver, 's3');
 // The retired codec may no longer be part of the application's writable enum.
 const legacy = and(remote, sql`${books.storageEncoding} = 'gzip'`)!;
 
 async function convertOne(book: BookRow, dryRun: boolean) {
-  const original = await loadGzipForConversion(book);
+  const original = await loadGzipForConversion(book, inflateGzip);
   if (dryRun) return;
   const db = getDb();
   const plan = planBookBlobs(book.userId, book.id, 's3');

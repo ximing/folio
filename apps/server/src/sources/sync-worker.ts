@@ -397,7 +397,7 @@ export interface ClaimNextPendingSyncJobOptions {
 }
 
 /**
- * Atomically claims the oldest eligible `pending` sync job using PostgreSQL
+ * Atomically claims an eligible `pending` sync job using PostgreSQL
  * `FOR UPDATE SKIP LOCKED` while enforcing capacity-aware per-rate-limit-group
  * concurrency limits (`maxConcurrentJobs`) and skipping sources whose circuit
  * breaker is currently open.
@@ -464,7 +464,9 @@ export async function claimNextPendingSyncJob(
         WHERE j.status = 'pending'
           AND (j.next_retry_at IS NULL OR j.next_retry_at <= NOW())
           ${excludedClause}
-        ORDER BY j.created_at ASC
+        -- A first TOC check should not wait behind the entire catalog backlog.
+        -- Each group has at most one scheduled check. Retries stay in FIFO order.
+        ORDER BY (j.targeted AND j.attempt_count = 0) DESC, j.created_at ASC, j.id
         FOR UPDATE SKIP LOCKED
         LIMIT 1
       `);
