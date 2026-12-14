@@ -18,11 +18,12 @@ import {
   type SyncJobStatus,
 } from '@folio/dto';
 import {
+  matchSourceByUrl,
   normalizeBookAuthor,
   normalizeBookTitle,
   type searchSources,
 } from '@folio/source-engine';
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { config } from '../config.js';
 import { getDb, type Database } from '../db/index.js';
 import {
@@ -94,6 +95,8 @@ export function toSyncJobDto(row: SyncJobRow): SyncJob {
     id: row.id,
     userId: row.userId,
     bookId: row.bookId ?? null,
+    autoRefresh: row.autoRefresh,
+    repairMissing: row.repairMissing,
     batchId: row.batchId ?? null,
     sourceId: row.sourceId ?? null,
     sourceName: row.sourceName ?? null,
@@ -216,6 +219,34 @@ export async function createSyncJob(
   });
 
   const db = getDb();
+  if (input.repairMissing) {
+    const { bookId, url } = input;
+    if (!bookId || input.maxChapters || !matchSourceByUrl([source], url)) {
+      throw AppError.of(400, 'VALIDATION_ERROR');
+    }
+    return db.transaction(async (tx) => {
+      const [book] = await tx.select({
+        title: books.title, author: books.author, missing: books.missingChapterCount,
+        sourceId: books.sourceId, sourceUrl: books.sourceUrl,
+      }).from(books).where(and(eq(books.id, bookId), eq(books.userId, userId)))
+        .for('no key update');
+      if (!book) throw AppError.of(404, 'BOOK_NOT_FOUND');
+      if (book.missing <= 0 || book.sourceUrl !== url || book.sourceId !== source.id) {
+        throw new AppError(409, 'BOOK_CHANGED', '仅支持通过原书源修复当前缺章');
+      }
+      const result = await enqueueSyncJob(tx, userId, {
+        bookId, url, sourceId: source.id, title: book.title, author: book.author,
+        repairMissing: true, maxRetries: input.maxRetries,
+      }, source, false);
+      if (!result.job.repairMissing || result.job.bookId !== bookId) {
+        throw new AppError(409, 'SYNC_JOB_CONFLICT', '该书已有同步任务');
+      }
+      if (result.inserted) {
+        await tx.update(books).set({ lastRepairQueuedAt: new Date() }).where(eq(books.id, bookId));
+      }
+      return result.job;
+    });
+  }
   if (input.bookId) {
     const [existingBook] = await db
       .select({ id: books.id })
@@ -235,6 +266,10 @@ export async function createSyncJob(
   return result.job;
 }
 
+async function lockUserQueue(db: Pick<Database, 'execute'>, userId: string) {
+  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('folio:enqueue'), hashtext(${userId}))`);
+}
+
 // Run inside the caller's transaction, including the refresh scheduler's claim.
 export async function enqueueSyncJob(
   db: Pick<Database, 'execute' | 'select' | 'insert'>,
@@ -243,7 +278,7 @@ export async function enqueueSyncJob(
   source: { id: string; name: string },
   autoRefresh: boolean,
 ) {
-  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('folio:enqueue'), hashtext(${userId}))`);
+  await lockUserQueue(db, userId);
   const duplicatePolicy: SyncDuplicatePolicy = input.duplicatePolicy ?? 'upgrade_if_better';
 
   // Job-level dedup: avoid spawning duplicate pending/running jobs for the same URL
@@ -261,7 +296,7 @@ export async function enqueueSyncJob(
     return { job: toSyncJobDto(activeTarget), inserted: false };
   }
 
-  if (duplicatePolicy !== 'keep_both' && input.title?.trim() && input.author?.trim()) {
+  if (!input.repairMissing && duplicatePolicy !== 'keep_both' && input.title?.trim() && input.author?.trim()) {
     const targetNormTitle = normalizeBookTitle(input.title);
     const targetNormAuthor = normalizeBookAuthor(input.author);
     if (targetNormTitle && targetNormAuthor) {
@@ -286,6 +321,7 @@ export async function enqueueSyncJob(
       bookId: input.bookId ?? null,
       targeted: Boolean(input.bookId),
       autoRefresh,
+      repairMissing: input.repairMissing ?? false,
       batchId: input.batchId ?? null,
       sourceId: source.id,
       sourceName: source.name,
@@ -392,6 +428,9 @@ export async function retrySyncJob(
   const urlChanged = Boolean(incomingUrl && incomingUrl !== existing.sourceUrl);
   const sourceChanged = Boolean(incomingSourceId && incomingSourceId !== existing.sourceId);
 
+  if (existing.repairMissing && (urlChanged || sourceChanged)) {
+    throw new AppError(409, 'SYNC_JOB_NOT_RETRYABLE', '补章任务只能使用原书源');
+  }
   const patch: Partial<typeof syncJobs.$inferInsert> = {
     targeted: existing.targeted || Boolean(existing.bookId),
     autoRefresh: false, // An explicit user retry may change the source.
@@ -406,45 +445,61 @@ export async function retrySyncJob(
     updatedAt: now,
   };
 
+  const reset = urlChanged || sourceChanged || input.mode === 'full';
   if (urlChanged || sourceChanged) {
     const targetUrl = incomingUrl || existing.sourceUrl;
     const targetSourceId = incomingSourceId || (urlChanged ? undefined : existing.sourceId);
     const resolved = resolveSourceForJob(targetSourceId, targetUrl, {
       customSourcesDir: opts?.customSourcesDir,
     });
-    await clearSyncCache(existing.id);
-    await db
-      .delete(syncJobChapterFailures)
-      .where(eq(syncJobChapterFailures.jobId, existing.id));
-
     patch.sourceId = resolved.id;
     patch.sourceName = resolved.name;
     patch.sourceUrl = targetUrl;
-    patch.totalChapters = 0;
-    patch.fetchedChapters = 0;
-    patch.failedChapters = 0;
-  } else if (input.mode === 'full') {
-    await clearSyncCache(existing.id);
-    await db
-      .delete(syncJobChapterFailures)
-      .where(eq(syncJobChapterFailures.jobId, existing.id));
-
-    patch.totalChapters = 0;
-    patch.fetchedChapters = 0;
-    patch.failedChapters = 0;
   }
 
-  const [updated] = await db
-    .update(syncJobs)
-    .set(patch)
-    .where(and(eq(syncJobs.id, jobId), eq(syncJobs.userId, userId)))
-    .returning();
+  return db.transaction(async (tx) => {
+    // Match the scheduler's lock order: book, user queue, then job.
+    if (existing.bookId) {
+      const [book] = await tx.select({
+        sourceId: books.sourceId, sourceUrl: books.sourceUrl, missing: books.missingChapterCount,
+      }).from(books).where(and(eq(books.userId, userId), eq(books.id, existing.bookId)))
+        .for('no key update');
+      if (!book || (existing.repairMissing && (
+        book.missing <= 0 || existing.sourceId !== book.sourceId || existing.sourceUrl !== book.sourceUrl
+      ))) throw AppError.of(409, 'SYNC_JOB_NOT_RETRYABLE');
+    }
+    await lockUserQueue(tx, userId);
+    const [active] = await tx.select({ id: syncJobs.id }).from(syncJobs).where(and(
+      eq(syncJobs.userId, userId), inArray(syncJobs.status, ['pending', 'running']),
+      or(
+        eq(syncJobs.sourceUrl, patch.sourceUrl ?? existing.sourceUrl),
+        existing.bookId ? eq(syncJobs.bookId, existing.bookId) : undefined,
+      ),
+    )).limit(1);
+    if (active) throw AppError.of(409, 'SYNC_JOB_NOT_RETRYABLE');
 
-  if (!updated) {
-    throw AppError.of(404, 'SYNC_JOB_NOT_FOUND');
-  }
-
-  return toSyncJobDto(updated);
+    if (reset) {
+      // A published book still needs the absolute gap positions until a replacement commits.
+      const holes = syncJobChapterFailures;
+      await tx.delete(holes).where(and(eq(holes.jobId, existing.id), isNull(holes.bookId)));
+      await tx.update(holes).set({ isPermanent: false }).where(and(
+        eq(holes.jobId, existing.id), isNull(holes.resolvedAt),
+      ));
+      patch.totalChapters = 0;
+      patch.fetchedChapters = 0;
+      patch.failedChapters = 0;
+    }
+    const [updated] = await tx.update(syncJobs).set(patch).where(and(
+      eq(syncJobs.id, jobId), eq(syncJobs.userId, userId), eq(syncJobs.status, existing.status),
+      existing.bookId ? eq(syncJobs.bookId, existing.bookId) : isNull(syncJobs.bookId),
+    )).returning();
+    if (!updated) throw AppError.of(409, 'SYNC_JOB_NOT_RETRYABLE');
+    if (existing.repairMissing && existing.bookId) {
+      await tx.update(books).set({ lastRepairQueuedAt: now }).where(eq(books.id, existing.bookId));
+    }
+    if (reset) await clearSyncCache(existing.id);
+    return toSyncJobDto(updated);
+  });
 }
 
 interface BatchStatusCounts {

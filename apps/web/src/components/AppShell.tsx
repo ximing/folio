@@ -77,7 +77,7 @@ export function AppShell({
       <header className="topbar">
         <div className="container topbar-inner">
           <div className="topbar-left">
-            <Link to="/" className="brand">
+            <Link to="/" className="brand" aria-label="Folio">
               <span className="brand-mark">
                 <BookMarked size={16} />
               </span>
@@ -85,15 +85,15 @@ export function AppShell({
             </Link>
 
             <nav className="nav-links" aria-label="主导航">
-              <NavLink to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+              <NavLink aria-label="书库" title="书库" to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                 <BookOpen size={15} />
                 <span>书库</span>
               </NavLink>
-              <NavLink to="/sources" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+              <NavLink aria-label="书源同步" title="书源同步" to="/sources" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                 <Compass size={15} />
                 <span>书源同步</span>
               </NavLink>
-              <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+              <NavLink aria-label="设置" title="设置" to="/settings" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
                 <Settings size={15} />
                 <span>设置</span>
               </NavLink>
@@ -104,6 +104,7 @@ export function AppShell({
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              aria-label="上传小说" title="上传小说"
               onClick={() => setUploadOpen(true)}
             >
               <Upload size={14} />

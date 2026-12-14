@@ -23,11 +23,13 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { AppShell } from '../components/AppShell';
+import { isJobActive, jobMessage, repairRequest } from '../lib/sync-view.js';
 import { BookCover } from '../components/BookCover';
 import { TagInput } from '../components/TagInput';
 import { useToast } from '../components/Toast';
@@ -49,6 +51,10 @@ const SERIAL_STATUS_META: Record<BookSerialStatus, { label: string; badgeClass: 
 
 export function BookDetailPage() {
   const { id } = useParams<{ id: string }>();
+  return <BookDetailContent key={id} id={id} />;
+}
+
+function BookDetailContent({ id }: { id?: string }) {
   const navigate = useNavigate();
   const { notify } = useToast();
   const coverInputRef = useRef<HTMLInputElement>(null);
@@ -59,6 +65,8 @@ export function BookDetailPage() {
   const [missingChapters, setMissingChapters] = useState<SyncJobChapterFailure[]>([]);
   const [missingLoading, setMissingLoading] = useState(false);
   const [retryingMissing, setRetryingMissing] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const [pollError, setPollError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,9 +99,11 @@ export function BookDetailPage() {
   const [searchResult, setSearchResult] = useState<InBookSearchResponse | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  const loadBook = useCallback(async () => {
+  const loadVersion = useRef(0);
+  const loadBook = useCallback(async (silent = false) => {
     if (!id) return;
-    setLoading(true);
+    const version = ++loadVersion.current;
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const [bookData, chapterData, tagData] = await Promise.all([
@@ -101,36 +111,99 @@ export function BookDetailPage() {
         api.listBookChapters(id),
         api.listBookTags().catch(() => []),
       ]);
+      if (version !== loadVersion.current) return;
       setBook(bookData);
       setChapters(chapterData.chapters);
       setAllTags(tagData.map((t) => t.name));
-      setEditTitle(bookData.title);
-      setEditAuthor(bookData.author);
-      setEditDescription(bookData.description ?? '');
-      setEditTags(bookData.tags);
-      setEditCategory(bookData.category ?? '');
-      setEditSerialStatus(bookData.serialStatus);
-
+      setSearchResult(null);
+      setMissingChapters([]);
+      setMissingLoading(bookData.missingChapterCount > 0);
       if (bookData.missingChapterCount > 0) {
-        setMissingLoading(true);
-        api
-          .listBookMissingChapters(bookData.id)
-          .then((items) => setMissingChapters(items))
-          .catch(() => setMissingChapters([]))
-          .finally(() => setMissingLoading(false));
-      } else {
-        setMissingChapters([]);
+        void api.listBookMissingChapters(bookData.id)
+          .then((items) => {
+            if (version === loadVersion.current) setMissingChapters(items.filter((item) => !item.resolvedAt));
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (version === loadVersion.current) setMissingLoading(false);
+          });
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载书籍详情失败。');
+      if (version !== loadVersion.current) return;
+      if (silent) notify('同步状态已更新，书籍信息刷新失败，请重新加载。', 'error');
+      else setError(err instanceof ApiError ? err.message : '加载书籍详情失败。');
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
-  }, [id]);
+  }, [id, notify]);
 
   useEffect(() => {
     void loadBook();
   }, [loadBook]);
+
+  const repair = book && repairRequest(book);
+  const activeJob = lastSyncJob && isJobActive(lastSyncJob) ? lastSyncJob.id : null;
+  const syncBusy = repairing || retryingMissing || syncing || Boolean(activeJob);
+
+  // Resume tracking a submitted task when the user reloads this detail page.
+  const trackedJobKey = `folio:sync:${id}`;
+  useEffect(() => {
+    let current = true;
+    let savedId: string | null;
+    try { savedId = sessionStorage.getItem(trackedJobKey); } catch { return; }
+    if (!savedId) return;
+    void api.getSyncJob(savedId).then((job) => {
+      if (current && job.bookId === id) setLastSyncJob((prev) => prev ?? job);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [id, trackedJobKey]);
+
+  useEffect(() => {
+    if (!lastSyncJob) return;
+    try {
+      if (activeJob) sessionStorage.setItem(trackedJobKey, activeJob);
+      else sessionStorage.removeItem(trackedJobKey);
+    } catch { /* Storage is optional. */ }
+  }, [lastSyncJob, activeJob, trackedJobKey]);
+
+  useEffect(() => {
+    if (!activeJob) return;
+    let current = true;
+    let timer: number;
+    let retryAt: string | null = null;
+    const poll = async () => {
+      try {
+        const job = await api.getSyncJob(activeJob);
+        if (!current) return;
+        setPollError(false);
+        setLastSyncJob(job);
+        if (!isJobActive(job) || (job.nextRetryAt && job.nextRetryAt !== retryAt)) {
+          await loadBook(true);
+          retryAt = job.nextRetryAt;
+        }
+        if (!isJobActive(job)) return;
+      } catch {
+        if (current) setPollError(true);
+      }
+      if (current) timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 1500);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [activeJob, loadBook]);
+
+  const startRepair = async () => {
+    if (!repair || syncBusy) return;
+    setRepairing(true);
+    try {
+      const job = await api.createSyncJob(repair);
+      setLastSyncJob(job);
+      notify(jobMessage(job), 'info');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : '提交智能补章任务失败', 'error');
+    } finally {
+      setRepairing(false);
+    }
+  };
 
   const startEditing = () => {
     if (!book) return;
@@ -210,14 +283,7 @@ export function BookDetailPage() {
 
   const handleRetryMissingChapters = async () => {
     const jobId = missingChapters[0]?.jobId;
-    if (!jobId) {
-      if (book?.sourceUrl) {
-        await handleSyncUpdate();
-      } else {
-        navigate('/sources');
-      }
-      return;
-    }
+    if (!jobId || syncBusy) return;
     setRetryingMissing(true);
     try {
       const job = await api.retrySyncJob(jobId, { mode: 'failed_chapters_only' });
@@ -565,7 +631,7 @@ export function BookDetailPage() {
                         <button
                           type="button"
                           className="btn btn-secondary"
-                          disabled={syncing}
+                          disabled={syncBusy}
                           onClick={() => void handleSyncUpdate()}
                         >
                           {syncing ? (
@@ -628,24 +694,34 @@ export function BookDetailPage() {
                             <AlertTriangle size={15} />
                             <strong>存在 {book.missingChapterCount} 个缺失章节</strong>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <div className="repair-actions">
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
-                              disabled={retryingMissing}
-                              onClick={() => void handleRetryMissingChapters()}
+                              disabled={!repair || syncBusy}
+                              onClick={() => void startRepair()}
                             >
-                              {retryingMissing ? (
-                                <Loader2 size={13} className="spinner" />
-                              ) : (
-                                <RefreshCw size={13} />
-                              )}
-                              <span>补抓缺章</span>
+                              {repairing ? <Loader2 size={13} className="spinner" /> : <Wrench size={13} />}
+                              智能补章
                             </button>
-                            <Link to="/sources" className="btn btn-secondary btn-sm">
-                              前往同步任务
-                            </Link>
+                            {missingChapters[0]?.jobId && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={syncBusy}
+                                onClick={() => void handleRetryMissingChapters()}
+                              >
+                                {retryingMissing ? <Loader2 size={13} className="spinner" /> : <RefreshCw size={13} />}
+                                重试原任务
+                              </button>
+                            )}
+                            <Link to="/sources" className="btn btn-ghost btn-sm">查看同步任务</Link>
                           </div>
+                        </div>
+                        <div style={{ fontSize: 12.5, paddingTop: 6 }}>
+                          {repair
+                            ? '优先从主源补抓，再尝试其他书源。只补能确认匹配的缺章。'
+                            : '缺少主书源信息，无法智能补章。请前往书源同步页查找可用书源。'}
                         </div>
 
                         {missingLoading ? (
@@ -672,21 +748,24 @@ export function BookDetailPage() {
                           </ul>
                         ) : (
                           <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
-                            可点击「补抓缺章」或前往书源同步页查看并重试失败章节。
+                            暂无缺章明细，请前往书源同步页查看任务记录。
                           </div>
                         )}
                       </div>
                     )}
 
                     {lastSyncJob && (
-                      <div className="alert alert-info" style={{ marginTop: 14 }}>
-                        <RefreshCw size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                      <div
+                        role="status"
+                        className={`sync-feedback alert ${lastSyncJob.status === 'failed' ? 'alert-error'
+                          : lastSyncJob.status === 'partial_completed' || pollError ? 'alert-warning' : 'alert-info'}`}
+                        style={{ marginTop: 14 }}
+                      >
+                        <RefreshCw size={15} className={activeJob ? 'spinner' : ''} style={{ flexShrink: 0 }} />
                         <span>
-                          已提交追更任务（状态：{lastSyncJob.status}）。前往{' '}
-                          <Link to="/sources" style={{ textDecoration: 'underline', fontWeight: 500 }}>
-                            书源同步页
-                          </Link>{' '}
-                          查看实时进度。
+                          {jobMessage(lastSyncJob)}
+                          {pollError && ' · 刷新失败，正在重试'}
+                          {' · '}<Link to="/sources" style={{ textDecoration: 'underline' }}>查看同步任务</Link>
                         </span>
                       </div>
                     )}

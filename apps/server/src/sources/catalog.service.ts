@@ -17,11 +17,13 @@ import {
 import { normalizeCategory, normalizeSerialStatus } from '@folio/source-engine';
 import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { upsertBookSourceLink } from '../books/books.service.js';
+import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import {
   books,
   catalogCrawlStates,
   catalogEntries,
+  syncJobs,
   type CatalogCrawlStateRow,
   type CatalogEntryRow,
 } from '../db/schema.js';
@@ -187,7 +189,7 @@ export async function getCatalogSummary(
   const db = getDb();
   const diskCheckFn = opts?.diskCheckFn ?? checkDataDirDiskSpace;
 
-  const [[statsRow], feedRows, disk, budget] = await Promise.all([
+  const [[statsRow], feedRows, disk, budget, [jobs]] = await Promise.all([
     db
       .select({
         totalEntries: sql<number>`count(*)::int`,
@@ -211,6 +213,13 @@ export async function getCatalogSummary(
       ),
     diskCheckFn(),
     checkStorageBudget(userId),
+    db.select({
+      activeRepairs: sql<number>`count(*) filter (where ${syncJobs.repairMissing})::int`,
+      activeRefreshes: sql<number>`count(*) filter (where ${syncJobs.targeted} and not ${syncJobs.repairMissing})::int`,
+    }).from(syncJobs).where(and(
+      eq(syncJobs.userId, userId), isNotNull(syncJobs.bookId),
+      inArray(syncJobs.status, ['pending', 'running']),
+    )),
   ]);
 
   const feeds = feedRows.map(toCatalogCrawlStateDto);
@@ -228,6 +237,10 @@ export async function getCatalogSummary(
     diskMinFreeBytes: disk.minFreeBytes,
     diskSafetyPaused: disk.lowSpace,
     ...budget,
+    activeRepairs: jobs?.activeRepairs ?? 0,
+    activeRefreshes: jobs?.activeRefreshes ?? 0,
+    autoRepairEnabled: config.SYNC_AUTO_REPAIR_ENABLED,
+    autoRefreshEnabled: config.SYNC_AUTO_REFRESH_ENABLED,
     activeFeeds,
     feeds,
   };

@@ -105,6 +105,7 @@ export const books = pgTable(
     sourceUrl: varchar('source_url', { length: 1000 }),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
     lastRefreshQueuedAt: timestamp('last_refresh_queued_at', { withTimezone: true }),
+    lastRepairQueuedAt: timestamp('last_repair_queued_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -251,6 +252,7 @@ export const syncJobs = pgTable(
     // book_id becomes NULL on deletion. Preserve the original intent across retries.
     targeted: boolean('targeted').notNull().default(false),
     autoRefresh: boolean('auto_refresh').notNull().default(false),
+    repairMissing: boolean('repair_missing').notNull().default(false),
     batchId: uuid('batch_id').references(() => syncBatches.id, { onDelete: 'set null' }),
     sourceId: varchar('source_id', { length: 64 }),
     sourceName: varchar('source_name', { length: 120 }),

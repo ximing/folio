@@ -22,7 +22,6 @@ import {
   Compass,
   DownloadCloud,
   ExternalLink,
-  HardDrive,
   Layers,
   Link2,
   Loader2,
@@ -33,9 +32,11 @@ import {
   Search,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { AppShell } from '../components/AppShell';
+import { LibraryStorage } from '../components/LibraryStorage.js';
+import { isJobActive, jobKind, jobLabel } from '../lib/sync-view.js';
 import { TagInput } from '../components/TagInput';
 import { useToast } from '../components/Toast';
 import { ApiError, api } from '../lib/api';
@@ -43,14 +44,9 @@ import { formatDateTime, formatRelativeTime } from '../lib/format';
 
 const JOBS_PAGE_SIZE = 20;
 
-const STATUS_META: Record<SyncJob['status'], { label: string; badgeClass: string }> = {
-  pending: { label: '排队中', badgeClass: 'badge-warning' },
-  running: { label: '同步中', badgeClass: 'badge-accent' },
-  completed: { label: '已完成', badgeClass: 'badge-success' },
-  partial_completed: { label: '部分缺章', badgeClass: 'badge-warning' },
-  failed: { label: '失败', badgeClass: 'badge-danger' },
-  cancelled: { label: '已取消', badgeClass: '' },
-  skipped: { label: '已去重跳过', badgeClass: '' },
+const STATUS_BADGE: Record<SyncJob['status'], string> = {
+  pending: 'badge-warning', running: 'badge-accent', completed: 'badge-success',
+  partial_completed: 'badge-warning', failed: 'badge-danger', cancelled: '', skipped: '',
 };
 
 const DUPLICATE_POLICY_OPTIONS: Array<{ value: SyncDuplicatePolicy; label: string }> = [
@@ -84,12 +80,6 @@ const CATALOG_FEED_STATUS_META: Record<
   completed: { label: '已巡完', badgeClass: 'badge-success' },
   error: { label: '异常', badgeClass: 'badge-danger' },
 };
-
-function formatGigabytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '未知';
-  const gb = bytes / (1024 * 1024 * 1024);
-  return `${gb >= 100 ? gb.toFixed(0) : gb.toFixed(1)} GB`;
-}
 
 function parseBatchTextToItems(rawText: string): SyncBatchItemInput[] {
   const items: SyncBatchItemInput[] = [];
@@ -223,8 +213,12 @@ export function SourcesPage() {
     }
   }, []);
 
+  const jobRequest = useRef(0);
+  const summaryRequest = useRef(0);
+
   const loadJobs = useCallback(
     async (silent = false) => {
+      const request = ++jobRequest.current;
       if (!silent) setJobsLoading(true);
       try {
         if (jobTab === 'active') {
@@ -232,6 +226,7 @@ export function SourcesPage() {
             api.listSyncJobs({ status: 'running', page: 1, pageSize: JOBS_PAGE_SIZE }),
             api.listSyncJobs({ status: 'pending', page: 1, pageSize: JOBS_PAGE_SIZE }),
           ]);
+          if (request !== jobRequest.current) return;
           const seen = new Set<string>();
           const merged: SyncJob[] = [];
           for (const item of [...runningRes.items, ...pendingRes.items]) {
@@ -248,30 +243,33 @@ export function SourcesPage() {
             page: jobPage,
             pageSize: JOBS_PAGE_SIZE,
           });
+          if (request !== jobRequest.current) return;
           setJobs(res.items);
           setJobsTotal(res.total);
         }
       } catch {
         // Keep previous list on transient poll failure
       } finally {
-        if (!silent) setJobsLoading(false);
+        if (request === jobRequest.current) setJobsLoading(false);
       }
     },
     [jobTab, jobPage],
   );
 
   const loadCatalogSummary = useCallback(async (silent = false) => {
+    const request = ++summaryRequest.current;
     if (!silent) setCatalogLoading(true);
     try {
       const summary = await api.getCatalogSummary();
+      if (request !== summaryRequest.current) return;
       setCatalogSummary(summary);
       setCatalogError(null);
     } catch (err) {
-      if (!silent) {
+      if (!silent && request === summaryRequest.current) {
         setCatalogError(err instanceof ApiError ? err.message : '暂时无法加载全站书库巡航状态。');
       }
     } finally {
-      if (!silent) setCatalogLoading(false);
+      if (request === summaryRequest.current) setCatalogLoading(false);
     }
   }, []);
 
@@ -287,21 +285,24 @@ export function SourcesPage() {
     void loadJobs();
   }, [loadJobs]);
 
-  const hasActiveJobs = useMemo(
-    () => jobs.some((j) => j.status === 'pending' || j.status === 'running'),
-    [jobs],
-  );
-  const hasActiveCatalogFeeds = (catalogSummary?.activeFeeds ?? 0) > 0;
+  const hasActiveJobs = jobs.some(isJobActive);
+  const busy = hasActiveJobs || Boolean(catalogSummary?.activeFeeds ||
+    catalogSummary?.activeRepairs || catalogSummary?.activeRefreshes);
+  const refresh = useCallback(() => {
+    void loadJobs(true);
+    void loadCatalogSummary(true);
+  }, [loadJobs, loadCatalogSummary]);
 
-  // Auto-poll sync jobs & catalog summary every 2.5s while any job or catalog feed is active
+  // Background maintenance can start while the catalog is idle. Refresh on return to this tab.
   useEffect(() => {
-    if (!hasActiveJobs && !hasActiveCatalogFeeds) return;
-    const timer = window.setInterval(() => {
-      void loadJobs(true);
-      void loadCatalogSummary(true);
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [hasActiveJobs, hasActiveCatalogFeeds, loadJobs, loadCatalogSummary]);
+    const refreshVisible = () => { if (!document.hidden) refresh(); };
+    const timer = window.setInterval(refreshVisible, busy ? 2500 : 30000);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [busy, refresh]);
 
   const toggleSource = (id: string) => {
     setSelectedSourceIds((prev) =>
@@ -422,6 +423,7 @@ export function SourcesPage() {
     try {
       const updated = await api.cancelSyncJob(jobId);
       setJobs((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      refresh();
       notify('已取消同步任务', 'info');
     } catch (err) {
       notify(err instanceof ApiError ? err.message : '取消任务失败', 'error');
@@ -436,7 +438,8 @@ export function SourcesPage() {
     try {
       const updated = await api.retrySyncJob(jobId, { mode });
       setJobs((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      void loadJobs(true);
+      setExpandedFailures((prev) => ({ ...prev, [jobId]: false }));
+      refresh();
       const label =
         mode === 'failed_chapters_only'
           ? '缺章补抓任务'
@@ -451,14 +454,18 @@ export function SourcesPage() {
     }
   };
 
-  const handleToggleFailures = async (jobId: string) => {
+  const handleToggleFailures = async (job: SyncJob) => {
+    const jobId = job.id;
     const nextOpen = !expandedFailures[jobId];
     setExpandedFailures((prev) => ({ ...prev, [jobId]: nextOpen }));
-    if (nextOpen && !jobFailuresMap[jobId]) {
+    if (nextOpen) {
       setLoadingFailuresMap((prev) => ({ ...prev, [jobId]: true }));
       try {
-        const items = await api.listSyncJobFailures(jobId);
-        setJobFailuresMap((prev) => ({ ...prev, [jobId]: items }));
+        // Repair jobs resolve gaps recorded by earlier jobs on the same book.
+        const items = job.repairMissing && job.bookId
+          ? await api.listBookMissingChapters(job.bookId)
+          : await api.listSyncJobFailures(jobId);
+        setJobFailuresMap((prev) => ({ ...prev, [jobId]: items.filter((f) => !f.resolvedAt) }));
       } catch (err) {
         notify(err instanceof ApiError ? err.message : '加载缺章明细失败', 'error');
       } finally {
@@ -468,6 +475,7 @@ export function SourcesPage() {
   };
 
   const handleStartCatalogCrawl = async () => {
+    ++summaryRequest.current;
     setCatalogStarting(true);
     try {
       const summary = await api.startCatalogCrawls({
@@ -489,6 +497,7 @@ export function SourcesPage() {
   };
 
   const handlePauseAllCatalogCrawls = async () => {
+    ++summaryRequest.current;
     setCatalogPausingAll(true);
     try {
       const summary = await api.pauseAllCatalogCrawls();
@@ -854,14 +863,14 @@ export function SourcesPage() {
                     className={`badge ${catalogSummary.activeFeeds > 0 ? 'badge-accent' : ''}`}
                   >
                     {catalogSummary.activeFeeds > 0
-                      ? `巡航中 · ${catalogSummary.activeFeeds} 通道`
+                      ? `已启用 ${catalogSummary.activeFeeds} 个通道`
                       : '未运行'}
                   </span>
+                  {catalogSummary.storageBudgetPaused && (
+                    <span className="badge badge-danger">OSS 达到上限，暂停自动入库</span>
+                  )}
                   {catalogSummary.diskSafetyPaused && (
-                    <span className="badge badge-danger">
-                      <HardDrive size={11} />
-                      <span>磁盘保护已暂停</span>
-                    </span>
+                    <span className="badge badge-danger">磁盘空间不足，暂停自动入库</span>
                   )}
                 </>
               )}
@@ -870,10 +879,10 @@ export function SourcesPage() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => void loadCatalogSummary()}
+                onClick={() => { void loadCatalogSummary(); void loadJobs(true); }}
                 title="刷新巡航状态"
               >
-                <RefreshCw size={14} className={hasActiveCatalogFeeds ? 'spinner' : ''} />
+                <RefreshCw size={14} className={catalogLoading ? 'spinner' : ''} />
                 <span>刷新</span>
               </button>
               <button
@@ -896,16 +905,6 @@ export function SourcesPage() {
                 </div>
               )}
 
-              {catalogSummary?.diskSafetyPaused && (
-                <div className="alert alert-error">
-                  <AlertCircle size={15} />
-                  <span>
-                    磁盘剩余空间不足（当前 {formatGigabytes(catalogSummary.diskFreeBytes)}，安全阈值{' '}
-                    {formatGigabytes(catalogSummary.diskMinFreeBytes)}），系统已自动暂停全站巡航投喂，请清理空间后恢复。
-                  </span>
-                </div>
-              )}
-
               {catalogLoading && !catalogSummary ? (
                 <div
                   style={{
@@ -922,6 +921,7 @@ export function SourcesPage() {
               ) : (
                 catalogSummary && (
                   <>
+                    <LibraryStorage summary={catalogSummary} />
                     <div className="catalog-metrics-grid">
                       <div className="catalog-metric">
                         <span className="catalog-metric-label">已发现源条目</span>
@@ -954,24 +954,6 @@ export function SourcesPage() {
                             <span className="badge badge-danger">
                               失败 {catalogSummary.failedCount.toLocaleString('zh-CN')}
                             </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="catalog-metric">
-                        <span className="catalog-metric-label">磁盘余量</span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <strong
-                            className="catalog-metric-value"
-                            style={
-                              catalogSummary.diskSafetyPaused
-                                ? { color: 'var(--danger)' }
-                                : undefined
-                            }
-                          >
-                            {formatGigabytes(catalogSummary.diskFreeBytes)}
-                          </strong>
-                          {catalogSummary.diskSafetyPaused && (
-                            <span className="badge badge-danger">低于安全阈值</span>
                           )}
                         </div>
                       </div>
@@ -1436,10 +1418,10 @@ export function SourcesPage() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => void loadJobs()}
+                onClick={() => { void loadJobs(); void loadCatalogSummary(true); }}
                 title="刷新队列"
               >
-                <RefreshCw size={14} className={hasActiveJobs ? 'spinner' : ''} />
+                <RefreshCw size={14} className={jobsLoading ? 'spinner' : ''} />
                 <span>刷新</span>
               </button>
             </div>
@@ -1480,8 +1462,7 @@ export function SourcesPage() {
               <>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {jobs.map((job) => {
-                    const meta = STATUS_META[job.status];
-                    const active = job.status === 'pending' || job.status === 'running';
+                    const active = isJobActive(job);
                     const percent =
                       job.totalChapters > 0
                         ? Math.min(100, Math.round((job.fetchedChapters / job.totalChapters) * 100))
@@ -1510,12 +1491,15 @@ export function SourcesPage() {
                               {job.title || job.sourceUrl}
                             </div>
                             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                              {(job.repairMissing || job.autoRefresh) && (
+                                <span className="badge badge-accent" style={{ marginRight: 6 }}>{jobKind(job)}</span>
+                              )}
                               {job.sourceName || job.sourceId || '自定义来源'}
                               {job.author ? ` · ${job.author}` : ''} · {formatRelativeTime(job.updatedAt)}
                             </div>
                           </div>
-                          <span className={`badge ${meta.badgeClass}`} style={{ flexShrink: 0 }}>
-                            {meta.label}
+                          <span className={`badge ${STATUS_BADGE[job.status]}`} style={{ flexShrink: 0 }}>
+                            {jobLabel(job)}
                           </span>
                         </div>
 
@@ -1524,14 +1508,14 @@ export function SourcesPage() {
                             <div className="progress-row">
                               <span>
                                 {job.totalChapters > 0
-                                  ? `已拉取 ${job.fetchedChapters} / ${job.totalChapters} 章`
+                                  ? `${job.repairMissing ? '已补' : '已拉取'} ${job.fetchedChapters} / ${job.totalChapters} 章`
                                   : active
-                                    ? '正在解析目录…'
+                                    ? job.status === 'pending' ? '等待执行' : '正在解析目录…'
                                     : `已拉取 ${job.fetchedChapters} 章`}
                               </span>
                               {job.failedChapters > 0 && (
                                 <span style={{ color: 'var(--danger)' }}>
-                                  失败 {job.failedChapters} 章
+                                  {job.repairMissing ? '仍缺' : '失败'} {job.failedChapters} 章
                                 </span>
                               )}
                             </div>
@@ -1553,8 +1537,8 @@ export function SourcesPage() {
                                 {job.errorCode}
                               </span>
                             )}
-                            {job.nextRetryAt && (
-                              <span>下次重试：{formatDateTime(job.nextRetryAt)}</span>
+                            {job.status === 'pending' && job.nextRetryAt && (
+                              <span>自动重试时间 {formatDateTime(job.nextRetryAt)}</span>
                             )}
                           </div>
                         )}
@@ -1597,7 +1581,7 @@ export function SourcesPage() {
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
-                                onClick={() => void handleToggleFailures(job.id)}
+                                onClick={() => void handleToggleFailures(job)}
                               >
                                 {failuresExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                                 <span>{failuresExpanded ? '收起缺章' : '查看缺章'}</span>
@@ -1613,7 +1597,7 @@ export function SourcesPage() {
                                 ) : (
                                   <RefreshCw size={13} />
                                 )}
-                                <span>补抓缺章</span>
+                                <span>{job.repairMissing ? '重试补章' : '补抓缺章'}</span>
                               </button>
                               {job.bookId && (
                                 <Link to={`/books/${job.bookId}`} className="btn btn-ghost btn-sm">
@@ -1636,7 +1620,7 @@ export function SourcesPage() {
                                 ) : (
                                   <RefreshCw size={13} />
                                 )}
-                                <span>断点续传</span>
+                                <span>{job.repairMissing ? '重试补章' : '断点续传'}</span>
                               </button>
                               <button
                                 type="button"
@@ -1649,7 +1633,7 @@ export function SourcesPage() {
                                 ) : (
                                   <RotateCcw size={13} />
                                 )}
-                                <span>重头再抓</span>
+                                <span>{job.repairMissing ? '重新补章' : '重头再抓'}</span>
                               </button>
                             </>
                           )}
@@ -1673,7 +1657,7 @@ export function SourcesPage() {
                           )}
                         </div>
 
-                        {failuresExpanded && (
+                        {failuresExpanded && job.status === 'partial_completed' && (
                           <div className="failure-drawer">
                             {failuresLoading ? (
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>

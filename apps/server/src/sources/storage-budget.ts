@@ -23,6 +23,10 @@ export async function checkStorageBudget(userId?: string) {
       ? db.select({
           bytes: sql`sum(${ossBytes})`,
           logical: sql`sum(${books.fileSizeBytes})`,
+          s3BookCount: sql`count(*) filter (where ${books.storageDriver} = 's3')`,
+          s3LogicalBytes: sql`sum(${books.fileSizeBytes}) filter (where ${books.storageDriver} = 's3')`,
+          missingBooks: sql`count(*) filter (where ${books.missingChapterCount} > 0)`,
+          missingChapters: sql`sum(${books.missingChapterCount})`,
         }).from(books).where(eq(books.userId, userId))
       : undefined,
   ]);
@@ -30,6 +34,12 @@ export async function checkStorageBudget(userId?: string) {
   return {
     storageBudgetPaused: storageLimitReached(Number(total?.[0]?.bytes ?? 0), storageLimitBytes),
     storageLimitBytes,
+    storageDriver: config.BOOK_STORAGE_DRIVER,
+    cacheMaxBytes: Math.floor(config.BOOK_CACHE_MAX_GB * 1024 ** 3),
+    s3BookCount: Number(usage?.[0]?.s3BookCount ?? 0),
+    s3LogicalBytes: Number(usage?.[0]?.s3LogicalBytes ?? 0),
+    missingBooks: Number(usage?.[0]?.missingBooks ?? 0),
+    missingChapters: Number(usage?.[0]?.missingChapters ?? 0),
     storageUsedBytes: Number(usage?.[0]?.bytes ?? 0),
     libraryLogicalBytes: Number(usage?.[0]?.logical ?? 0),
   };

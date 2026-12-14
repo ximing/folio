@@ -83,6 +83,7 @@ export const envSchema = z.object({
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(8),
   SOURCE_PROXY_URL: optionalUrl,
   SYNC_AUTO_REFRESH_ENABLED: boolEnum.default('false'),
+  SYNC_AUTO_REPAIR_ENABLED: boolEnum.default('false'),
   SYNC_AUTO_REFRESH_INTERVAL_MS: z.coerce.number().int().min(10000).max(3600000).default(60000),
   SYNC_AUTO_REFRESH_BATCH_SIZE: z.coerce.number().int().min(1).max(32).default(4),
   SYNC_DEFAULT_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),

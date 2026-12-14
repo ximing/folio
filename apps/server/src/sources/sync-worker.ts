@@ -53,6 +53,8 @@ import {
   reconcileCatalogEntryForJob,
   resolveConsensusCategory,
 } from './catalog.service.js';
+import { repairBook } from './repair-book.js';
+import type { fetchRepairs } from './repair-fetch.js';
 import { loadAvailableSources, resolveSourceForJob } from './sources.service.js';
 import { toSyncJobDto } from './sync-jobs.service.js';
 
@@ -167,6 +169,7 @@ export interface SyncWorkerLogger {
 export interface ProcessOneSyncJobOptions {
   downloadBookFn?: typeof downloadBook;
   fetchBookTocFn?: typeof fetchBookToc;
+  fetchRepairsFn?: typeof fetchRepairs;
   customSourcesDir?: string;
   signal?: AbortSignal;
   progressThrottleMs?: number;
@@ -294,7 +297,7 @@ async function safeReconcileCatalogEntry(
   row: SyncJobRow | undefined | null,
   logger?: SyncWorkerLogger,
 ): Promise<void> {
-  if (!row) return;
+  if (!row || row.repairMissing) return;
   if (
     row.status !== 'completed' &&
     row.status !== 'partial_completed' &&
@@ -727,14 +730,14 @@ export async function processOneSyncJob(
 
   try {
     // ON DELETE SET NULL must never turn a refresh back into a new import.
-    if (job.targeted && !job.bookId) return await skipRefresh('目标书籍已删除');
+    if ((job.targeted || job.repairMissing) && !job.bookId) return await skipRefresh('目标书籍已删除');
     let targetBook: BookRow | undefined;
     if (job.bookId) {
       [targetBook] = await db.select().from(books).where(and(
         eq(books.userId, job.userId), eq(books.id, job.bookId),
       ));
       if (!targetBook) return await skipRefresh('目标书籍已删除');
-      if (job.autoRefresh && (job.sourceUrl !== targetBook.sourceUrl || job.sourceId !== targetBook.sourceId)) {
+      if ((job.autoRefresh || job.repairMissing) && (job.sourceUrl !== targetBook.sourceUrl || job.sourceId !== targetBook.sourceId)) {
         return await skipRefresh('目标书源已变更');
       }
     }
@@ -749,6 +752,19 @@ export async function processOneSyncJob(
     acquiredRateLimitKey = rateLimitKey;
     acquireRateLimitGroup(rateLimitKey);
     const proxy = source.proxyRequired ? config.SOURCE_PROXY_URL : undefined;
+
+    if (job.repairMissing) {
+      if (!targetBook?.missingChapterCount) return await skipRefresh('书籍已无缺章');
+      const count = targetBook.missingChapterCount;
+      const report = (fetched: number, attempted: number) => onProgress({
+        status: 'downloading', totalChapters: count, completedChapters: attempted,
+        fetchedChapters: fetched, failedChapters: attempted - fetched,
+        currentChapterIndex: attempted, currentChapterTitle: '',
+      });
+      await report(0, 0);
+      const repaired = await repairBook(job, targetBook, jobController.signal, report, opts.fetchRepairsFn);
+      return toSyncJobDto(repaired);
+    }
 
     const existingChapters = await loadSyncChapters(job.id);
     let prefetchedToc: BookTocResult | undefined;
@@ -1297,6 +1313,9 @@ export async function processOneSyncJob(
       return toSyncJobDto(deferredRow ?? latest ?? job);
     }
 
+    if (job.repairMissing && err instanceof AppError && err.code === 'REPAIR_UNSAFE') {
+      return await skipRefresh(err.message);
+    }
     if (err instanceof AppError && job.bookId &&
         (err.code === 'BOOK_NOT_FOUND' || (err.code === 'BOOK_CHANGED' && job.autoRefresh))) {
       return await skipRefresh('目标书籍已删除或版本已变更');

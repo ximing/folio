@@ -3,10 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { config } from '../config.js';
 import { setDb } from '../db/index.js';
-import { books, readingProgress, syncJobs, users, type NewBookRow } from '../db/schema.js';
+import {
+  books, readingProgress, syncJobChapterFailures as holes, syncJobs, users, type NewBookRow,
+} from '../db/schema.js';
 import { closeIsolatedDb, createIsolatedDb, dropIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
 import { claimNextPendingSyncJob } from './sync-worker.js';
 import { runAutoRefreshTick } from './auto-refresh.js';
+import { getCatalogSummary } from './catalog.service.js';
 import { createSyncJob, retrySyncJob } from './sync-jobs.service.js';
 
 const now = new Date('2026-01-01T00:00:00.000Z');
@@ -28,6 +31,7 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
   });
 
   beforeEach(async () => {
+    config.SYNC_AUTO_REPAIR_ENABLED = false;
     config.SYNC_AUTO_REFRESH_ENABLED = true;
     config.SYNC_AUTO_REFRESH_BATCH_SIZE = 4;
     config.CATALOG_MAX_STORAGE_GB = undefined;
@@ -130,5 +134,87 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
     ]);
     await iso.db.update(syncJobs).set({ status: 'skipped' });
     await expect(retrySyncJob(userId, job.id, { mode: 'resume' })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('repairs immediately, including completed books, then waits six hours and honors both brakes', async () => {
+    config.SYNC_AUTO_REFRESH_ENABLED = false;
+    const id = await addBook({
+      serialStatus: 'completed', lastSyncedAt: now, missingChapterCount: 2,
+      storageDriver: 's3', storedSizeBytes: 300, fileSizeBytes: 800,
+    });
+    await addBook();
+    expect(await runAutoRefreshTick(tick)).toBe(0);
+    config.SYNC_AUTO_REPAIR_ENABLED = true;
+    config.CATALOG_MAX_STORAGE_GB = 300 / 1024 ** 3;
+    expect(await runAutoRefreshTick(tick)).toBe(0);
+    config.CATALOG_MAX_STORAGE_GB = undefined;
+    expect(await runAutoRefreshTick({ ...tick, diskCheckFn: async () => ({
+      freeBytes: 1, minFreeBytes: 10, lowSpace: true,
+    }) })).toBe(0);
+    await Promise.all([runAutoRefreshTick(tick), runAutoRefreshTick(tick)]);
+    expect(await iso.db.select().from(syncJobs)).toMatchObject([{
+      bookId: id, targeted: true, autoRefresh: true, repairMissing: true, status: 'pending',
+    }]);
+    expect(await getCatalogSummary(userId, tick)).toMatchObject({
+      storageDriver: config.BOOK_STORAGE_DRIVER, cacheMaxBytes: config.BOOK_CACHE_MAX_GB * 1024 ** 3,
+      autoRefreshEnabled: false, autoRepairEnabled: true, missingBooks: 1, missingChapters: 2,
+      activeRepairs: 1, activeRefreshes: 0, s3BookCount: 1, s3LogicalBytes: 800, storageUsedBytes: 300,
+    });
+    expect(await getCatalogSummary(randomUUID(), tick)).toMatchObject({
+      missingBooks: 0, missingChapters: 0, activeRepairs: 0, activeRefreshes: 0,
+      s3BookCount: 0, s3LogicalBytes: 0, storageUsedBytes: 0,
+    });
+    expect(await runAutoRefreshTick({ ...tick, now: ago(-6) })).toBe(0);
+    await iso.db.update(syncJobs).set({ status: 'partial_completed' });
+    expect(await runAutoRefreshTick({ ...tick, now: ago(-5) })).toBe(0);
+    expect(await runAutoRefreshTick({ ...tick, now: ago(-6) })).toBe(1);
+  });
+
+  it('restricts manual repairs to an owned incomplete book and its original source', async () => {
+    const id = await addBook({ missingChapterCount: 1 });
+    const complete = await addBook();
+    const input = {
+      bookId: id, sourceId: 'bqg-info', url: `https://www.bqg.info/book/${id}/`, repairMissing: true,
+    };
+    await expect(createSyncJob(randomUUID(), input)).rejects.toMatchObject({ status: 404 });
+    await expect(createSyncJob(userId, { ...input, bookId: undefined })).rejects.toMatchObject({ status: 400 });
+    await expect(createSyncJob(userId, { ...input, url: input.url + 'other' })).rejects.toMatchObject({ status: 409 });
+    await expect(createSyncJob(userId, {
+      ...input, bookId: complete, url: `https://www.bqg.info/book/${complete}/`,
+    })).rejects.toMatchObject({ status: 409 });
+    const job = await createSyncJob(userId, input);
+    expect(job).toMatchObject({ bookId: id, repairMissing: true, autoRefresh: false });
+    expect((await createSyncJob(userId, input)).id).toBe(job.id);
+    await iso.db.update(syncJobs).set({ status: 'partial_completed' });
+    await expect(retrySyncJob(userId, job.id, { mode: 'resume', url: input.url + 'other' }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(await retrySyncJob(userId, job.id, { mode: 'resume' })).toMatchObject({
+      repairMissing: true, autoRefresh: false, status: 'pending',
+    });
+    await iso.db.delete(books).where(eq(books.id, id));
+    expect(await iso.db.select().from(syncJobs)).toMatchObject([{
+      targeted: true, bookId: null, repairMissing: true,
+    }]);
+  });
+
+  it('preserves linked gap positions through a full retry and blocks concurrent repair jobs', async () => {
+    const bookId = await addBook({ missingChapterCount: 1 });
+    const input = { bookId, sourceId: 'bqg-info', url: `https://www.bqg.info/book/${bookId}/` };
+    const original = await createSyncJob(userId, input);
+    await iso.db.update(syncJobs).set({ status: 'partial_completed' });
+    const gap = {
+      jobId: original.id, userId, chapterTitle: '第一章', chapterUrl: input.url + '1',
+      errorMessage: 'missing', isPermanent: true,
+    };
+    await iso.db.insert(holes).values([
+      { ...gap, bookId, chapterIndex: 0 }, { ...gap, bookId: null, chapterIndex: 1 },
+    ]);
+    const repair = await createSyncJob(userId, { ...input, repairMissing: true });
+    await expect(retrySyncJob(userId, original.id, { mode: 'full' })).rejects.toMatchObject({ status: 409 });
+    await iso.db.update(syncJobs).set({ status: 'failed' }).where(eq(syncJobs.id, repair.id));
+    expect(await retrySyncJob(userId, original.id, { mode: 'full' })).toMatchObject({ status: 'pending' });
+    expect(await iso.db.select().from(holes)).toMatchObject([{
+      bookId, chapterIndex: 0, isPermanent: false, resolvedAt: null,
+    }]);
   });
 });

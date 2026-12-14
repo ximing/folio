@@ -20,7 +20,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { AppShell } from '../components/AppShell';
 import { BookCover } from '../components/BookCover';
 import { ApiError, api } from '../lib/api';
@@ -64,7 +64,14 @@ export function ShelfPage() {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilterValue>('');
   const [serialStatus, setSerialStatus] = useState<'' | BookSerialStatus>('');
-  const [onlyMissingChapters, setOnlyMissingChapters] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const onlyMissingChapters = searchParams.get('missing') === '1';
+  const setOnlyMissingChapters = (enabled: boolean) => {
+    const params = new URLSearchParams(searchParams);
+    if (enabled) params.set('missing', '1');
+    else params.delete('missing');
+    setSearchParams(params, { replace: true });
+  };
   const [sort, setSort] = useState<BookSort>('updated_desc');
   const [offset, setOffset] = useState(0);
 
@@ -402,7 +409,7 @@ export function ShelfPage() {
             aria-pressed={onlyMissingChapters}
             onClick={() => {
               setOffset(0);
-              setOnlyMissingChapters((prev) => !prev);
+              setOnlyMissingChapters(!onlyMissingChapters);
             }}
           >
             <AlertTriangle size={12} />

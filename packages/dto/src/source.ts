@@ -85,6 +85,7 @@ export const syncJobErrorCodeSchema = z.enum([
 export type SyncJobErrorCode = z.infer<typeof syncJobErrorCodeSchema>;
 
 export const createSyncJobInputSchema = z.object({
+  repairMissing: z.boolean().optional(),
   sourceId: z.string().trim().min(1).max(64).optional(),
   url: z.string().trim().url().max(1000),
   title: z.string().trim().min(1).max(200).optional(),
@@ -100,6 +101,8 @@ export const createSyncJobInputSchema = z.object({
 export type CreateSyncJobInput = z.infer<typeof createSyncJobInputSchema>;
 
 export const syncJobSchema = z.object({
+  repairMissing: z.boolean().default(false),
+  autoRefresh: z.boolean().default(false),
   id: z.string().uuid(),
   userId: z.string().uuid(),
   bookId: z.string().uuid().nullable(),
@@ -301,6 +304,16 @@ export const catalogSummarySchema = z.object({
   diskMinFreeBytes: z.number().nonnegative(),
   diskSafetyPaused: z.boolean(),
   storageBudgetPaused: z.boolean().default(false),
+  storageDriver: z.enum(['local', 's3']).default('local'),
+  cacheMaxBytes: z.number().nonnegative().default(0),
+  autoRefreshEnabled: z.boolean().default(false),
+  autoRepairEnabled: z.boolean().default(false),
+  missingBooks: z.number().int().nonnegative().default(0),
+  missingChapters: z.number().int().nonnegative().default(0),
+  activeRepairs: z.number().int().nonnegative().default(0),
+  activeRefreshes: z.number().int().nonnegative().default(0),
+  s3BookCount: z.number().int().nonnegative().default(0),
+  s3LogicalBytes: z.number().nonnegative().default(0),
   // Only expose the caller's own bytes. The budget applies across all users.
   storageUsedBytes: z.number().nonnegative().default(0),
   storageLimitBytes: z.number().nonnegative().nullable().default(null),

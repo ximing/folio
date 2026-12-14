@@ -65,6 +65,7 @@ async function runWorker(): Promise<void> {
     pollMs: config.WORKER_POLL_MS,
     concurrency,
     autoRefresh: config.SYNC_AUTO_REFRESH_ENABLED,
+    autoRepair: config.SYNC_AUTO_REPAIR_ENABLED,
     catalogIntervalMs: config.CATALOG_CRAWL_INTERVAL_MS,
   });
 
@@ -149,7 +150,7 @@ async function runWorker(): Promise<void> {
   };
 
   const runAutoRefreshLoop = async (): Promise<void> => {
-    while (config.SYNC_AUTO_REFRESH_ENABLED && !shuttingDown) {
+    while ((config.SYNC_AUTO_REFRESH_ENABLED || config.SYNC_AUTO_REPAIR_ENABLED) && !shuttingDown) {
       try {
         const queued = await runAutoRefreshTick({ signal: idleController.signal });
         if (queued) logger.info?.('scheduled book updates', { queued });

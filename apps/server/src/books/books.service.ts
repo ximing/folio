@@ -1407,7 +1407,8 @@ export async function upsertReadingProgress(
     throw AppError.of(400, 'VALIDATION_ERROR');
   }
   const now = new Date();
-  const [row] = await getDb()
+  const db = getDb();
+  const write = (tx: Pick<typeof db, 'insert'>) => tx
     .insert(readingProgress)
     .values({
       userId,
@@ -1426,6 +1427,16 @@ export async function upsertReadingProgress(
     })
     .returning();
 
+  // Repair shifts dense chapter indices. Lock book before progress (the
+  // publisher uses the same order) and refuse a stale index after a switch.
+  const [row] = book.missingChapterCount > 0
+    ? await db.transaction(async (tx) => {
+        const [current] = await tx.select({ id: books.id }).from(books)
+          .where(revisionMatches(book)).for('share');
+        if (!current) throw revisionConflict();
+        return write(tx);
+      })
+    : await write(db);
   const dto = toReadingProgressDto(row);
   if (!dto) throw AppError.of(500, 'INTERNAL_ERROR');
   return dto;
