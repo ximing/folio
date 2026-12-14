@@ -300,6 +300,11 @@ export const catalogSummarySchema = z.object({
   diskFreeBytes: z.number().nonnegative().nullable(),
   diskMinFreeBytes: z.number().nonnegative(),
   diskSafetyPaused: z.boolean(),
+  storageBudgetPaused: z.boolean().default(false),
+  // Only expose the caller's own bytes. The budget applies across all users.
+  storageUsedBytes: z.number().nonnegative().default(0),
+  storageLimitBytes: z.number().nonnegative().nullable().default(null),
+  libraryLogicalBytes: z.number().nonnegative().default(0),
   activeFeeds: z.number().int().nonnegative(),
   feeds: z.array(catalogCrawlStateSchema),
 });

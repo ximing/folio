@@ -38,7 +38,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { config } from '../config.js';
 import { setDb } from '../db/index.js';
-import { books, catalogEntries, syncJobs } from '../db/schema.js';
+import { bookChapters, books, catalogEntries, syncJobs } from '../db/schema.js';
 import { loadSyncChapters } from '../storage/sync-cache.js';
 import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
 import { reconcileAutoSyncedCategories } from './catalog.service.js';
@@ -389,6 +389,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
 
     // User A can immediately inspect book detail (with sources, category, serialStatus), chapters, and search
     const syncedBookId = processed1!.bookId!;
+    expect(await iso.db.select().from(bookChapters).where(eq(bookChapters.bookId, syncedBookId))).toEqual([]);
     const bookRes = await app.inject({
       method: 'GET',
       url: `/api/books/${syncedBookId}`,
@@ -499,6 +500,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(processedResync?.status).toBe('completed');
     expect(processedResync?.bookId).toBe(syncedBookId);
     expect(processedResync?.totalChapters).toBe(3);
+    expect(await iso.db.select().from(bookChapters).where(eq(bookChapters.bookId, syncedBookId))).toEqual([]);
 
     const updatedBookRes = await app.inject({
       method: 'GET',

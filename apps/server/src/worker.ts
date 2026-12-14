@@ -1,3 +1,4 @@
+import { runBlobCleanup } from './storage/blob-cleanup.js';
 import { config } from './config.js';
 import { pool } from './db/index.js';
 import { runCatalogTick } from './sources/catalog-crawler.js';
@@ -134,6 +135,17 @@ async function runWorker(): Promise<void> {
     }
   };
 
+  const runCleanupLoop = async (): Promise<void> => {
+    while (!shuttingDown) {
+      try {
+        await runBlobCleanup();
+      } catch {
+        logger.warn?.('book cleanup queue unavailable');
+      }
+      await sleepAbortable(30000, idleController.signal);
+    }
+  };
+
   const runCatalogLoop = async (): Promise<void> => {
     while (!shuttingDown) {
       try {
@@ -170,6 +182,7 @@ async function runWorker(): Promise<void> {
     await Promise.all([
       ...Array.from({ length: concurrency }, (_, idx) => runSlot(idx)),
       runCatalogLoop(),
+      runCleanupLoop(),
     ]);
   } finally {
     await pool.end();

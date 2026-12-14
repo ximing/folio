@@ -252,6 +252,9 @@ function classifySyncError(err: unknown): ClassifiedError {
   }
 
   if (err instanceof AppError) {
+    if (err.code === 'BOOK_CHANGED') {
+      return { code: 'unknown', message, snippet: null, retryable: true };
+    }
     if (err.code === 'BOOK_EMPTY') {
       return { code: 'empty_content', message, snippet: null, retryable: false };
     }

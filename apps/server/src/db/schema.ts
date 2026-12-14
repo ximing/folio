@@ -83,6 +83,9 @@ export const books = pgTable(
     format: varchar('format', { length: 16 }).notNull().default('txt'),
     visibility: varchar('visibility', { length: 16 }).notNull().default('private'),
     fileRelPath: varchar('file_rel_path', { length: 512 }).notNull(),
+    storageDriver: varchar('storage_driver', { length: 16, enum: ['local', 's3'] }).notNull().default('local'),
+    storageEncoding: varchar('storage_encoding', { length: 16, enum: ['plain', 'gzip'] }).notNull().default('plain'),
+    storedSizeBytes: bigint('stored_size_bytes', { mode: 'number' }).notNull().default(0),
     originalFilename: varchar('original_filename', { length: 255 }),
     fileSizeBytes: bigint('file_size_bytes', { mode: 'number' }).notNull().default(0),
     wordCount: integer('word_count').notNull().default(0),
@@ -115,6 +118,23 @@ export const books = pgTable(
 
 export type BookRow = typeof books.$inferSelect;
 export type NewBookRow = typeof books.$inferInsert;
+
+// A retired revision must stay addressable even after the book or user is removed.
+export const bookBlobCleanup = pgTable(
+  'book_blob_cleanup',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    bookId: uuid('book_id').notNull(),
+    storageDriver: varchar('storage_driver', { length: 16, enum: ['local', 's3'] }).notNull(),
+    fileRelPath: varchar('file_rel_path', { length: 512 }).notNull(),
+    runAfter: timestamp('run_after', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('book_blob_cleanup_run_after_idx').on(t.runAfter),
+    index('book_blob_cleanup_book_id_idx').on(t.bookId),
+  ],
+);
 
 export const bookSources = pgTable(
   'book_sources',

@@ -12,17 +12,21 @@ import type {
 } from '@folio/dto';
 import { assembleTxtWithChapters } from '@folio/source-engine';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import iconv from 'iconv-lite';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
 import { config } from '../config.js';
 import { setDb } from '../db/index.js';
+import { bookBlobCleanup, bookChapters, books } from '../db/schema.js';
+import * as store from '../storage/book-store.js';
+import { runBlobCleanup } from '../storage/blob-cleanup.js';
 import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
-import { ingestNormalizedBook } from './books.service.js';
+import { getBookChapter, ingestNormalizedBook } from './books.service.js';
 
 const isoCtx = inject('isolatedDb');
 const runDb = isoCtx.available ? describe : describe.skip;
@@ -68,6 +72,21 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
   let tokenA: string;
   let userAId: string;
   let tokenB: string;
+
+  async function localPath(bookId: string) {
+    const [row] = await iso.db.select().from(books).where(eq(books.id, bookId));
+    expect(row).toMatchObject({
+      storageDriver: 'local',
+      storageEncoding: 'plain',
+      storedSizeBytes: row!.fileSizeBytes,
+    });
+    const file = path.join(tempDataDir, row!.fileRelPath);
+    const index = JSON.parse(await readFile(path.join(path.dirname(file), 'chapters.json'), 'utf8'));
+    expect(index.v).toBe(1);
+    expect(index.chapters).toHaveLength(row!.chapterCount);
+    expect(await iso.db.select().from(bookChapters).where(eq(bookChapters.bookId, bookId))).toEqual([]);
+    return file;
+  }
 
   beforeAll(async () => {
     iso = connectIsolatedDb(isoCtx.schemaName!);
@@ -141,6 +160,8 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     expect(book1.author).toBe('耳根');
     expect(book1.chapterCount).toBe(3);
     expect(book1.tags.sort()).toEqual(['修仙', '玄幻'].sort());
+
+    const initialPath = await localPath(book1.id);
 
     // 2. Duplicate upload with default onDuplicate=error -> 409 DUPLICATE_BOOK
     const dupErr = await app.inject({
@@ -390,6 +411,7 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     });
     expect(synced.chapterCount).toBe(2);
     expect(synced.lastSyncedAt).toBeTruthy();
+    const syncPath = await localPath(synced.id);
 
     const resynced = await ingestNormalizedBook({
       userId: userAId,
@@ -401,9 +423,11 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     });
     expect(resynced.id).toBe(synced.id);
     expect(resynced.chapterCount).toBe(3);
+    expect(await localPath(resynced.id)).not.toBe(syncPath);
 
     // 13. DELETE removes DB row and local disk file
-    const diskPath = path.join(tempDataDir, 'books', userAId, book1.id, 'book.txt');
+    const diskPath = await localPath(book1.id);
+    expect(diskPath).not.toBe(initialPath);
     expect(existsSync(diskPath)).toBe(true);
 
     const delRes = await app.inject({
@@ -413,6 +437,75 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     });
     expect(delRes.statusCode).toBe(204);
     expect(existsSync(diskPath)).toBe(false);
+  });
+
+  it('reads legacy PG chapters and retires them on the first replacement', async () => {
+    const utf8Content = '旧书唯一正文，来自历史书库。';
+    const book = await ingestNormalizedBook({ userId: userAId, utf8Content });
+    const current = await localPath(book.id);
+    const fileRelPath = `books/${userAId}/${book.id}/book.txt`;
+    await rename(current, path.join(tempDataDir, fileRelPath));
+    await iso.db.update(books).set({ fileRelPath, storedSizeBytes: 0 }).where(eq(books.id, book.id));
+    const chapter = {
+      chapterIndex: 0, title: '旧标题', byteOffset: 0, byteLength: Buffer.byteLength(utf8Content),
+      wordCount: book.wordCount,
+    };
+    await iso.db.insert(bookChapters).values({ ...chapter, bookId: book.id });
+    expect(await getBookChapter(userAId, book.id, 0)).toMatchObject({
+      title: chapter.title, content: utf8Content,
+    });
+    const replacement = await ingestNormalizedBook({
+      userId: userAId,
+      existingBookId: book.id,
+      utf8Content,
+      explicitChapters: [{ ...chapter, title: '新标题' }],
+    });
+    expect(replacement.contentSha256).toBe(book.contentSha256);
+    await localPath(book.id);
+    expect((await getBookChapter(userAId, book.id, 0)).title).toBe('新标题');
+  });
+
+  it('keeps the previous revision readable when the database rejects replacement', async () => {
+    const utf8Content = '这段正文不应被回滚的更新覆盖。';
+    const book = await ingestNormalizedBook({ userId: userAId, utf8Content });
+    const previous = await localPath(book.id);
+    await expect(ingestNormalizedBook({
+      userId: userAId,
+      existingBookId: book.id,
+      utf8Content: '未发布的正文。',
+      sourceId: 'x'.repeat(65), // exceeds varchar(64) after the blobs have been written
+    })).rejects.toThrow();
+    expect(await localPath(book.id)).toBe(previous);
+    expect((await getBookChapter(userAId, book.id, 0)).content).toBe(utf8Content);
+    const pending = await iso.db.select().from(bookBlobCleanup).where(eq(bookBlobCleanup.bookId, book.id));
+    expect(pending).toHaveLength(1);
+    expect(path.join(tempDataDir, pending[0]!.fileRelPath)).not.toBe(previous);
+  });
+
+  it('rejects a stale writer and cleans up only unpublished or retired revisions', async () => {
+    const book = await ingestNormalizedBook({ userId: userAId, utf8Content: '最初的章节。' });
+    const target = { userId: userAId, existingBookId: book.id };
+    const winner = '先完成的更新。';
+    const write = store.writeBookBlobs;
+    const slow = vi.spyOn(store, 'writeBookBlobs').mockImplementationOnce(async (input) => {
+      const staged = await write(input);
+      await ingestNormalizedBook({ ...target, utf8Content: winner });
+      return staged;
+    });
+    try {
+      await expect(ingestNormalizedBook({ ...target, utf8Content: '已经过时的章节。' }))
+        .rejects.toMatchObject({ code: 'BOOK_CHANGED', status: 409 });
+    } finally {
+      slow.mockRestore();
+    }
+    const cleanup = await iso.db.update(bookBlobCleanup).set({ runAfter: new Date(0) })
+      .where(eq(bookBlobCleanup.bookId, book.id)).returning();
+    expect(cleanup).toHaveLength(2);
+    for (const job of cleanup) {
+      await runBlobCleanup(job.id);
+      expect(existsSync(path.join(tempDataDir, job.fileRelPath))).toBe(false);
+    }
+    expect((await getBookChapter(userAId, book.id, 0)).content).toBe(winner);
   });
 
   it('uses explicitChapters verbatim in ingestNormalizedBook without regex re-splitting inner fake headings', async () => {
@@ -591,7 +684,7 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     });
     expect(dupLonger.id).not.toBe(dupShorter.id);
 
-    const dupShorterDiskPath = path.join(tempDataDir, 'books', userAId, dupShorter.id, 'book.txt');
+    const dupShorterDiskPath = await localPath(dupShorter.id);
     expect(existsSync(dupShorterDiskPath)).toBe(true);
 
     // 5. Call POST /api/books/dedup -> keeps dupLonger (3 chapters, 0 missing) and removes dupShorter

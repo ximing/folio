@@ -19,6 +19,7 @@ import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import { books, catalogCrawlStates, catalogEntries, syncJobs } from '../db/schema.js';
 import { AppError } from '../errors.js';
+import { checkStorageBudget } from './storage-budget.js';
 import { checkDataDirDiskSpace } from '../storage/disk.js';
 import { loadAvailableSources } from './sources.service.js';
 import { createSyncJob } from './sync-jobs.service.js';
@@ -63,6 +64,7 @@ export interface CatalogTickResult {
   jobsEnqueued: number;
   entriesSkippedAsDuplicate: number;
   diskSafetyPaused: boolean;
+  storageBudgetPaused: boolean;
 }
 
 export async function runCatalogTick(
@@ -74,6 +76,7 @@ export async function runCatalogTick(
     jobsEnqueued: 0,
     entriesSkippedAsDuplicate: 0,
     diskSafetyPaused: false,
+    storageBudgetPaused: false,
   };
 
   if (opts?.signal?.aborted) {
@@ -290,15 +293,21 @@ export async function runCatalogTick(
   // =========================================================================
   // Step B — Cross-Source Deduplicated Auto-Feeder
   // =========================================================================
-  const diskCheck = await diskCheckFn();
+  const [diskCheck, budget] = await Promise.all([diskCheckFn(), checkStorageBudget()]);
+  result.storageBudgetPaused = budget.storageBudgetPaused;
+  if (budget.storageBudgetPaused) {
+    opts?.logger?.warn?.('catalog auto-feeder paused at OSS storage limit', {
+      storageLimitBytes: budget.storageLimitBytes,
+    });
+  }
   if (diskCheck.lowSpace) {
     result.diskSafetyPaused = true;
     opts?.logger?.warn?.('catalog auto-feeder paused due to low disk space', {
       freeBytes: diskCheck.freeBytes,
       minFreeBytes: diskCheck.minFreeBytes,
     });
-    return result;
   }
+  if (result.diskSafetyPaused || result.storageBudgetPaused) return result;
 
   const autoEnqueuePairs = await db
     .select({

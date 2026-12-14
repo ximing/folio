@@ -22,7 +22,7 @@ import { buildApp } from '../app.js';
 import { ingestNormalizedBook } from '../books/books.service.js';
 import { config } from '../config.js';
 import { setDb } from '../db/index.js';
-import { bookSources, catalogCrawlStates, catalogEntries, syncJobs } from '../db/schema.js';
+import { books, bookSources, catalogCrawlStates, catalogEntries, syncJobs } from '../db/schema.js';
 import { checkDataDirDiskSpace } from '../storage/disk.js';
 import {
   closeIsolatedDb,
@@ -30,6 +30,7 @@ import {
   dropIsolatedDb,
   type IsolatedDb,
 } from '../testkit/isolated-db.js';
+import { storageLimitReached } from './storage-budget.js';
 import { runCatalogTick } from './catalog-crawler.js';
 import { getCatalogSummary, reconcileCatalogEntryForJob } from './catalog.service.js';
 
@@ -67,6 +68,13 @@ function makeCatalogItem(
     latestChapter: input.latestChapter ?? null,
   };
 }
+
+it('pauses exactly at the storage limit and supports disabled limits', () => {
+  expect(storageLimitReached(10, null)).toBe(false);
+  expect(storageLimitReached(9, 10)).toBe(false);
+  expect(storageLimitReached(10, 10)).toBe(true);
+  expect(storageLimitReached(11, 10)).toBe(true);
+});
 
 describe('disk space safety guard (unit)', () => {
   it('checks real directory disk space and flags lowSpace when threshold exceeds free space', async () => {
@@ -568,6 +576,35 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     expect(backupLinks).toHaveLength(1);
     expect(backupLinks[0]?.isPrimary).toBe(false);
     expect(backupLinks[0]?.sourceUrl).toBe('https://www.d8zw.com/book/9001/');
+  });
+
+  it('counts live OSS bytes globally but keeps usage per user and disk checks independent', async () => {
+    const { userId } = await registerTestUser('budget-a');
+    const { userId: other } = await registerTestUser('budget-b');
+    const base = { title: 'budget', fileRelPath: 'unused', contentSha256: 'a'.repeat(64) };
+    await iso.db.insert(books).values([
+      { ...base, userId, fileSizeBytes: 900 },
+      { ...base, userId, storageDriver: 's3', fileSizeBytes: 400, storedSizeBytes: 90 },
+      { ...base, userId: other, storageDriver: 's3', fileSizeBytes: 10 },
+    ]);
+    const prev = config.CATALOG_MAX_STORAGE_GB;
+    const diskCheckFn = async () => ({ freeBytes: 200, minFreeBytes: 100, lowSpace: false });
+    try {
+      config.CATALOG_MAX_STORAGE_GB = 100 / 1024 ** 3;
+      expect(await getCatalogSummary(userId, { diskCheckFn })).toMatchObject({
+        storageBudgetPaused: true, storageUsedBytes: 90, storageLimitBytes: 100,
+        libraryLogicalBytes: 1300, diskSafetyPaused: false,
+      });
+      expect(await runCatalogTick({ diskCheckFn })).toMatchObject({
+        storageBudgetPaused: true, jobsEnqueued: 0, diskSafetyPaused: false,
+      });
+      await iso.db.delete(books).where(eq(books.userId, other));
+      expect((await runCatalogTick({ diskCheckFn })).storageBudgetPaused).toBe(false);
+    } finally {
+      config.CATALOG_MAX_STORAGE_GB = prev;
+      await iso.db.delete(books).where(eq(books.userId, userId));
+      await iso.db.delete(books).where(eq(books.userId, other));
+    }
   });
 
   it('pauses auto-feeding and flags diskSafetyPaused when disk space is below threshold', async () => {

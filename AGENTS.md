@@ -19,8 +19,9 @@ Claude 的同文根指令在 `CLAUDE.md`。改全局规则、命令或子系统�
 - **ESM 导入**：TypeScript 相对导入一律带 `.js` 后缀。
 - **契约先行**：前后端与 CLI 共享类型均从 `@folio/dto` 导入；修改 API 先改 `packages/dto` 并重新构建。
 - **数据库迁移**：改表结构必须走 `apps/server/src/db/schema.ts` → `pnpm --filter @folio/server migrate:generate` → `pnpm --filter @folio/server migrate`，禁止手改数据库。
-- **数据与存储边界**：书本 TXT 存在 `DATA_DIR/books/<userId>/<bookId>/book.txt`（原子写与路径安全校验），封面走 S3（`ATTACHMENT_S3_*`）。
-- **测试隔离**：测试只加载 `apps/server/.env.test`（`folio_test` + `folio-test` + `aimo-plus-test`），绝不混用开发或生产环境凭证。
+- **正文和目录** 统一使用 `apps/server/src/storage/book-store.ts`。新版本写入独立 UUID 目录，按 `books.storage_driver` 和 `file_rel_path` 混合读取本地明文及 S3 gzip 对象。旧书缺少本地目录时回退 `book_chapters`，新入库和替换不写章节行。S3 读缓存位于 `DATA_DIR/book-cache`。
+- **存储配置** 正文使用 `BOOK_S3_*`，OSS 使用 virtual-hosted style。封面独立使用 `ATTACHMENT_S3_*`。禁止提交私有桶名和凭证。
+- **测试隔离** 测试只加载 `apps/server/.env.test`，使用专用数据库、测试桶和 OIDC realm，绝不混用开发或生产凭证。
 - **秘密边界**：禁止把真实密码、Token、`.env` 或入口源站 IP 提交进仓库；`.env.production.example` 只保留 `change-me` 占位符，Nginx 源站 IP 只写在入口机本地 `folio.aimo.plus.upstream`。
 
 ## 常用命令
@@ -36,5 +37,6 @@ Claude 的同文根指令在 `CLAUDE.md`。改全局规则、命令或子系统�
 ## 部署与运维约定
 
 - **生产镜像**：`Dockerfile` 为多阶段 `node:22-slim` 构建，包含 `argon2` 原生模块、`packages/source-engine/sources/builtin.json`、`apps/server/drizzle` 与 `apps/web/dist`，由 `.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
-- **生产编排**：`docker-compose.prod.yml` 在 `biz` 主机运行 `migrate`、`server`（`13019:3026`）与 `worker`（清空代理直连国内书源），持久化挂载 `/mnt/data/folio:/data/folio`。
+- 保留 `biz` 上 `/root/apps/folio` 现有 Compose 配置及宿主机挂载，server 与 worker 共享 `/data/folio`。server 暴露 `13019:3026`，worker 清空代理变量直连国内书源。
+- 禁止在 `biz` 执行 `docker build`。等 GitHub Actions 发布后执行 `docker compose pull && docker compose run --rm migrate && docker compose up -d`，先验证 `local`，配置好 OSS 后再切换 `s3`。迁移、核验、清理及回滚按 [README](README.md#生产部署与迁移) 分阶段执行。
 - **入口反代**：`deploy/nginx/folio.aimo.plus.conf` 对齐 `home-server-deploy` 规范，启用 `client_max_body_size 110m;` 与 `proxy_buffering off;`。

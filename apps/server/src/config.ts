@@ -64,6 +64,16 @@ export const envSchema = z.object({
   ATTACHMENT_S3_FORCE_PATH_STYLE: z.preprocess(blankToUndef, boolEnum.optional()),
   ATTACHMENT_S3_IS_PUBLIC: boolEnum.default('false'),
 
+  BOOK_STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  BOOK_S3_ENDPOINT: optionalUrl,
+  BOOK_S3_REGION: optionalNonEmpty,
+  BOOK_S3_BUCKET: optionalNonEmpty,
+  BOOK_S3_ACCESS_KEY_ID: optionalNonEmpty,
+  BOOK_S3_SECRET_ACCESS_KEY: optionalNonEmpty,
+  BOOK_S3_FORCE_PATH_STYLE: z.preprocess(blankToUndef, boolEnum.default('false')),
+  BOOK_CACHE_MAX_GB: z.coerce.number().min(1).max(500).default(30),
+  CATALOG_MAX_STORAGE_GB: z.preprocess(blankToUndef, z.coerce.number().finite().positive().optional()),
+
   BOOK_MAX_FILE_BYTES: z.coerce
     .number()
     .int()
@@ -84,6 +94,16 @@ export const envSchema = z.object({
     blankToUndef,
     z.coerce.number().int().positive().optional(),
   ),
+}).superRefine((value, ctx) => {
+  if (value.BOOK_STORAGE_DRIVER !== 's3') return;
+  for (const key of [
+    'BOOK_S3_ENDPOINT', 'BOOK_S3_REGION', 'BOOK_S3_BUCKET',
+    'BOOK_S3_ACCESS_KEY_ID', 'BOOK_S3_SECRET_ACCESS_KEY',
+  ] as const) {
+    if (!value[key]) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Required for S3 book storage' });
+    }
+  }
 });
 
 export const config = envSchema.parse(process.env);

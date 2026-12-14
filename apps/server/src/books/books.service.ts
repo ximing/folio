@@ -33,7 +33,6 @@ import {
 } from '@folio/source-engine';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ReadStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import {
   and,
   asc,
@@ -51,6 +50,7 @@ import {
 } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
+  bookBlobCleanup,
   bookChapters,
   books,
   bookSources,
@@ -64,14 +64,10 @@ import {
   type ReadingProgressRow,
 } from '../db/schema.js';
 import { AppError } from '../errors.js';
-import {
-  bookRelPathFor,
-  deleteBookDir,
-  openBookReadStream,
-  readChapterSlice,
-  resolveSafeBookPath,
-  writeBookFileAtomic,
-} from '../storage/local-books.js';
+import { readChapterSlice } from '../storage/local-books.js';
+import { enqueueBlobCleanup, runBlobCleanup, scheduleRetainedCleanup } from '../storage/blob-cleanup.js';
+import { revisionMatches } from '../storage/book-revision.js';
+import { openLocalBook, planBookBlobs, readBookChapters, writeBookBlobs } from '../storage/book-store.js';
 import {
   COVER_PUT_TTL_SEC,
   coverKeyFor,
@@ -124,7 +120,6 @@ export interface IngestNormalizedBookInput {
   cover?: { buffer: Buffer; contentType: string } | null;
 }
 
-const CHAPTER_INSERT_BATCH = 500;
 const BOOK_CATEGORY_SET = new Set<string>(BOOK_CATEGORIES);
 const BOOK_SERIAL_STATUS_SET = new Set<string>(BOOK_SERIAL_STATUSES);
 
@@ -497,8 +492,8 @@ function resolveExplicitChapters(
 
 /**
  * Shared ingestion pipeline used by both multipart TXT uploads and Wave 2's
- * book-source sync worker. Writes UTF-8 TXT atomically to DATA_DIR, indexes
- * chapters with exact byte offsets, updates tags, and optionally uploads cover.
+ * book-source sync worker. Publish immutable text and index together by
+ * switching the path in the same transaction that updates book metadata.
  */
 export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Promise<Book> {
   const normalized = normalizeTxtContent(input.utf8Content);
@@ -596,7 +591,6 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
   }
 
   const bookId = targetBook?.id ?? randomUUID();
-  const fileRelPath = bookRelPathFor(input.userId, bookId);
 
   // Validate and upload optional cover before mutating DB.
   let uploadedCoverKey: string | null = null;
@@ -606,16 +600,30 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
     await putObject(uploadedCoverKey, input.cover.buffer, mime);
   }
 
-  // Write TXT atomically to local DATA_DIR.
-  await writeBookFileAtomic(fileRelPath, utf8Buffer);
-
   const now = new Date();
   const isSourceSync = Boolean(input.sourceId || input.sourceUrl);
   const oldCoverKey = targetBook?.coverKey ?? null;
 
   let savedRow: BookRow;
   try {
+    // Reserve cleanup before either write. A crash or rollback leaves this
+    // queued, while a successful commit consumes it and publishes the revision.
+    const plan = planBookBlobs(input.userId, bookId);
+    const pendingId = await enqueueBlobCleanup(db, { id: bookId, userId: input.userId, ...plan });
+    const blobs = await writeBookBlobs({
+      userId: input.userId,
+      bookId,
+      utf8Buffer,
+      chapters: parsedChapters,
+      driver: plan.storageDriver,
+      revision: plan.revision,
+    });
     savedRow = await db.transaction(async (tx) => {
+      const [pending] = await tx
+        .delete(bookBlobCleanup)
+        .where(eq(bookBlobCleanup.id, pendingId))
+        .returning({ id: bookBlobCleanup.id });
+      if (!pending) throw AppError.of(500, 'INTERNAL_ERROR');
       let row: BookRow | undefined;
       if (targetBook) {
         const nextTitle = explicitTitle || targetBook.title || resolvedTitle;
@@ -658,7 +666,7 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             normTitle: truncateText(normalizeBookTitle(nextTitle), 200),
             normAuthor: truncateText(normalizeBookAuthor(nextAuthor), 120),
             description: nextDescription,
-            fileRelPath,
+            ...blobs,
             originalFilename:
               input.originalFilename !== undefined
                 ? input.originalFilename
@@ -680,8 +688,10 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             lastSyncedAt: isSourceSync ? now : targetBook.lastSyncedAt,
             updatedAt: now,
           })
-          .where(and(eq(books.id, bookId), eq(books.userId, input.userId)))
+          .where(revisionMatches(targetBook))
           .returning();
+        if (!updated) throw revisionConflict();
+        await enqueueBlobCleanup(tx, targetBook);
         row = updated;
       } else {
         const [inserted] = await tx
@@ -696,7 +706,7 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
             description: input.description ?? null,
             format: 'txt',
             visibility: 'private',
-            fileRelPath,
+            ...blobs,
             originalFilename: input.originalFilename ?? null,
             fileSizeBytes,
             wordCount,
@@ -758,21 +768,8 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
           });
       }
 
-      // Replace chapters in chunks
-      await tx.delete(bookChapters).where(eq(bookChapters.bookId, bookId));
-      for (let i = 0; i < parsedChapters.length; i += CHAPTER_INSERT_BATCH) {
-        const batch = parsedChapters.slice(i, i + CHAPTER_INSERT_BATCH);
-        await tx.insert(bookChapters).values(
-          batch.map((ch) => ({
-            bookId,
-            chapterIndex: ch.chapterIndex,
-            title: ch.title,
-            wordCount: ch.wordCount,
-            byteOffset: ch.byteOffset,
-            byteLength: ch.byteLength,
-          })),
-        );
-      }
+      // Legacy indexes cease to apply as soon as the new revision is published.
+      if (targetBook) await tx.delete(bookChapters).where(eq(bookChapters.bookId, bookId));
 
       // Replace tags if caller supplied tags (or on brand new book with tags)
       if (normalizedTags !== undefined) {
@@ -792,9 +789,6 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
       return row;
     });
   } catch (err) {
-    if (!targetBook) {
-      await deleteBookDir(input.userId, bookId).catch(() => undefined);
-    }
     if (uploadedCoverKey) {
       await deleteObject(uploadedCoverKey).catch(() => undefined);
     }
@@ -1188,15 +1182,22 @@ export async function updateBook(
   );
 }
 
-export async function deleteBook(userId: string, bookId: string): Promise<void> {
-  const row = await getOwnedBookRow(userId, bookId);
-  const deleted = await getDb()
-    .delete(books)
-    .where(and(eq(books.id, bookId), eq(books.userId, userId)))
-    .returning({ id: books.id });
-  if (deleted.length === 0) throw AppError.of(404, 'BOOK_NOT_FOUND');
+function revisionConflict(): AppError {
+  return new AppError(409, 'BOOK_CHANGED', '书籍已变更，请重试');
+}
 
-  await deleteBookDir(userId, bookId).catch(() => undefined);
+export async function deleteBook(userId: string, bookId: string): Promise<void> {
+  const { row, cleanupId } = await getDb().transaction(async (tx) => {
+    const [row] = await tx
+      .delete(books)
+      .where(and(eq(books.id, bookId), eq(books.userId, userId)))
+      .returning();
+    if (!row) throw AppError.of(404, 'BOOK_NOT_FOUND');
+    await scheduleRetainedCleanup(tx, bookId);
+    const cleanupId = await enqueueBlobCleanup(tx, row, 0);
+    return { row, cleanupId };
+  });
+  await runBlobCleanup(cleanupId);
   if (row.coverKey) {
     await deleteObject(row.coverKey).catch(() => undefined);
   }
@@ -1290,7 +1291,7 @@ export async function getBookDownload(
   bookId: string,
 ): Promise<{ stream: ReadStream; filename: string; fileSizeBytes: number }> {
   const row = await getOwnedBookRow(userId, bookId);
-  const stream = await openBookReadStream(row.fileRelPath);
+  const stream = (await openLocalBook(row)).createReadStream();
   const safeBase = row.title.replace(/[\\/:*?"<>|\r\n]+/g, '_').trim() || row.id;
   const filename = safeBase.toLowerCase().endsWith('.txt') ? safeBase : `${safeBase}.txt`;
   return {
@@ -1300,17 +1301,25 @@ export async function getBookDownload(
   };
 }
 
+async function loadChapterIndex(userId: string, bookId: string) {
+  const book = await getOwnedBookRow(userId, bookId);
+  try {
+    return { book, chapters: await readBookChapters(book) };
+  } catch (error) {
+    // A legacy book can switch revisions between reading its row and querying
+    // book_chapters. Retry both the index and its owning snapshot together.
+    if (book.storedSizeBytes !== 0) throw error;
+    const current = await getOwnedBookRow(userId, bookId);
+    if (current.fileRelPath === book.fileRelPath) throw error;
+    return { book: current, chapters: await readBookChapters(current) };
+  }
+}
+
 export async function listBookChapters(
   userId: string,
   bookId: string,
 ): Promise<ChapterListResponse> {
-  await getOwnedBookRow(userId, bookId);
-  const rows = await getDb()
-    .select()
-    .from(bookChapters)
-    .where(eq(bookChapters.bookId, bookId))
-    .orderBy(asc(bookChapters.chapterIndex));
-
+  const { chapters: rows } = await loadChapterIndex(userId, bookId);
   return {
     bookId,
     total: rows.length,
@@ -1329,17 +1338,13 @@ export async function getBookChapter(
   bookId: string,
   chapterIndex: number,
 ): Promise<ChapterDetail> {
-  const book = await getOwnedBookRow(userId, bookId);
-  const [chapter] = await getDb()
-    .select()
-    .from(bookChapters)
-    .where(and(eq(bookChapters.bookId, bookId), eq(bookChapters.chapterIndex, chapterIndex)))
-    .limit(1);
+  const { book, chapters } = await loadChapterIndex(userId, bookId);
+  const chapter = chapters[chapterIndex];
   if (!chapter) throw AppError.of(404, 'CHAPTER_NOT_FOUND');
 
   const content = await readChapterSlice(
-    book.fileRelPath,
-    Number(chapter.byteOffset),
+    await openLocalBook(book),
+    chapter.byteOffset,
     chapter.byteLength,
   );
   const totalChapters = book.chapterCount;
@@ -1356,43 +1361,24 @@ export async function getBookChapter(
   };
 }
 
+async function readBookBytes(book: BookRow): Promise<Buffer> {
+  const file = await openLocalBook(book);
+  try {
+    return await file.readFile();
+  } finally {
+    await file.close();
+  }
+}
+
 export async function searchBookContent(
   userId: string,
   bookId: string,
   query: string,
   limit: number,
 ): Promise<InBookSearchResponse> {
-  const book = await getOwnedBookRow(userId, bookId);
-  const chapters = await getDb()
-    .select({
-      chapterIndex: bookChapters.chapterIndex,
-      title: bookChapters.title,
-      byteOffset: bookChapters.byteOffset,
-      byteLength: bookChapters.byteLength,
-    })
-    .from(bookChapters)
-    .where(eq(bookChapters.bookId, bookId))
-    .orderBy(asc(bookChapters.chapterIndex));
-
-  const fullPath = resolveSafeBookPath(book.fileRelPath);
-  let contentBuffer: Buffer;
-  try {
-    contentBuffer = await readFile(fullPath);
-  } catch {
-    throw AppError.of(404, 'BOOK_FILE_NOT_FOUND');
-  }
-
-  const result = searchInBookBuffer(
-    contentBuffer,
-    chapters.map((ch) => ({
-      chapterIndex: ch.chapterIndex,
-      title: ch.title,
-      byteOffset: Number(ch.byteOffset),
-      byteLength: ch.byteLength,
-    })),
-    query,
-    limit,
-  );
+  const { book, chapters } = await loadChapterIndex(userId, bookId);
+  const contentBuffer = await readBookBytes(book);
+  const result = searchInBookBuffer(contentBuffer, chapters, query, limit);
 
   return {
     bookId,
@@ -1455,8 +1441,7 @@ export async function deduplicateUserBooks(userId: string): Promise<DedupBooksRe
       continue;
     }
     try {
-      const fullPath = resolveSafeBookPath(book.fileRelPath);
-      const raw = await readFile(fullPath, 'utf8');
+      const raw = (await readBookBytes(book)).toString('utf8');
       const computed = extractProseFingerprint(normalizeTxtContent(raw));
       fingerprints.set(book.id, {
         fp: computed.contentFingerprint,
@@ -1469,7 +1454,7 @@ export async function deduplicateUserBooks(userId: string): Promise<DedupBooksRe
             contentFingerprint: computed.contentFingerprint,
             proseShingles: computed.proseShingles,
           })
-          .where(eq(books.id, book.id));
+          .where(revisionMatches(book));
       }
     } catch {
       fingerprints.set(book.id, { fp: book.contentFingerprint ?? null, shingles: [] });
@@ -1545,7 +1530,16 @@ export async function deduplicateUserBooks(userId: string): Promise<DedupBooksRe
     const now = new Date();
 
     for (const dup of duplicates) {
-      await db.transaction(async (tx) => {
+      const cleanupId = await db.transaction(async (tx) => {
+        // Dedup compares snapshots. Do not merge away an intervening sync.
+        const locked = await tx
+          .select({ id: books.id })
+          .from(books)
+          .where(or(revisionMatches(primary), revisionMatches(dup)))
+          .orderBy(asc(books.id))
+          .for('update');
+        if (locked.length !== 2) throw revisionConflict();
+
         // 1. Migrate book_sources
         await tx
           .update(bookSources)
@@ -1648,9 +1642,11 @@ export async function deduplicateUserBooks(userId: string): Promise<DedupBooksRe
         await tx
           .delete(books)
           .where(and(eq(books.id, dup.id), eq(books.userId, userId)));
+        await scheduleRetainedCleanup(tx, dup.id);
+        return enqueueBlobCleanup(tx, dup, 0);
       });
 
-      await deleteBookDir(userId, dup.id).catch(() => undefined);
+      await runBlobCleanup(cleanupId);
       if (dup.coverKey) {
         await deleteObject(dup.coverKey).catch(() => undefined);
       }

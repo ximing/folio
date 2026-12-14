@@ -1,0 +1,1 @@
+CREATE INDEX "book_blob_cleanup_book_id_idx" ON "book_blob_cleanup" USING btree ("book_id");

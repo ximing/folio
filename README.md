@@ -17,7 +17,7 @@ deploy/
   nginx/           入口 Nginx 站点模板（folio.aimo.plus.conf）
 ```
 
-- **书本正文存储**：按用户隔离存储在 `DATA_DIR/books/<userId>/<bookId>/book.txt`（原子写入与路径校验），章节按字节偏移切片读取。
+- **书本正文存储**：本地文件或 S3 压缩归档，正文和章节目录按用户与版本隔离。
 - **封面与图片**：通过 S3 兼容对象存储管理（默认预留 `ATTACHMENT_S3_*`）。
 - **书源同步**：`apps/server/src/worker.ts` 独立进程轮询任务队列并调用 `@folio/source-engine` 抓取章节；自定义书源 JSON 放在 `DATA_DIR/sources/`。
 
@@ -27,7 +27,7 @@ deploy/
 
 - Node.js `>= 22`
 - pnpm `10.22.0`
-- 外部依赖：PostgreSQL（测试环境已配置 `apps/server/.env.test`，对应测试库 `folio_test`、S3 测试桶 `folio-test` 与测试 OIDC realm `aimo-plus-test`）
+- 外部依赖：PostgreSQL（测试环境已配置 `apps/server/.env.test`，对应测试库 `folio_test`、专用 S3 测试桶 与测试 OIDC realm `aimo-plus-test`）
 
 ### 安装与启动
 
@@ -89,29 +89,89 @@ folio source sync "https://example.com/book/123" --tags "连载" --watch
 
 也支持通过环境变量 `FOLIO_URL` / `FOLIO_API_KEY` 或全局参数 `--url` / `--key` / `--json` 覆盖配置文件。
 
-## 生产部署（`biz` + `/mnt/data/folio`）
+## 正文和目录存储
 
-生产镜像由 `.github/workflows/release.yml` 构建并推送到 `ghcr.io/ximing/folio-server:stable`（同时附带 commit SHA 标签）。
+`BOOK_STORAGE_DRIVER` 控制新入库和替换时的写入位置，默认 `local`。读取始终按每本书的 `books.storage_driver` 和 `file_rel_path` 选择后端，支持本地与 OSS 书籍共存。正文按 UTF-8 字节偏移切片，目录采用版本化 JSON。每次写入使用独立 UUID 版本目录，两个文件就绪后在数据库事务内切换版本。Worker 定期处理 `book_blob_cleanup` 中到期的旧版本和未发布上传，失败会重试。
 
-### 1. 在 `biz` 准备配置与数据目录
+| 位置 | 内容 |
+| --- | --- |
+| `DATA_DIR/books/<userId>/<bookId>/<revision>/` | 本地明文 `book.txt` 和 `chapters.json` |
+| OSS `books/<userId>/<bookId>/<revision>/` | 独立 gzip 对象 `book.txt.gz` 和 `chapters.json.gz` |
+| `DATA_DIR/book-cache/<userId>/<bookId>/<revision>/` | OSS 按需解压后的本地文件，支持单独读取目录 |
+| 旧版 `DATA_DIR/books/<userId>/<bookId>/book.txt` | 未迁移老书仍可读取，目录文件缺失时从 `book_chapters` 读取 |
+
+新入库和更新不再写入章节行。同步入 OSS 时不预热正文，首次读取时才解压缓存。进程内合并同一版本的并发下载并保留最近 200 本书的目录。正文缓存、同步断点 `sync-cache/`、本地书籍都使用数据卷，清理时请区分用途。
+
+### 独立配置与容量保护
+
+- 封面继续使用 `ATTACHMENT_S3_*`。正文单独设置 `BOOK_S3_ENDPOINT`、`BOOK_S3_REGION`、`BOOK_S3_BUCKET`、`BOOK_S3_ACCESS_KEY_ID` 和 `BOOK_S3_SECRET_ACCESS_KEY`，真实值仅保存在部署机的 `.env`。为私有桶的 `books/` 前缀配置上传、读取、HEAD 和删除所需权限。
+- [阿里云 OSS 的 AWS SDK 接入说明](https://help.aliyun.com/zh/oss/developer-reference/use-aws-sdks-to-access-oss)适用于这里的 S3 接口。北京示例为 `https://s3.oss-cn-beijing.aliyuncs.com`、`cn-beijing`。保持 `BOOK_S3_FORCE_PATH_STYLE=false`，使用 virtual-hosted style。正文客户端的请求和响应校验和策略均为 `WHEN_REQUIRED`。
+- 容量配置按 1 GiB = 1024³ 字节计算。`BOOK_CACHE_MAX_GB` 默认 30，范围 1–500。超过上限后后台按最近使用时间淘汰到上限的 85%，正在使用的文件可暂时占用额外空间。
+- `CATALOG_MAX_STORAGE_GB` 留空表示关闭预算限制。设置正数后，统计全站当前 S3 版本的两个压缩对象之和，缺少有效大小时回退到正文原始字节数。该估算不含旧版本、待清理对象、封面或流量费用。另有 `SYNC_DISK_MIN_FREE_GB`（默认 15）保护本地数据卷。任一条件触发时暂停自动入队，已排队和运行中的任务仍会继续，手动同步也可继续。条件解除后自动恢复。
+- `GET /api/sources/catalog/summary` 返回全局预算上限 `storageLimitBytes`、预算暂停状态 `storageBudgetPaused` 和磁盘暂停状态 `diskSafetyPaused`。`storageUsedBytes` 仅统计当前用户的 OSS 用量，`libraryLogicalBytes` 统计当前用户全部书籍的未压缩正文大小。
+
+## 生产部署与迁移
+
+### 1. 先以 local 模式上线
+
+在 `main` 的 [release.yml](.github/workflows/release.yml) 成功发布 `ghcr.io/ximing/folio-server:stable` 后操作。禁止在 `biz` 执行 `docker build`。升级前备份数据库和数据卷，并记录旧镜像 SHA。
+
+在 `biz` 的 `/root/apps/folio` 中保留现有 Compose 文件、`.env` 和宿主机挂载路径。首次部署可参考 `docker-compose.prod.yml` 和 `.env.production.example`，确保 server 与 worker 共享同一持久化目录并挂载到 `/data/folio`。以下命令按部署机已有的 `docker-compose.yml` 执行。
 
 ```bash
-mkdir -p /mnt/data/folio
-cp .env.production.example .env
-# 填写 PG_*、JWT_SECRET、COOKIE_SECRET、ATTACHMENT_S3_*（bucket 为 folio-prod）等真实生产值
+cd /root/apps/folio
+# 在 .env 中保持 BOOK_STORAGE_DRIVER=local
+docker compose pull && docker compose run --rm migrate && docker compose up -d
+docker compose ps
+curl -fsS http://127.0.0.1:13019/health
 ```
 
-### 2. 拉取镜像、迁移并启动
+验证旧书目录和章节、新书上传、搜索、下载、删除、书源同步。检查新书有目录文件且没有 `book_chapters` 行。健康检查只确认服务可用。
+
+### 2. 配置 OSS 后再切换和迁移
+
+先在部署机补齐独立的 `BOOK_S3_*`，再将 `BOOK_STORAGE_DRIVER` 设为 `s3` 并执行 `docker compose up -d`，确认 server 与 worker 均加载新配置。用测试书验证上传、冷读、搜索、下载和删除，再分批迁移。以下脚本从 server 容器运行，以便复用同一套配置和数据卷。
 
 ```bash
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml run --rm migrate
-docker compose -f docker-compose.prod.yml up -d
+# 只检查本地文件、SHA-256 和目录。此步骤也可在 local 上线后执行
+docker compose exec -T server node apps/server/dist/scripts/migrate-books-to-oss.js --dry-run
+
+# 小批量试迁移，核对读回结果后再迁移剩余书籍
+docker compose exec -T server node apps/server/dist/scripts/migrate-books-to-oss.js --limit 10 --concurrency 2
+docker compose exec -T server node apps/server/dist/scripts/migrate-books-to-oss.js
+
+# 只校验 S3 版本，直接从 OSS 读取正文和目录
+docker compose exec -T server node apps/server/dist/scripts/migrate-books-to-oss.js --verify
 ```
 
-- `folio-server`：监听宿主机 `13019 -> 3026`，挂载 `/mnt/data/folio:/data/folio`，托管 API 与 Web 静态资源，健康检查 `GET /health`。
-- `folio-worker`：挂载 `/mnt/data/folio:/data/folio`，显式清空 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，确保国内书源直连抓取。
+默认并发 4，`--concurrency` 允许 1–32，`--limit N` 限制本轮处理本数。每本书上传后检查两个 HEAD 长度、回读正文 SHA-256 并比对章节目录，随后核对数据库版本、更新书籍记录并删除该书的旧章节行。版本冲突或校验失败会使命令非零退出，已成功切换的书籍在重跑迁移时自动跳过。
 
-### 3. 入口 Nginx 反代
+### 3. 核验后按需清理
+
+默认保留本地原件。确认备份可用、迁移结果正确后再选择清理步骤。全量复核会重新下载对象，请预留流量和时间。
+
+| 参数 | 作用 |
+| --- | --- |
+| `--delete-local` | 随本轮迁移，在每本书事务提交成功后删除该书本地原件 |
+| `--cleanup-local` | 单独运行，重新校验已迁移书的当前 S3 版本后删除保留原件，支持断点重跑 |
+| `--truncate-pg-chapters` | 先迁移剩余本地书，再全量校验 S3。短暂锁定书籍表，确认无本地书且版本快照未变后执行 `TRUNCATE TABLE book_chapters`，保留表结构 |
+
+`--dry-run`、`--verify` 和 `--cleanup-local` 互斥，均不能搭配 `--delete-local` 或 `--truncate-pg-chapters`。清空章节表时禁止设置 `--limit`。若复核期间仍有新书入库或内容替换，暂停写入后重试清表。
+
+### 4. 回滚
+
+仅当配置和全部书籍均为 `local` 时，才可退回依赖 PG 章节行的旧镜像。先停写，使用当前版本的镜像回填目录，确认成功后再切换到旧镜像 SHA。
+
+```bash
+docker compose stop worker server
+docker compose run --rm --no-deps server node apps/server/dist/scripts/restore-pg-chapters.js --dry-run
+docker compose run --rm --no-deps server node apps/server/dist/scripts/restore-pg-chapters.js
+# 在 .env 中将 FOLIO_IMAGE_TAG 指向已记录的旧镜像 SHA
+docker compose pull && docker compose up -d
+```
+
+已有 S3 书籍时，请保留支持混合读取的镜像和 `BOOK_S3_*` 配置。改回 `local` 只会改变后续写入位置。若必须还原整套旧系统，需使用一致的迁移前数据库和数据卷备份，并先处理备份后的增量数据。
+
+### 5. 入口 Nginx 反代
 
 参考 [deploy/nginx/folio.aimo.plus.conf](deploy/nginx/folio.aimo.plus.conf) 部署至入口机 `/root/apps/nginx/sites/aimo.plus/folio.aimo.plus.conf`，并在入口机本地新建不入库的 `folio.aimo.plus.upstream` 定义 `upstream folio_app { server <origin-ip>:13019; }`。模板已配置 `client_max_body_size 110m;` 与 `proxy_buffering off;` 以支持最大 100MB TXT 上传。

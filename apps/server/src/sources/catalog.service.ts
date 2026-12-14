@@ -26,6 +26,7 @@ import {
   type CatalogEntryRow,
 } from '../db/schema.js';
 import { AppError } from '../errors.js';
+import { checkStorageBudget } from './storage-budget.js';
 import { checkDataDirDiskSpace } from '../storage/disk.js';
 import { loadAvailableSources } from './sources.service.js';
 
@@ -186,7 +187,7 @@ export async function getCatalogSummary(
   const db = getDb();
   const diskCheckFn = opts?.diskCheckFn ?? checkDataDirDiskSpace;
 
-  const [[statsRow], feedRows, disk] = await Promise.all([
+  const [[statsRow], feedRows, disk, budget] = await Promise.all([
     db
       .select({
         totalEntries: sql<number>`count(*)::int`,
@@ -209,6 +210,7 @@ export async function getCatalogSummary(
         asc(catalogCrawlStates.feedKey),
       ),
     diskCheckFn(),
+    checkStorageBudget(userId),
   ]);
 
   const feeds = feedRows.map(toCatalogCrawlStateDto);
@@ -225,6 +227,7 @@ export async function getCatalogSummary(
     diskFreeBytes: disk.freeBytes,
     diskMinFreeBytes: disk.minFreeBytes,
     diskSafetyPaused: disk.lowSpace,
+    ...budget,
     activeFeeds,
     feeds,
   };
