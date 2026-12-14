@@ -28,6 +28,10 @@ import {
   ingestNormalizedBook,
   upsertBookSourceLink,
 } from '../books/books.service.js';
+import type { ParsedChapter } from '../books/txt-parser.js';
+import { revisionMatches } from '../storage/book-revision.js';
+import { readChaptersForSync } from '../storage/book-store.js';
+import { appendNewChapters, assertNoLostChapters, matchesCheckpoint, planRefresh } from './incremental-sync.js';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import {
@@ -706,7 +710,35 @@ export async function processOneSyncJob(
     }
   };
 
+  const skipRefresh = async (reason: string, total?: number) => {
+    const now = new Date();
+    const [row] = await db.update(syncJobs).set({
+      status: 'skipped', skippedReason: reason, totalChapters: total,
+      fetchedChapters: 0, failedChapters: 0,
+      errorCode: null, errorMessage: null, errorSnippet: null, nextRetryAt: null,
+      finishedAt: now, updatedAt: now,
+    }).where(and(eq(syncJobs.id, job.id), eq(syncJobs.status, 'running'))).returning();
+    await clearSyncCache(job.id);
+    await safeReconcileCatalogEntry(row, opts.logger);
+    return toSyncJobDto(row ?? (await fetchSyncJobById(job.id)) ?? job);
+  };
+
   try {
+    // ON DELETE SET NULL must never turn a refresh back into a new import.
+    if (job.targeted && !job.bookId) return await skipRefresh('目标书籍已删除');
+    let targetBook: BookRow | undefined;
+    if (job.bookId) {
+      [targetBook] = await db.select().from(books).where(and(
+        eq(books.userId, job.userId), eq(books.id, job.bookId),
+      ));
+      if (!targetBook) return await skipRefresh('目标书籍已删除');
+      if (job.autoRefresh && (job.sourceUrl !== targetBook.sourceUrl || job.sourceId !== targetBook.sourceId)) {
+        return await skipRefresh('目标书源已变更');
+      }
+    }
+    let previous: ParsedChapter[] = [];
+    let startIndex = 0;
+    let targetCount = 0;
     const source = resolveSourceForJob(job.sourceId, job.sourceUrl, {
       customSourcesDir: opts.customSourcesDir,
       sources: availableSources,
@@ -718,10 +750,9 @@ export async function processOneSyncJob(
 
     const existingChapters = await loadSyncChapters(job.id);
     let prefetchedToc: BookTocResult | undefined;
-    let targetBookId: string | undefined = job.bookId ?? undefined;
 
     if (shouldFetchTocSeparately) {
-      const cachedManifest = await loadSyncManifest(job.id);
+      const cachedManifest = job.bookId ? null : await loadSyncManifest(job.id);
       if (cachedManifest && cachedManifest.chapters.length > 0) {
         prefetchedToc = {
           title: cachedManifest.title,
@@ -816,8 +847,28 @@ export async function processOneSyncJob(
         return toSyncJobDto(finalSkippedRow);
       }
 
-      if (dedup.action === 'upgrade') {
-        targetBookId = dedup.book.id;
+      if (dedup.action === 'upgrade') targetBook = dedup.book;
+
+      if (targetBook) {
+        previous = await readChaptersForSync(targetBook);
+        const plan = planRefresh(targetBook, previous, source, job.sourceUrl, prefetchedToc, targetChapterCount);
+        if (plan.skip) {
+          // Do not advance the last content update timestamp on a TOC-only poll.
+          if (plan.unchanged && prefetchedToc.serialStatus !== 'unknown' &&
+              (targetBook.serialStatus === 'unknown' || prefetchedToc.serialStatus === 'completed')) {
+            await db.update(books).set({ serialStatus: prefetchedToc.serialStatus }).where(and(
+              revisionMatches(targetBook), eq(books.serialStatus, targetBook.serialStatus),
+            ));
+          }
+          return await skipRefresh(plan.skip, targetChapterCount);
+        }
+        startIndex = plan.startIndex ?? 0;
+        targetCount = targetChapterCount;
+      }
+      for (const [index, chapter] of existingChapters) {
+        if (index < startIndex || !matchesCheckpoint(chapter, prefetchedToc, index, source)) {
+          existingChapters.delete(index);
+        }
       }
     }
 
@@ -840,6 +891,9 @@ export async function processOneSyncJob(
           ),
         );
       for (const row of confirmedPermanentRows) {
+        if (prefetchedToc && (row.chapterIndex < startIndex || !matchesCheckpoint(
+          { title: row.chapterTitle, url: row.chapterUrl }, prefetchedToc, row.chapterIndex, source,
+        ))) continue;
         confirmedPermanentIndices.add(row.chapterIndex);
         if (!existingChapters.has(row.chapterIndex)) {
           existingChapters.set(row.chapterIndex, {
@@ -855,12 +909,13 @@ export async function processOneSyncJob(
       }
     }
 
-    const downloaded = await downloadFn(source, job.sourceUrl, {
+    let downloaded = await downloadFn(source, job.sourceUrl, {
       prefetchedToc,
       existingChapters: existingChapters.size > 0 ? existingChapters : undefined,
       skipFailedIndices:
         confirmedPermanentIndices.size > 0 ? confirmedPermanentIndices : undefined,
-      maxChapters: job.maxChapters ?? undefined,
+      startIndex,
+      maxChapters: job.maxChapters ? job.maxChapters - startIndex : undefined,
       titleHint: job.title ?? undefined,
       authorHint: job.author ?? undefined,
       proxy,
@@ -869,7 +924,13 @@ export async function processOneSyncJob(
       onChapterResult: async (chapter) => {
         await saveSyncChapter(job.id, chapter);
       },
-      onProgress,
+      onProgress: startIndex ? (progress) => onProgress({
+        ...progress,
+        totalChapters: progress.totalChapters + startIndex,
+        completedChapters: progress.completedChapters + startIndex,
+        fetchedChapters: progress.fetchedChapters + startIndex,
+        currentChapterIndex: progress.currentChapterIndex + startIndex,
+      }) : onProgress,
     });
 
     await progressChain;
@@ -877,6 +938,14 @@ export async function processOneSyncJob(
     const currentBeforeIngest = await fetchSyncJobById(job.id);
     if (cancelledInDb || !currentBeforeIngest || currentBeforeIngest.status === 'cancelled') {
       return toSyncJobDto(currentBeforeIngest ?? job);
+    }
+
+    if (job.bookId && targetBook) {
+      const [unchanged] = await db.select({ id: books.id }).from(books).where(revisionMatches(targetBook));
+      if (!unchanged) return await skipRefresh('目标书籍已删除或版本已变更');
+    }
+    if (startIndex && targetBook && prefetchedToc) {
+      downloaded = await appendNewChapters(targetBook, previous, downloaded, targetCount, prefetchedToc, source);
     }
 
     if (downloaded.fetchedChapters === 0) {
@@ -894,7 +963,7 @@ export async function processOneSyncJob(
 
     // If separate TOC pre-check was skipped (e.g. direct mocked downloadBookFn in tests),
     // still enforce cross-source dedup before ingestion.
-    if (!shouldFetchTocSeparately && !targetBookId) {
+    if (!shouldFetchTocSeparately && !targetBook) {
       const dedup = await resolveDuplicateDecision({
         job,
         sourceId: source.id,
@@ -936,7 +1005,7 @@ export async function processOneSyncJob(
       }
 
       if (dedup.action === 'upgrade') {
-        targetBookId = dedup.book.id;
+        targetBook = dedup.book;
       }
     }
 
@@ -946,6 +1015,17 @@ export async function processOneSyncJob(
       .map((ch) => ch.index);
     const failedCount = Math.max(downloaded.failedChapters, failedList.length);
 
+    if (targetBook && !startIndex) {
+      if (failedCount > targetBook.missingChapterCount ||
+          downloaded.fetchedChapters < targetBook.chapterCount ||
+          downloaded.totalChapters < targetBook.chapterCount + targetBook.missingChapterCount ||
+          (downloaded.assembledChapters && downloaded.assembledChapters.length !== downloaded.fetchedChapters)) {
+        throw new SourceUnavailableError('更新后章节减少或缺章增多，保留已有版本');
+      }
+      assertNoLostChapters(previous.length ? previous : await readChaptersForSync(targetBook), source, downloaded);
+    }
+
+    const targetBookId = targetBook?.id;
     const tagsToApply =
       targetBookId && job.tagsJson.length === 0 ? undefined : job.tagsJson;
     const descriptionToApply =
@@ -988,7 +1068,8 @@ export async function processOneSyncJob(
       category: categoryToApply,
       rawCategory: downloaded.rawCategory ?? undefined,
       forceCategory: false,
-      serialStatus: downloaded.serialStatus,
+      serialStatus: prefetchedToc && job.maxChapters && job.maxChapters < prefetchedToc.chapters.length
+        ? 'unknown' : downloaded.serialStatus,
       missingChapterCount: failedCount,
       utf8Content: downloaded.txtContent,
       explicitChapters: downloaded.assembledChapters,
@@ -997,6 +1078,7 @@ export async function processOneSyncJob(
       sourceName: source.name,
       sourceUrl: job.sourceUrl,
       existingBookId: targetBookId,
+      expectedFileRelPath: targetBook?.fileRelPath,
       onDuplicate: job.duplicatePolicy === 'keep_both' && !targetBookId ? 'keep' : 'replace',
     });
 
@@ -1105,6 +1187,7 @@ export async function processOneSyncJob(
       .update(syncJobs)
       .set({
         status: finalStatus,
+        targeted: true,
         bookId: ingestedBook.id,
         title: ingestedBook.title,
         author: ingestedBook.author,
@@ -1212,6 +1295,10 @@ export async function processOneSyncJob(
       return toSyncJobDto(deferredRow ?? latest ?? job);
     }
 
+    if (err instanceof AppError && job.bookId &&
+        (err.code === 'BOOK_NOT_FOUND' || (err.code === 'BOOK_CHANGED' && job.autoRefresh))) {
+      return await skipRefresh('目标书籍已删除或版本已变更');
+    }
     const classified = classifySyncError(err);
     const nextAttempt = job.attemptCount + 1;
     const now = new Date();

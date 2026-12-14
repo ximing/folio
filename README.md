@@ -1,6 +1,6 @@
 # Folio
 
-多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台（Node 22+ / pnpm monorepo / 全 ESM）。
+多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台（Node 22.15+ LTS / pnpm monorepo / 全 ESM）。
 
 ## 架构概览
 
@@ -25,7 +25,7 @@ deploy/
 
 ### 环境准备
 
-- Node.js `>= 22`
+- Node.js 22.15+（22 LTS）或 23.8+，服务端依赖内置 Zstandard API
 - pnpm `10.22.0`
 - 外部依赖：PostgreSQL（测试环境已配置 `apps/server/.env.test`，对应测试库 `folio_test`、专用 S3 测试桶 与测试 OIDC realm `aimo-plus-test`）
 
@@ -96,7 +96,7 @@ folio source sync "https://example.com/book/123" --tags "连载" --watch
 | 位置 | 内容 |
 | --- | --- |
 | `DATA_DIR/books/<userId>/<bookId>/<revision>/` | 本地明文 `book.txt` 和 `chapters.json` |
-| OSS `books/<userId>/<bookId>/<revision>/` | 独立 gzip 对象 `book.txt.gz` 和 `chapters.json.gz` |
+| OSS `books/<userId>/<bookId>/<revision>/` | 独立 Zstd 9 对象 `book.txt.zst` 和 `chapters.json.zst` |
 | `DATA_DIR/book-cache/<userId>/<bookId>/<revision>/` | OSS 按需解压后的本地文件，支持单独读取目录 |
 | 旧版 `DATA_DIR/books/<userId>/<bookId>/book.txt` | 未迁移老书仍可读取，目录文件缺失时从 `book_chapters` 读取 |
 
@@ -109,6 +109,27 @@ folio source sync "https://example.com/book/123" --tags "连载" --watch
 - 容量配置按 1 GiB = 1024³ 字节计算。`BOOK_CACHE_MAX_GB` 默认 30，范围 1–500。超过上限后后台按最近使用时间淘汰到上限的 85%，正在使用的文件可暂时占用额外空间。
 - `CATALOG_MAX_STORAGE_GB` 留空表示关闭预算限制。设置正数后，统计全站当前 S3 版本的两个压缩对象之和，缺少有效大小时回退到正文原始字节数。该估算不含旧版本、待清理对象、封面或流量费用。另有 `SYNC_DISK_MIN_FREE_GB`（默认 15）保护本地数据卷。任一条件触发时暂停自动入队，已排队和运行中的任务仍会继续，手动同步也可继续。条件解除后自动恢复。
 - `GET /api/sources/catalog/summary` 返回全局预算上限 `storageLimitBytes`、预算暂停状态 `storageBudgetPaused` 和磁盘暂停状态 `diskSafetyPaused`。`storageUsedBytes` 仅统计当前用户的 OSS 用量，`libraryLogicalBytes` 统计当前用户全部书籍的未压缩正文大小。
+
+## 连载追更
+
+书籍详情页的「追更同步」可随时手动触发。自动检查由 worker 负责，部署机可在环境配置中开启 `SYNC_AUTO_REFRESH_ENABLED=true`。默认关闭。开启后每分钟调度一轮（`SYNC_AUTO_REFRESH_INTERVAL_MS=60000`），每轮最多 4 本（`SYNC_AUTO_REFRESH_BATCH_SIZE=4`），复用书源分组限流、熔断和同步任务队列。
+
+- 对有来源的连载，7 天内阅读的书每 2 小时检查一次，普通连载每 12 小时，超过 30 天未更新且近期没有阅读的书每 3 天，状态未知的书每 7 天。已完结书不定时检查，缺章书使用补抓流程。
+- 同一书源的完整书先检查目录。标题序列一致时跳过正文。旧目录是新目录的完整前缀时只抓新增章节，复用原文字节并重新生成整本归档。正文与索引作为同一个新版本发布。书籍 ID 和既有章节下标保持不变。
+- 目录缩短、重排或旧标题变化时保留原书。只对比目录无法识别标题不变的历史正文修订。新增章节下载失败时保留已发布版本，后续重试。
+
+## 从旧版 gzip 归档升级
+
+先确保所有写入进程已切到 Zstd。迁移期间使用支持读取旧归档的过渡镜像，保留数据库备份。独立转换脚本逐本回源，校验原文 SHA-256 和目录，写入全新版本并回读验证，再通过版本条件切换指针。转换不会改变正文、章节偏移和阅读进度。并发更新冲突可重跑，完成的书不会重复转换。
+
+```bash
+docker compose exec -T server node apps/server/dist/scripts/convert-gzip-to-zstd.js --dry-run --limit 10
+docker compose exec -T server node apps/server/dist/scripts/convert-gzip-to-zstd.js --limit 10
+docker compose exec -T server node apps/server/dist/scripts/convert-gzip-to-zstd.js --concurrency 4
+docker compose exec -T server node apps/server/dist/scripts/convert-gzip-to-zstd.js --verify
+```
+
+只有全部 S3 书籍通过验证后才能部署仅支持 Zstd 的服务。旧版归档由清理队列延迟回收，验证及转换会产生 OSS 请求和回源流量。回滚应使用支持迁移期间两种编码的过渡镜像，避免旧镜像无法读取新对象。
 
 ## 生产部署与迁移
 

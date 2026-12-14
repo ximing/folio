@@ -6,7 +6,7 @@
   "description": "Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台",
   "packageManager": "pnpm@10.22.0",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.15.0 || >=23.8.0"
   },
   "scripts": {
     "dev": "pnpm -r --parallel --filter @folio/server --filter @folio/web dev",

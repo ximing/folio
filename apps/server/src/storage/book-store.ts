@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, rm, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { gzip, gunzip } from 'node:zlib';
+import { constants, gunzip, zstdCompress, zstdDecompress } from 'node:zlib';
 import type { ParsedChapter } from '../books/txt-parser.js';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
@@ -17,8 +17,13 @@ import {
   assertSafeSegment, bookRelPathFor, resolveSafeBookPath, writeBookFileAtomic,
 } from './local-books.js';
 
-const compress = promisify(gzip);
-const decompress = promisify(gunzip);
+const zstd = promisify(zstdCompress);
+const decompress = promisify(zstdDecompress);
+const legacyDecompress = promisify(gunzip);
+
+function compress(data: Buffer) {
+  return zstd(data, { params: { [constants.ZSTD_c_compressionLevel]: 9 } });
+}
 
 type Location = { userId: string; id: string; storageDriver: string; fileRelPath: string };
 type Book = Location & {
@@ -30,7 +35,7 @@ type Manifest = {
   fileRelPath: string;
   storedSizeBytes: number;
   storageDriver: 'local' | 's3';
-  storageEncoding: 'plain' | 'gzip';
+  storageEncoding: 'plain' | 'zstd';
 };
 
 let client: S3Client | undefined;
@@ -53,7 +58,7 @@ function storage() {
 }
 
 // Validate the entire pointer, including ownership, before any filesystem or OSS operation.
-function paths(book: Location) {
+function paths(book: Location, allowGzip = true) {
   const legacyPath = bookRelPathFor(book.userId, book.id);
   const root = path.posix.dirname(legacyPath);
   const remote = book.storageDriver === 's3';
@@ -61,7 +66,8 @@ function paths(book: Location) {
   const revision = book.fileRelPath.split('/')[3]!;
   if (!legacy) assertSafeSegment(revision, 'revision');
   const prefix = legacy ? root : `${root}/${revision}`;
-  const suffix = remote ? '.gz' : '';
+  const gzip = allowGzip && book.fileRelPath.endsWith('.gz');
+  const suffix = remote ? (gzip ? '.gz' : '.zst') : '';
   if ((!remote && book.storageDriver !== 'local') || book.fileRelPath !== `${prefix}/book.txt${suffix}`) {
     throw AppError.of(400, 'VALIDATION_ERROR');
   }
@@ -113,7 +119,7 @@ export function planBookBlobs(
 ) {
   assertSafeSegment(revision, 'revision');
   const root = path.posix.dirname(bookRelPathFor(userId, bookId));
-  const fileRelPath = `${root}/${revision}/book.txt${driver === 's3' ? '.gz' : ''}`;
+  const fileRelPath = `${root}/${revision}/book.txt${driver === 's3' ? '.zst' : ''}`;
   return { storageDriver: driver, fileRelPath, revision };
 }
 
@@ -133,18 +139,18 @@ export async function writeBookBlobs(input: {
       return { fileRelPath, storageDriver: driver, storageEncoding: 'plain', storedSizeBytes: utf8Buffer.length };
     }
     const { client, Bucket } = storage();
-    const [bodyGz, indexGz] = await Promise.all([compress(utf8Buffer), compress(index)]);
+    const [bodyZstd, indexZstd] = await Promise.all([compress(utf8Buffer), compress(index)]);
     await both(
       client.send(new PutObjectCommand({
-        Bucket, Key: p.bodyKey, Body: bodyGz, ContentType: 'text/plain; charset=utf-8',
+        Bucket, Key: p.bodyKey, Body: bodyZstd, ContentType: 'text/plain; charset=utf-8',
       })),
       client.send(new PutObjectCommand({
-        Bucket, Key: p.indexKey, Body: indexGz, ContentType: 'application/json; charset=utf-8',
+        Bucket, Key: p.indexKey, Body: indexZstd, ContentType: 'application/json; charset=utf-8',
       })),
     );
     return {
-      fileRelPath, storageDriver: driver, storageEncoding: 'gzip',
-      storedSizeBytes: bodyGz.length + indexGz.length,
+      fileRelPath, storageDriver: driver, storageEncoding: 'zstd',
+      storedSizeBytes: bodyZstd.length + indexZstd.length,
     };
   } catch (error) {
     await deleteBookBlobs(location).catch(() => undefined);
@@ -152,15 +158,17 @@ export async function writeBookBlobs(input: {
   }
 }
 
-async function fetchBlob(Key: string, maxOutputLength: number): Promise<Buffer> {
+async function fetchBlob(
+  Key: string, maxOutputLength: number,
+  unpack = Key.endsWith('.gz') ? legacyDecompress : decompress,
+): Promise<Buffer> {
   const { client, Bucket } = storage();
   const { Body } = await client.send(new GetObjectCommand({ Bucket, Key }));
   if (!Body) throw new Error('Empty book object');
-  return decompress(await Body.transformToByteArray(), { maxOutputLength });
+  return unpack(await Body.transformToByteArray(), { maxOutputLength });
 }
 
-async function fetchBody(book: Book): Promise<Buffer> {
-  const data = await fetchBlob(book.fileRelPath, book.fileSizeBytes);
+function validateBody(book: Book, data: Buffer): Buffer {
   if (data.length !== book.fileSizeBytes ||
       createHash('sha256').update(data).digest('hex') !== book.contentSha256) {
     throw new Error('Book checksum mismatch');
@@ -168,9 +176,35 @@ async function fetchBody(book: Book): Promise<Buffer> {
   return data;
 }
 
-function fetchIndex(book: Book, key: string) {
+async function fetchBody(book: Book): Promise<Buffer> {
+  return validateBody(book, await fetchBlob(book.fileRelPath, book.fileSizeBytes));
+}
+
+// Background sync must not displace books being read.
+export async function readBookBodyForSync(book: Book): Promise<Buffer> {
+  const p = paths(book);
+  if (p.remote) return fetchBody(book);
+  return validateBody(book, await readFile(resolveSafeBookPath(p.body)));
+}
+
+function indexLimit(book: Book): number {
   // Each title has at most 255 characters. Allow JSON escapes and numeric fields.
-  return fetchBlob(key, 1024 + book.chapterCount * 2048);
+  return 1024 + book.chapterCount * 2048;
+}
+
+function fetchIndex(book: Book, key: string) {
+  return fetchBlob(key, indexLimit(book));
+}
+
+// Offline conversion only. Neither the filesystem cache nor the in-memory LRU participates.
+export async function loadGzipForConversion(book: Book) {
+  const p = paths(book, true);
+  if (!p.remote || !p.bodyKey.endsWith('.gz')) throw new Error('Expected a gzip revision');
+  const [body, index] = await Promise.all([
+    fetchBlob(p.bodyKey, book.fileSizeBytes, legacyDecompress),
+    fetchBlob(p.indexKey, indexLimit(book), legacyDecompress),
+  ]);
+  return { utf8Buffer: validateBody(book, body), chapters: decode(book, index) };
 }
 
 export async function verifyBookBlobs(
@@ -248,6 +282,37 @@ export async function openLocalBook(book: Book): Promise<FileHandle> {
   });
 }
 
+export async function readChaptersForSync(book: Book): Promise<ParsedChapter[]> {
+  const p = paths(book);
+  if (p.remote) return decode(book, await fetchIndex(book, p.indexKey));
+  try {
+    return decode(book, await readFile(resolveSafeBookPath(p.index)));
+  } catch (error) {
+    if (!p.legacy || !missing(error)) throw error;
+    const rows = await getDb().select().from(bookChapters)
+      .where(eq(bookChapters.bookId, book.id)).orderBy(asc(bookChapters.chapterIndex));
+    validate(rows, book.fileSizeBytes, book.chapterCount);
+    return rows.map(({ chapterIndex, title, byteOffset, byteLength, wordCount }) =>
+      ({ chapterIndex, title, byteOffset, byteLength, wordCount }));
+  }
+}
+
+async function readCachedIndex(book: Book, p: ReturnType<typeof paths>) {
+  if (!p.remote) return readChaptersForSync(book);
+  const file = resolveSafeBookPath(p.index);
+  try {
+    const chapters = decode(book, await readFile(file));
+    touchCache(file);
+    return chapters;
+  } catch {
+    const data = await fetchIndex(book, p.indexKey);
+    const chapters = decode(book, data);
+    await writeBookFileAtomic(p.index, data);
+    scheduleEviction();
+    return chapters;
+  }
+}
+
 export async function readBookChapters(book: Book): Promise<ParsedChapter[]> {
   const p = paths(book);
   const key = `${book.id}:${book.contentSha256}:${p.bodyKey}`;
@@ -259,27 +324,7 @@ export async function readBookChapters(book: Book): Promise<ParsedChapter[]> {
     return cached;
   }
   return singleflight(indexFlights, p.bodyKey, () => withCachePin(resolveSafeBookPath(p.dir), async () => {
-    const file = resolveSafeBookPath(p.index);
-    let chapters: ParsedChapter[];
-    try {
-      chapters = decode(book, await readFile(file));
-      if (p.remote) touchCache(file);
-    } catch (error) {
-      if (p.remote) {
-        const data = await fetchIndex(book, p.indexKey);
-        chapters = decode(book, data);
-        await writeBookFileAtomic(p.index, data);
-        scheduleEviction();
-      } else if (p.legacy && missing(error)) {
-        const rows = await getDb().select().from(bookChapters)
-          .where(eq(bookChapters.bookId, book.id)).orderBy(asc(bookChapters.chapterIndex));
-        validate(rows, book.fileSizeBytes, book.chapterCount);
-        chapters = rows.map(({ chapterIndex, title, byteOffset, byteLength, wordCount }) =>
-          ({ chapterIndex, title, byteOffset, byteLength, wordCount }));
-      } else {
-        throw error;
-      }
-    }
+    const chapters = await readCachedIndex(book, p);
     memory.set(key, chapters);
     if (memory.size > 200) memory.delete(memory.keys().next().value!);
     return chapters;
@@ -287,7 +332,7 @@ export async function readBookChapters(book: Book): Promise<ParsedChapter[]> {
 }
 
 export async function deleteBookBlobs(book: Location): Promise<void> {
-  const p = paths(book);
+  const p = paths(book, true);
   await Promise.allSettled([bodyFlights.get(p.bodyKey), indexFlights.get(p.bodyKey)]);
   for (const key of memory.keys()) {
     if (key.endsWith(`:${p.bodyKey}`)) memory.delete(key);

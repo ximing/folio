@@ -43,6 +43,13 @@
       "when": 1797257455310,
       "tag": "0005_glamorous_monster_badoon",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797259346458,
+      "tag": "0006_cheerful_nemesis",
+      "breakpoints": true
     }
   ]
 }

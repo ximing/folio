@@ -1,6 +1,7 @@
 import { runBlobCleanup } from './storage/blob-cleanup.js';
 import { config } from './config.js';
 import { pool } from './db/index.js';
+import { runAutoRefreshTick } from './sources/auto-refresh.js';
 import { runCatalogTick } from './sources/catalog-crawler.js';
 import {
   processOneSyncJob,
@@ -63,6 +64,7 @@ async function runWorker(): Promise<void> {
   logger.info?.('folio sync worker started', {
     pollMs: config.WORKER_POLL_MS,
     concurrency,
+    autoRefresh: config.SYNC_AUTO_REFRESH_ENABLED,
     catalogIntervalMs: config.CATALOG_CRAWL_INTERVAL_MS,
   });
 
@@ -146,6 +148,22 @@ async function runWorker(): Promise<void> {
     }
   };
 
+  const runAutoRefreshLoop = async (): Promise<void> => {
+    while (config.SYNC_AUTO_REFRESH_ENABLED && !shuttingDown) {
+      try {
+        const queued = await runAutoRefreshTick({ signal: idleController.signal });
+        if (queued) logger.info?.('scheduled book updates', { queued });
+      } catch (err) {
+        if (!shuttingDown) {
+          logger.error?.('book update scheduling failed', {
+            error: err instanceof Error ? err.name : 'Unknown error',
+          });
+        }
+      }
+      await sleepAbortable(config.SYNC_AUTO_REFRESH_INTERVAL_MS, idleController.signal);
+    }
+  };
+
   const runCatalogLoop = async (): Promise<void> => {
     while (!shuttingDown) {
       try {
@@ -182,6 +200,7 @@ async function runWorker(): Promise<void> {
     await Promise.all([
       ...Array.from({ length: concurrency }, (_, idx) => runSlot(idx)),
       runCatalogLoop(),
+      runAutoRefreshLoop(),
       runCleanupLoop(),
     ]);
   } finally {

@@ -116,6 +116,7 @@ export interface IngestNormalizedBookInput {
   sourceName?: string | null;
   sourceUrl?: string | null;
   existingBookId?: string;
+  expectedFileRelPath?: string;
   onDuplicate?: OnDuplicatePolicy;
   cover?: { buffer: Buffer; contentType: string } | null;
 }
@@ -506,10 +507,10 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
   const fileSizeBytes = utf8Buffer.length;
   const contentSha256 = sha256Hex(utf8Buffer);
   const { contentFingerprint, proseShingles } = extractProseFingerprint(normalized);
-  const parsedChapters =
-    (normalized === input.utf8Content
-      ? resolveExplicitChapters(input.explicitChapters, utf8Buffer)
-      : null) ?? parseChapters(normalized);
+  const explicit = normalized === input.utf8Content
+    ? resolveExplicitChapters(input.explicitChapters, utf8Buffer)
+    : null;
+  const parsedChapters = explicit ?? parseChapters(normalized);
   const inferred = inferMetadata(normalized, input.originalFilename);
 
   const explicitTitle = input.title !== undefined ? truncateText(input.title, 200) : '';
@@ -526,6 +527,9 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
   let targetBook: BookRow | undefined;
   if (input.existingBookId) {
     targetBook = await getOwnedBookRow(input.userId, input.existingBookId);
+    if (input.expectedFileRelPath && targetBook.fileRelPath !== input.expectedFileRelPath) {
+      throw revisionConflict();
+    }
   } else {
     const [duplicate] = await db
       .select()
@@ -590,6 +594,13 @@ export async function ingestNormalizedBook(input: IngestNormalizedBookInput): Pr
     }
   }
 
+  if (targetBook && input.sourceUrl && (
+    parsedChapters.length < targetBook.chapterCount ||
+    (input.missingChapterCount ?? 0) > targetBook.missingChapterCount ||
+    (input.expectedFileRelPath && input.explicitChapters && !explicit)
+  )) {
+    throw new AppError(409, 'BOOK_DOWNGRADE', '更新后已有章节可能丢失，保留已有版本');
+  }
   const bookId = targetBook?.id ?? randomUUID();
 
   // Validate and upload optional cover before mutating DB.

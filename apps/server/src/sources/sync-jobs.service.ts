@@ -24,7 +24,7 @@ import {
 } from '@folio/source-engine';
 import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { config } from '../config.js';
-import { getDb } from '../db/index.js';
+import { getDb, type Database } from '../db/index.js';
 import {
   books,
   syncBatches,
@@ -231,6 +231,19 @@ export async function createSyncJob(
     await getOwnedSyncBatchRow(userId, input.batchId);
   }
 
+  const result = await db.transaction((tx) => enqueueSyncJob(tx, userId, input, source, false));
+  return result.job;
+}
+
+// Run inside the caller's transaction, including the refresh scheduler's claim.
+export async function enqueueSyncJob(
+  db: Pick<Database, 'execute' | 'select' | 'insert'>,
+  userId: string,
+  input: CreateSyncJobInput,
+  source: { id: string; name: string },
+  autoRefresh: boolean,
+) {
+  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('folio:enqueue'), hashtext(${userId}))`);
   const duplicatePolicy: SyncDuplicatePolicy = input.duplicatePolicy ?? 'upgrade_if_better';
 
   // Job-level dedup: avoid spawning duplicate pending/running jobs for the same URL
@@ -241,9 +254,11 @@ export async function createSyncJob(
     .where(and(eq(syncJobs.userId, userId), inArray(syncJobs.status, ['pending', 'running'])))
     .orderBy(desc(syncJobs.createdAt));
 
-  const exactUrlActive = activeJobs.find((j) => j.sourceUrl === input.url);
-  if (exactUrlActive) {
-    return toSyncJobDto(exactUrlActive);
+  const activeTarget = activeJobs.find(
+    (j) => j.sourceUrl === input.url || (input.bookId && j.bookId === input.bookId),
+  );
+  if (activeTarget) {
+    return { job: toSyncJobDto(activeTarget), inserted: false };
   }
 
   if (duplicatePolicy !== 'keep_both' && input.title?.trim() && input.author?.trim()) {
@@ -258,7 +273,7 @@ export async function createSyncJob(
           normalizeBookAuthor(j.author) === targetNormAuthor,
       );
       if (sameBookActive) {
-        return toSyncJobDto(sameBookActive);
+        return { job: toSyncJobDto(sameBookActive), inserted: false };
       }
     }
   }
@@ -269,6 +284,8 @@ export async function createSyncJob(
     .values({
       userId,
       bookId: input.bookId ?? null,
+      targeted: Boolean(input.bookId),
+      autoRefresh,
       batchId: input.batchId ?? null,
       sourceId: source.id,
       sourceName: source.name,
@@ -295,7 +312,7 @@ export async function createSyncJob(
     throw AppError.of(500, 'INTERNAL_ERROR');
   }
 
-  return toSyncJobDto(inserted);
+  return { job: toSyncJobDto(inserted), inserted: true };
 }
 
 export async function getSyncJob(userId: string, jobId: string): Promise<SyncJob> {
@@ -363,7 +380,8 @@ export async function retrySyncJob(
   opts?: { customSourcesDir?: string },
 ): Promise<SyncJob> {
   const existing = await getOwnedSyncJobRow(userId, jobId);
-  if (!RETRYABLE_JOB_STATUSES.has(existing.status as SyncJobStatus)) {
+  if ((existing.targeted && !existing.bookId) ||
+      !RETRYABLE_JOB_STATUSES.has(existing.status as SyncJobStatus)) {
     throw AppError.of(409, 'SYNC_JOB_NOT_RETRYABLE');
   }
 
@@ -375,6 +393,8 @@ export async function retrySyncJob(
   const sourceChanged = Boolean(incomingSourceId && incomingSourceId !== existing.sourceId);
 
   const patch: Partial<typeof syncJobs.$inferInsert> = {
+    targeted: existing.targeted || Boolean(existing.bookId),
+    autoRefresh: false, // An explicit user retry may change the source.
     status: 'pending',
     nextRetryAt: null,
     errorMessage: null,

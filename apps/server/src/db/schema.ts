@@ -84,7 +84,7 @@ export const books = pgTable(
     visibility: varchar('visibility', { length: 16 }).notNull().default('private'),
     fileRelPath: varchar('file_rel_path', { length: 512 }).notNull(),
     storageDriver: varchar('storage_driver', { length: 16, enum: ['local', 's3'] }).notNull().default('local'),
-    storageEncoding: varchar('storage_encoding', { length: 16, enum: ['plain', 'gzip'] }).notNull().default('plain'),
+    storageEncoding: varchar('storage_encoding', { length: 16, enum: ['plain', 'gzip', 'zstd'] }).notNull().default('plain'),
     storedSizeBytes: bigint('stored_size_bytes', { mode: 'number' }).notNull().default(0),
     originalFilename: varchar('original_filename', { length: 255 }),
     fileSizeBytes: bigint('file_size_bytes', { mode: 'number' }).notNull().default(0),
@@ -104,6 +104,7 @@ export const books = pgTable(
     sourceId: varchar('source_id', { length: 64 }),
     sourceUrl: varchar('source_url', { length: 1000 }),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    lastRefreshQueuedAt: timestamp('last_refresh_queued_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -247,6 +248,9 @@ export const syncJobs = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     bookId: uuid('book_id').references(() => books.id, { onDelete: 'set null' }),
+    // book_id becomes NULL on deletion. Preserve the original intent across retries.
+    targeted: boolean('targeted').notNull().default(false),
+    autoRefresh: boolean('auto_refresh').notNull().default(false),
     batchId: uuid('batch_id').references(() => syncBatches.id, { onDelete: 'set null' }),
     sourceId: varchar('source_id', { length: 64 }),
     sourceName: varchar('source_name', { length: 120 }),

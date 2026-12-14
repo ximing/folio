@@ -2,13 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config, envSchema } from '../config.js';
 import { evictBookCache } from './book-cache.js';
 import {
   deleteBookBlobs, ensureLocalBookFile, openLocalBook, planBookBlobs, readBookChapters,
-  verifyBookBlobs, writeBookBlobs,
+  loadGzipForConversion, readBookBodyForSync, readChaptersForSync, verifyBookBlobs, writeBookBlobs,
 } from './book-store.js';
 import { bookRelPathFor, readChapterSlice, resolveSafeBookPath, writeBookFileAtomic } from './local-books.js';
 
@@ -98,6 +98,8 @@ describe('book revisions', () => {
   it('stores plain local files and invalidates the index even for identical body SHA', async () => {
     const old = await save('local');
     expect(old.storedSizeBytes).toBe(utf8Buffer.length);
+    expect(await readBookBodyForSync(old)).toEqual(utf8Buffer);
+    await expect(readBookBodyForSync({ ...old, contentSha256: 'invalid' })).rejects.toThrow('checksum');
     expect(await readChapterSlice(await openLocalBook(old), 6, 6)).toBe('示例');
     expect(await readBookChapters(old)).toEqual(chapters);
     const renamed = chapters.map((ch) => ({ ...ch, title: '修订' }));
@@ -132,15 +134,19 @@ describe('book revisions', () => {
       forcePathStyle: false, requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
     }));
+    expect(book.storageEncoding).toBe('zstd');
+    expect(book.fileRelPath.endsWith('/book.txt.zst')).toBe(true);
     const body = objects.get(book.fileRelPath)!;
-    const key = book.fileRelPath.replace('book.txt.gz', 'chapters.json.gz');
+    const key = book.fileRelPath.replace('book.txt.zst', 'chapters.json.zst');
     const index = objects.get(key)!;
-    expect(gunzipSync(body)).toEqual(utf8Buffer);
-    expect(JSON.parse(gunzipSync(index).toString())).toEqual({
+    expect(zstdDecompressSync(body)).toEqual(utf8Buffer);
+    expect(JSON.parse(zstdDecompressSync(index).toString())).toEqual({
       v: 1, chapters: [['一', 2, 0, 6], ['二', 2, 6, 6]],
     });
     expect(book.storedSizeBytes).toBe(body.length + index.length);
     await verifyBookBlobs(book, true, chapters);
+    expect(await readBookBodyForSync(book)).toEqual(utf8Buffer);
+    expect(await readChaptersForSync(book)).toEqual(chapters);
     await expect(stat(resolveSafeBookPath('book-cache'))).rejects.toMatchObject({ code: 'ENOENT' });
     send.mockClear();
     const files = await Promise.all(Array.from({ length: 12 }, () => ensureLocalBookFile(book)));
@@ -161,13 +167,31 @@ describe('book revisions', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it('handles gzip archives for conversion and cleans only the old revision', async () => {
+    const book = await save();
+    const fileRelPath = `books/${userId}/${id}/${randomUUID()}/book.txt.gz`;
+    const old = { ...book, storageEncoding: 'gzip', fileRelPath };
+    objects.set(fileRelPath, gzipSync(utf8Buffer));
+    objects.set(fileRelPath.replace('book.txt', 'chapters.json'), gzipSync(JSON.stringify({
+      v: 1, chapters: [['一', 2, 0, 6], ['二', 2, 6, 6]],
+    })));
+    expect(await loadGzipForConversion(old)).toEqual({ utf8Buffer, chapters });
+    await expect(stat(resolveSafeBookPath('book-cache'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readBookChapters(old)).toEqual(chapters);
+    expect(await readBookBodyForSync(old)).toEqual(utf8Buffer);
+    expect(await readFile(await ensureLocalBookFile(old))).toEqual(utf8Buffer);
+    await deleteBookBlobs(old);
+    expect(objects.size).toBe(2);
+    await verifyBookBlobs(book, true, chapters);
+  });
+
   it('cleans partial writes and retries after a bad checksum', async () => {
     send.mockRejectedValueOnce(new Error('failed put'));
     await expect(save()).rejects.toThrow('failed put');
     expect(objects.size).toBe(0);
     const book = await save();
     const original = objects.get(book.fileRelPath)!;
-    objects.set(book.fileRelPath, gzipSync(Buffer.alloc(utf8Buffer.length)));
+    objects.set(book.fileRelPath, zstdCompressSync(Buffer.alloc(utf8Buffer.length)));
     await expect(ensureLocalBookFile(book)).rejects.toThrow('checksum mismatch');
     objects.set(book.fileRelPath, original);
     expect(await readFile(await ensureLocalBookFile(book))).toEqual(utf8Buffer);

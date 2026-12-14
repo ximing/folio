@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22+，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
+Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22.15+ LTS，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
 
 ### 子系统与包结构
 
@@ -24,7 +24,7 @@ Codex 的根指令在 `AGENTS.md`。改下面这些全局规则或常用命令�
 - **ESM 导入**：TypeScript 相对导入一律带 `.js` 后缀。
 - **契约先行**：前后端与 CLI 共享类型均从 `@folio/dto` 导入；修改 API 先改 `packages/dto` 并重新构建。
 - **数据库迁移**：改表结构必须走 `apps/server/src/db/schema.ts` → `migrate:generate` → `migrate`，禁止手改数据库。
-- **正文和目录** 统一使用 `apps/server/src/storage/book-store.ts`。新版本写入独立 UUID 目录，按 `books.storage_driver` 和 `file_rel_path` 混合读取本地明文及 S3 gzip 对象。旧书缺少本地目录时回退 `book_chapters`，新入库和替换不写章节行。S3 读缓存位于 `DATA_DIR/book-cache`。
+- **正文和目录** 统一使用 `apps/server/src/storage/book-store.ts`。新版本写入独立 UUID 目录，按 `books.storage_driver` 和 `file_rel_path` 混合读取本地明文及 S3 Zstd 9 对象。旧书缺少本地目录时回退 `book_chapters`，新入库和替换不写章节行。S3 读缓存位于 `DATA_DIR/book-cache`。
 - **存储配置** 正文使用 `BOOK_S3_*`，OSS 使用 virtual-hosted style。封面独立使用 `ATTACHMENT_S3_*`。禁止提交私有桶名和凭证。
 - **测试隔离** 测试只加载 `apps/server/.env.test`，使用专用数据库、测试桶和 OIDC realm，绝不混用开发或生产凭证。
 - **安全与隐私**：禁止把真实密钥、Token、`.env` 或入口源站 IP 提交进仓库；`.env.production.example` 只放 `change-me` 占位符，Nginx 源站 IP 写在入口机本地 `folio.aimo.plus.upstream`。

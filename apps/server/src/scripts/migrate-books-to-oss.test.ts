@@ -73,7 +73,7 @@ describe.runIf(inject('isolatedDb').available)('book maintenance with isolated P
     config.BOOK_STORAGE_DRIVER = 's3';
     vi.spyOn(store, 'writeBookBlobs').mockImplementation(async (input) => ({
       fileRelPath: store.planBookBlobs(input.userId, input.bookId, 's3', input.revision).fileRelPath,
-      storageDriver: 's3', storageEncoding: 'gzip', storedSizeBytes: 85,
+      storageDriver: 's3', storageEncoding: 'zstd', storedSizeBytes: 85,
     }));
     const verify = vi.spyOn(store, 'verifyBookBlobs').mockResolvedValue(undefined);
     verify.mockImplementationOnce(async (book) => {

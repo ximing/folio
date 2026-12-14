@@ -977,6 +977,12 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     let activeTotal = 0;
     let maxTotal = 0;
 
+    // Wait for all four claims (including idle slots) rather than assuming
+    // the remote PG round trips fit within a fixed number of milliseconds.
+    let release!: () => void;
+    let claims = 0;
+    const allClaimed = new Promise<void>((resolve) => { release = resolve; });
+    const markClaim = () => { if (++claims === 4) release(); };
     const slowDownload = async (source: SourceRule, bookUrl: string): Promise<DownloadBookResult> => {
       activeTotal += 1;
       maxTotal = Math.max(maxTotal, activeTotal);
@@ -984,7 +990,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       activeBySource.set(source.id, curSrc);
       maxBySource.set(source.id, Math.max(maxBySource.get(source.id) ?? 0, curSrc));
 
-      await new Promise((r) => setTimeout(r, 200));
+      markClaim();
+      await allClaimed;
 
       activeTotal -= 1;
       activeBySource.set(source.id, (activeBySource.get(source.id) ?? 1) - 1);
@@ -1010,14 +1017,13 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     // - bqg-info allows 2 simultaneous jobs (blocks the 3rd)
     // - d8zw (d8zw-mirror) allows 1 simultaneous job (blocks the 2nd)
     // - 4th slot gets null because both groups are at capacity!
-    const [r1, r2, r3, r4] = await Promise.all([
-      processOneSyncJob({ downloadBookFn: slowDownload }),
-      processOneSyncJob({ downloadBookFn: slowDownload }),
-      processOneSyncJob({ downloadBookFn: slowDownload }),
-      processOneSyncJob({ downloadBookFn: slowDownload }),
-    ]);
+    const slots = await Promise.all(Array.from({ length: 4 }, async () => {
+      const result = await processOneSyncJob({ downloadBookFn: slowDownload });
+      if (!result) markClaim();
+      return result;
+    }));
 
-    const finishedBatch = [r1, r2, r3, r4].filter(Boolean);
+    const finishedBatch = slots.filter(Boolean);
     expect(finishedBatch).toHaveLength(3);
     expect(maxTotal).toBe(3);
     expect(maxBySource.get('bqg-info')).toBe(2);
@@ -1031,6 +1037,96 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect([r5?.sourceId, r6?.sourceId].sort()).toEqual(['bqg-info', 'd8zw']);
     expect(r5?.status).toBe('completed');
     expect(r6?.status).toBe('completed');
+  });
+
+  it('compares the whole TOC, fetches only appended chapters and preserves old bytes on failure', async () => {
+    const url = 'https://www.bqg.info/book/refresh-1234/';
+    const title = '增量追更测试';
+    const meta = { title, author: '张三', description: '', category: null, rawCategory: null,
+      serialStatus: 'ongoing' as const, coverUrl: null };
+    const chapters = ['第１章 起', '第2章 无名', '第3章 路', '第4章 归'].map((name, index) => ({
+      title: name, index, url: url + index + '.html', content: '此处为正文，测试中文😀' + index,
+      status: 'fetched' as const,
+    }));
+    const makeResult = (items: DownloadedChapter[]): DownloadBookResult => {
+      const assembled = assembleTxtWithChapters(title, meta.author, items);
+      return {
+        ...meta, txtContent: assembled.txtContent, assembledChapters: assembled.chapters,
+        chapters: items, totalChapters: items.length,
+        fetchedChapters: assembled.chapters.length, failedChapters: items.length - assembled.chapters.length,
+      };
+    };
+    const enqueue = async (bookId?: string) => {
+      const response = await app.inject({
+        method: 'POST', url: '/api/sources/sync-jobs', headers: { authorization: `Bearer ${tokenA}` },
+        payload: { url, bookId, maxRetries: 1 },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json<SyncJob>();
+    };
+    const original = makeResult(chapters.slice(0, 2));
+    await enqueue();
+    const seed = await processOneSyncJob({ downloadBookFn: async () => original });
+    const id = seed!.bookId!;
+    const row = async () => (await iso.db.select().from(books).where(eq(books.id, id)))[0]!;
+    const initial = await row();
+    const auth = { authorization: `Bearer ${tokenA}` };
+    await app.inject({
+      method: 'PUT', url: `/api/books/${id}/progress`, headers: auth,
+      payload: { chapterIndex: 1, scrollRatio: 0.33 },
+    });
+    const toc = (items: DownloadedChapter[]) => ({
+      ...meta, tocUrl: url, chapters: items.map(ch => ({
+        url: ch.url, title: ch.title.normalize('NFKC').replace(' ', ''),
+      })),
+    });
+    for (const items of [chapters.slice(0, 2), chapters.slice(0, 1), [chapters[1]!, chapters[0]!, chapters[2]!]]) {
+      await enqueue(id);
+      const skipped = await processOneSyncJob({
+        fetchBookTocFn: async () => toc(items),
+        downloadBookFn: async () => { throw new Error('must not request a chapter'); },
+      });
+      expect(skipped?.status).toBe('skipped');
+      expect((await row()).fileRelPath).toBe(initial.fileRelPath);
+    }
+    const refresh = await enqueue(id);
+    const retry = await processOneSyncJob({
+      fetchBookTocFn: async () => toc(chapters),
+      downloadBookFn: async (_source, _url, options) => {
+        expect(options?.startIndex).toBe(2);
+        const third = chapters[2]!;
+        await options?.onChapterResult?.(third);
+        return makeResult([third, { ...chapters[3]!, status: 'failed', content: '' }]);
+      },
+    });
+    expect(retry?.status).toBe('pending');
+    expect((await row()).fileRelPath).toBe(initial.fileRelPath);
+    await iso.db.update(syncJobs).set({ nextRetryAt: null, autoRefresh: true }).where(eq(syncJobs.id, refresh.id));
+    chapters[2]!.url = url + 'revised.html';
+    const completed = await processOneSyncJob({
+      fetchBookTocFn: async () => toc(chapters),
+      downloadBookFn: async (_source, _url, options) => {
+        expect(options?.startIndex).toBe(2);
+        expect(options?.existingChapters?.has(2)).toBeFalsy();
+        return makeResult(chapters.slice(2));
+      },
+    });
+    expect(completed).toMatchObject({ status: 'completed', totalChapters: 4, fetchedChapters: 4, bookId: id });
+    const detail = await app.inject({ method: 'GET', url: `/api/books/${id}`, headers: auth });
+    expect(detail.json<Book>().readingProgress).toMatchObject({ chapterIndex: 1, scrollRatio: 0.33 });
+    const download = await app.inject({ method: 'GET', url: `/api/books/${id}/download`, headers: auth });
+    expect(download.body).toBe(makeResult(chapters).txtContent);
+    const index = await app.inject({ method: 'GET', url: `/api/books/${id}/chapters`, headers: auth });
+    for (const item of index.json<ChapterListResponse>().chapters) {
+      const ch = chapters[item.index]!;
+      const range = download.rawPayload.subarray(item.byteOffset, item.byteOffset + item.byteLength);
+      expect(range.toString()).toBe(ch.title + '\n\n' + ch.content);
+    }
+    await enqueue(id);
+    await app.inject({ method: 'DELETE', url: `/api/books/${id}`, headers: auth });
+    const stale = await processOneSyncJob({ downloadBookFn: async () => original });
+    expect(stale?.status).toBe('skipped');
+    expect(await row()).toBeUndefined();
   });
 
   it('checkpoints downloaded chapters on shutdown abort and resumes from disk cache', async () => {
