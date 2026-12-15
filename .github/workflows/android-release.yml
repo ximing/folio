@@ -120,8 +120,8 @@ jobs:
       - name: Expo prebuild (android)
         run: pnpm --filter @folio/mobile exec expo prebuild --platform android --clean
 
-      - name: Build release APK
-        run: ./gradlew assembleRelease
+      - name: Build ARM64 release APK
+        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
         working-directory: apps/mobile/android
 
       - name: Package release APK and SHA256SUMS
@@ -131,6 +131,11 @@ jobs:
           src_apk="$(ls apps/mobile/android/app/build/outputs/apk/release/*.apk | head -n 1)"
           if [[ -z "$src_apk" || ! -f "$src_apk" ]]; then
             echo "::error::Release APK not found"
+            exit 1
+          fi
+          abis="$(unzip -Z1 "$src_apk" | awk -F/ '$1 == "lib" && /\.so$/ {print $2}' | sort -u)"
+          if [[ "$abis" != "arm64-v8a" ]]; then
+            echo "::error::Expected only arm64-v8a libraries, found: ${abis:-none}"
             exit 1
           fi
           cp "$src_apk" dist-apk/folio-release.apk
