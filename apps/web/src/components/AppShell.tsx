@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronDown,
   Compass,
+  KeyRound,
   LogOut,
   Settings,
   Upload,
@@ -42,6 +43,10 @@ export function AppShell({
       setInternalUploadOpen(next);
     }
   };
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -136,7 +141,16 @@ export function AppShell({
                     onClick={() => setMenuOpen(false)}
                   >
                     <Settings size={15} />
-                    <span>个人设置与 APP Key</span>
+                    <span>个人设置</span>
+                  </Link>
+                  <Link
+                    to="/settings?section=keys"
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <KeyRound size={15} />
+                    <span>APP Key</span>
                   </Link>
                   <button
                     type="button"

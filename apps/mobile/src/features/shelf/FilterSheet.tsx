@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   BOOK_CATEGORIES,
   type BookSerialStatus,
@@ -58,6 +58,11 @@ export function FilterSheet({
 }) {
   const t = useTheme();
   const styles = useMemo(() => createStyles(t), [t]);
+
+  const [keyword, setKeyword] = useState('');
+  const [limit, setLimit] = useState(24);
+  const query = keyword.trim().toLowerCase();
+  const matches = query ? tags.filter((tag) => tag.name.toLowerCase().includes(query)) : tags;
 
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -126,14 +131,22 @@ export function FilterSheet({
 
       {tags.length > 0 ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>标签</Text>
+          <Text style={styles.sectionTitle}>标签 · {matches.length}</Text>
+          <TextInput
+            accessibilityLabel="搜索标签"
+            placeholder="搜索全部标签"
+            placeholderTextColor={t.fgTertiary}
+            style={styles.search}
+            value={keyword}
+            onChangeText={(text) => { setKeyword(text); setLimit(24); }}
+          />
           <View style={styles.chipWrap}>
             <Chip
               label="全部标签"
               selected={selectedTag === ''}
               onPress={() => onChangeTag('')}
             />
-            {tags.slice(0, 24).map((tag) => (
+            {matches.slice(0, limit).map((tag) => (
               <Chip
                 key={tag.name}
                 label={`${tag.name} (${tag.count})`}
@@ -142,11 +155,14 @@ export function FilterSheet({
               />
             ))}
           </View>
+          {matches.length > limit && (
+            <Button size="sm" variant="ghost" onPress={() => setLimit(limit + 24)}>更多标签</Button>
+          )}
         </View>
       ) : null}
 
       <View style={styles.footer}>
-        <Button variant="secondary" style={styles.footerBtn} onPress={onReset}>
+        <Button variant="secondary" style={styles.footerBtn} onPress={() => { setKeyword(''); setLimit(24); onReset(); }}>
           重置筛选
         </Button>
         <Button style={styles.footerBtn} onPress={onClose}>
@@ -159,6 +175,10 @@ export function FilterSheet({
 
 const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
+    search: {
+      color: t.fgPrimary, backgroundColor: t.bgCanvas, borderRadius: t.radius.md,
+      paddingHorizontal: t.space[3], minHeight: 42,
+    },
     section: {
       gap: t.space[2],
     },

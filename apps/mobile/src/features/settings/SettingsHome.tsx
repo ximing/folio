@@ -18,7 +18,6 @@ import {
   LogOut,
   Palette,
   RefreshCw,
-  Server,
   Trash2,
 } from 'lucide-react-native';
 import { Button } from '../../components/Button';
@@ -36,8 +35,8 @@ import { ReaderPrefsSheet } from './ReaderPrefsSheet';
 
 const THEME_OPTIONS: readonly { value: ThemeChoice; label: string }[] = [
   { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色暖纸' },
-  { value: 'dark', label: '深色夜读' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
 ];
 
 export const SettingsHome = observer(function SettingsHome() {
@@ -96,7 +95,7 @@ export const SettingsHome = observer(function SettingsHome() {
 
   return (
     <Screen scroll edges={['top']}>
-      <Text style={styles.heading}>我的</Text>
+      <Text style={styles.heading}>设置</Text>
 
       <View style={styles.profileCard}>
         {user?.avatarUrl ? (
@@ -113,23 +112,17 @@ export const SettingsHome = observer(function SettingsHome() {
           <Text style={styles.profileEmail} numberOfLines={1}>
             {user?.email || '已登录'}
           </Text>
+          <Text selectable style={styles.serverText} numberOfLines={1}>{auth.serverUrl}</Text>
         </View>
       </View>
 
+      <Text style={styles.groupTitle}>外观与阅读</Text>
       <View style={styles.card}>
-        <View style={styles.cardHeader}>
-          <Server size={16} color={t.fgSecondary} />
-          <Text style={styles.cardTitle}>当前服务器</Text>
-        </View>
-        <Text style={styles.serverText} numberOfLines={1}>
-          {auth.serverUrl}
-        </Text>
-      </View>
-
-      <View style={styles.card}>
-        <View style={styles.cardHeader}>
-          <Palette size={16} color={t.fgSecondary} />
-          <Text style={styles.cardTitle}>应用主题</Text>
+        <View style={styles.rowBetween}>
+          <View style={styles.cardHeader}>
+            <Palette size={18} color={t.accent} />
+            <Text style={styles.cardTitle}>应用主题</Text>
+          </View>
         </View>
         <View style={styles.chipRow}>
           {THEME_OPTIONS.map((opt) => (
@@ -141,30 +134,32 @@ export const SettingsHome = observer(function SettingsHome() {
             />
           ))}
         </View>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setPrefsOpen(true)}
+          style={({ pressed }) => [styles.rowBetween, styles.divider, pressed && styles.pressed]}
+        >
+          <View style={styles.cardHeader}>
+            <BookType size={18} color={t.accent} />
+            <View style={styles.rowText}>
+              <Text style={styles.cardTitle}>阅读偏好</Text>
+              <Text style={styles.cardSub}>翻页方式、主题、字号与行高</Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color={t.fgSecondary} />
+        </Pressable>
       </View>
 
-      <Pressable
-        onPress={() => setPrefsOpen(true)}
-        style={({ pressed }) => [styles.card, styles.rowCard, pressed ? styles.pressed : null]}
-      >
-        <View style={styles.cardHeader}>
-          <BookType size={16} color={t.fgSecondary} />
-          <View>
-            <Text style={styles.cardTitle}>默认阅读排版</Text>
-            <Text style={styles.cardSub}>阅读主题、翻页方式、字号与行高</Text>
-          </View>
-        </View>
-        <ChevronRight size={18} color={t.fgTertiary} />
-      </Pressable>
-
+      <Text style={styles.groupTitle}>存储与更新</Text>
       <View style={styles.card}>
         <View style={styles.rowBetween}>
           <View style={styles.cardHeader}>
-            <HardDrive size={16} color={t.fgSecondary} />
-            <View>
+            <HardDrive size={18} color={t.accent} />
+            <View style={styles.rowText}>
               <Text style={styles.cardTitle}>离线缓存</Text>
               <Text style={styles.cardSub}>
-                已缓存 {offline.bookCount} 本 · 共 {formatFileSize(offline.totalBytes)}
+                {offline.bookCount} 本 · {formatFileSize(offline.totalBytes)}
               </Text>
             </View>
           </View>
@@ -178,13 +173,11 @@ export const SettingsHome = observer(function SettingsHome() {
             清空
           </Button>
         </View>
-      </View>
 
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
+        <View style={[styles.rowBetween, styles.divider]}>
           <View style={styles.cardHeader}>
-            <Download size={16} color={t.fgSecondary} />
-            <View>
+            <Download size={18} color={t.accent} />
+            <View style={styles.rowText}>
               <Text style={styles.cardTitle}>应用版本</Text>
               <Text style={styles.cardSub}>
                 当前 v{update.current.versionName} ({update.current.versionCode})
@@ -250,8 +243,8 @@ export const SettingsHome = observer(function SettingsHome() {
       </View>
 
       <Button
-        variant="secondary"
-        size="lg"
+        variant="ghost"
+        size="md"
         icon={<LogOut size={16} color={t.danger} />}
         onPress={handleLogout}
         style={styles.logoutBtn}
@@ -275,8 +268,8 @@ const createStyles = (t: ThemeTokens) =>
     profileCard: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: t.space[4],
-      backgroundColor: t.bgCard,
+      gap: t.space[3],
+      backgroundColor: t.accentSoft,
       borderRadius: t.radius.lg,
       borderWidth: 1,
       borderColor: t.border,
@@ -325,11 +318,9 @@ const createStyles = (t: ThemeTokens) =>
       padding: t.space[4],
       gap: t.space[3],
     },
-    rowCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
+    divider: { borderTopWidth: 1, borderTopColor: t.border, paddingTop: t.space[3] },
+    groupTitle: { color: t.fgSecondary, ...t.type.meta, fontWeight: '600', marginTop: t.space[1] },
+    rowText: { flexShrink: 1 },
     pressed: {
       backgroundColor: t.bgHover,
     },
@@ -355,14 +346,7 @@ const createStyles = (t: ThemeTokens) =>
       color: t.fgSecondary,
       marginTop: 2,
     },
-    serverText: {
-      fontSize: t.type.meta.fontSize,
-      color: t.fgSecondary,
-      backgroundColor: t.bgSubtle,
-      paddingHorizontal: t.space[3],
-      paddingVertical: t.space[2],
-      borderRadius: t.radius.md,
-    },
+    serverText: { ...t.type.caption, color: t.fgSecondary },
     chipRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',

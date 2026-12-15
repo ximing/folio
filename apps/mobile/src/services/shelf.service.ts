@@ -43,54 +43,53 @@ export class ShelfService extends Service {
     return count;
   }
 
+  private revision = 0;
+
   async loadInitial(): Promise<void> {
-    if (this.loading) return;
-    this.loading = true;
-    this.error = null;
-    try {
-      const [listRes, tagsRes, catsRes] = await Promise.all([
-        this.fetchPage(0),
-        client.listTags().catch(() => this.tags),
-        client.listCategories().catch(() => this.categories),
-      ]);
-      this.books = listRes.items;
-      this.total = listRes.total;
-      this.tags = tagsRes;
-      this.categories = catsRes;
-    } catch (err) {
-      this.error = humanError(err, '加载书架失败');
-    } finally {
-      this.loading = false;
-    }
+    await this.reload('initial');
   }
 
   async refresh(silent = false): Promise<void> {
-    if (!silent) this.refreshing = true;
+    await this.reload(silent ? 'silent' : 'pull');
+  }
+
+  // A filter change supersedes all earlier requests, including pagination.
+  private async reload(mode: 'initial' | 'silent' | 'pull'): Promise<void> {
+    const revision = ++this.revision;
+    this.loading = mode !== 'pull';
+    this.refreshing = mode === 'pull';
+    this.loadingMore = false;
     this.error = null;
     try {
-      const [listRes, tagsRes, catsRes] = await Promise.all([
+      const [list, tags, categories] = await Promise.all([
         this.fetchPage(0),
         client.listTags().catch(() => this.tags),
         client.listCategories().catch(() => this.categories),
       ]);
-      this.books = listRes.items;
-      this.total = listRes.total;
-      this.tags = tagsRes;
-      this.categories = catsRes;
+      if (revision !== this.revision) return;
+      this.books = list.items;
+      this.total = list.total;
+      this.tags = tags;
+      this.categories = categories;
     } catch (err) {
-      if (!silent) {
-        this.error = humanError(err, '刷新书架失败');
+      if (revision === this.revision && (mode !== 'silent' || !this.books.length)) {
+        this.error = humanError(err, '加载书库失败');
       }
     } finally {
-      if (!silent) this.refreshing = false;
+      if (revision === this.revision) {
+        this.loading = false;
+        this.refreshing = false;
+      }
     }
   }
 
   async loadMore(): Promise<void> {
     if (this.loading || this.refreshing || this.loadingMore || !this.hasMore) return;
+    const revision = this.revision;
     this.loadingMore = true;
     try {
       const res = await this.fetchPage(this.books.length);
+      if (revision !== this.revision) return;
       const seen = new Set(this.books.map((b) => b.id));
       const merged = [...this.books];
       for (const item of res.items) {
@@ -104,7 +103,7 @@ export class ShelfService extends Service {
     } catch {
       // Keep current list on pagination failure.
     } finally {
-      this.loadingMore = false;
+      if (revision === this.revision) this.loadingMore = false;
     }
   }
 
@@ -124,6 +123,8 @@ export class ShelfService extends Service {
     if (next.category !== undefined) this.category = next.category;
     if (next.serialStatus !== undefined) this.serialStatus = next.serialStatus;
     if (next.selectedTag !== undefined) this.selectedTag = next.selectedTag;
+    this.books = [];
+    this.total = 0;
     await this.loadInitial();
   }
 
@@ -132,6 +133,8 @@ export class ShelfService extends Service {
     this.category = '';
     this.serialStatus = '';
     this.selectedTag = '';
+    this.books = [];
+    this.total = 0;
     await this.loadInitial();
   }
 

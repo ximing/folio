@@ -14,11 +14,13 @@ import { useTheme } from '../../theme/use-theme';
 
 export function BookCard({
   book,
+  tileWidth,
   offlineCached,
   onOpenReader,
   onOpenDetail,
 }: {
   book: Book;
+  tileWidth?: number;
   offlineCached: boolean;
   onOpenReader: () => void;
   onOpenDetail: () => void;
@@ -39,6 +41,34 @@ export function BookCard({
     ? formatRelativeTime(progress.updatedAt)
     : formatRelativeTime(book.updatedAt);
 
+  if (tileWidth) {
+    return (
+      <View style={[styles.tile, { width: tileWidth }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`阅读《${book.title}》，${progressLabel}`}
+          accessibilityHint="长按查看详情"
+          onPress={onOpenReader}
+          onLongPress={onOpenDetail}
+          style={({ pressed }) => [styles.cover, pressed && { opacity: 0.75 }]}
+        >
+          <BookCover title={book.title} author={book.author} coverUrl={book.coverUrl} size="fluid" />
+          {offlineCached && (
+            <View style={styles.cached}>
+              <CheckCircle2 size={14} color={t.success} accessibilityLabel="已离线" />
+            </View>
+          )}
+        </Pressable>
+        <Pressable onPress={onOpenDetail} accessibilityLabel={`查看《${book.title}》详情`}>
+          <Text style={styles.tileTitle} numberOfLines={1}>{book.title}</Text>
+          <Text style={styles.tileMeta} numberOfLines={1}>
+            {progress ? `已读 ${percent}%` : book.author || '佚名'}
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     <Pressable
       onPress={onOpenReader}
@@ -49,7 +79,7 @@ export function BookCard({
 
       <View style={styles.main}>
         <View style={styles.titleRow}>
-          <Text style={styles.title} numberOfLines={1}>
+          <Text style={styles.title} numberOfLines={2}>
             {book.title}
           </Text>
           <Pressable
@@ -104,6 +134,9 @@ export function BookCard({
               </Text>
             </View>
           ) : null}
+          {book.missingChapterCount > 0 && (
+            <Text style={styles.missing}>缺 {book.missingChapterCount} 章</Text>
+          )}
           {offlineCached ? (
             <View style={[styles.badge, styles.badgeSuccess]}>
               <CheckCircle2 size={11} color={t.success} />
@@ -115,13 +148,15 @@ export function BookCard({
         <View style={styles.progressSection}>
           <View style={styles.progressRow}>
             <Text style={styles.progressText} numberOfLines={1}>
-              {progressLabel}
+              {progress ? `续读 · ${progressLabel}` : '开始阅读'}
             </Text>
             <Text style={styles.timeText}>{timeLabel}</Text>
           </View>
-          <View style={styles.track}>
-            <View style={[styles.fill, { width: `${percent}%` }]} />
-          </View>
+          {progress && (
+            <View style={styles.track}>
+              <View style={[styles.fill, { width: `${percent}%` }]} />
+            </View>
+          )}
         </View>
       </View>
     </Pressable>
@@ -130,6 +165,15 @@ export function BookCard({
 
 const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
+    tile: { minWidth: 0, gap: t.space[2] },
+    cover: { alignItems: 'stretch' },
+    cached: {
+      position: 'absolute', top: 5, right: 5,
+      borderRadius: t.radius.pill, padding: 3, backgroundColor: t.successSoft,
+    },
+    tileTitle: { color: t.fgPrimary, fontSize: t.type.meta.fontSize + 1, fontWeight: '600' },
+    tileMeta: { color: t.fgSecondary, fontSize: t.type.meta.fontSize - 1, marginTop: 3 },
+    missing: { color: t.warning, fontSize: t.type.caption.fontSize, alignSelf: 'center' },
     card: {
       flexDirection: 'row',
       gap: t.space[3],
@@ -226,7 +270,7 @@ const createStyles = (t: ThemeTokens) =>
     progressText: {
       flex: 1,
       fontSize: t.type.caption.fontSize + 1,
-      color: t.fgSecondary,
+      color: t.accent,
     },
     timeText: {
       fontSize: t.type.caption.fontSize,

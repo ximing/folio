@@ -23,6 +23,7 @@ import {
   DownloadCloud,
   ExternalLink,
   Layers,
+  ListChecks,
   Link2,
   Loader2,
   Pause,
@@ -33,7 +34,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { AppShell } from '../components/AppShell';
 import { LibraryStorage } from '../components/LibraryStorage.js';
 import { isJobActive, jobKind, jobLabel } from '../lib/sync-view.js';
@@ -125,6 +126,13 @@ function parseBatchTextToItems(rawText: string): SyncBatchItemInput[] {
 export function SourcesPage() {
   const { notify } = useToast();
 
+  const [params] = useSearchParams();
+  const view = params.get('view');
+  const showJobs = view === 'jobs';
+  const showCatalog = view === 'catalog';
+  const creating = !showJobs && !showCatalog;
+  const [method, setMethod] = useState<'search' | 'direct' | 'batch'>('search');
+
   // Sources catalog
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
@@ -143,7 +151,6 @@ export function SourcesPage() {
   const [syncingUrl, setSyncingUrl] = useState<string | null>(null);
 
   // Direct URL sync form
-  const [showDirectForm, setShowDirectForm] = useState(false);
   const [directUrl, setDirectUrl] = useState('');
   const [directSourceId, setDirectSourceId] = useState('');
   const [directTitle, setDirectTitle] = useState('');
@@ -156,7 +163,6 @@ export function SourcesPage() {
   const [directSubmitting, setDirectSubmitting] = useState(false);
 
   // Batch sync panel
-  const [showBatchForm, setShowBatchForm] = useState(false);
   const [batchName, setBatchName] = useState('');
   const [batchText, setBatchText] = useState('');
   const [batchTags, setBatchTags] = useState<string[]>([]);
@@ -168,8 +174,11 @@ export function SourcesPage() {
   // Sync jobs queue & archive
   const [jobs, setJobs] = useState<SyncJob[]>([]);
   const [jobsTotal, setJobsTotal] = useState(0);
-  const [jobTab, setJobTab] = useState<JobFilterTab>('all');
-  const [jobPage, setJobPage] = useState(1);
+  const [queueFilter, setJobTab] = useState<JobFilterTab>('all');
+  const [queuePage, setJobPage] = useState(1);
+  const jobTab = showJobs ? queueFilter : 'all';
+  const jobPage = showJobs ? queuePage : 1;
+  const [jobsError, setJobsError] = useState(false);
   const [jobsLoading, setJobsLoading] = useState(true);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [retryingKey, setRetryingKey] = useState<string | null>(null);
@@ -183,7 +192,6 @@ export function SourcesPage() {
   const [catalogSummary, setCatalogSummary] = useState<CatalogSummary | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogCollapsed, setCatalogCollapsed] = useState(false);
   const [catalogFeedsExpanded, setCatalogFeedsExpanded] = useState(false);
   const [catalogTier, setCatalogTier] = useState<1 | 2 | 3>(2);
   const [catalogStarting, setCatalogStarting] = useState(false);
@@ -247,8 +255,9 @@ export function SourcesPage() {
           setJobs(res.items);
           setJobsTotal(res.total);
         }
+        setJobsError(false);
       } catch {
-        // Keep previous list on transient poll failure
+        if (request === jobRequest.current && !silent) setJobsError(true);
       } finally {
         if (request === jobRequest.current) setJobsLoading(false);
       }
@@ -312,15 +321,12 @@ export function SourcesPage() {
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
-    if (!keyword.trim()) return;
+    if (!keyword.trim() || !selectedSourceIds.length) return;
     setSearching(true);
     setSearchError(null);
     setShowErrors(false);
     try {
-      const res = await api.searchSources(
-        keyword.trim(),
-        selectedSourceIds.length > 0 ? selectedSourceIds : undefined,
-      );
+      const res = await api.searchSources(keyword.trim(), selectedSourceIds);
       setSearchResponse(res);
     } catch (err) {
       setSearchError(err instanceof ApiError ? err.message : '书源检索失败，请稍后重试。');
@@ -340,9 +346,9 @@ export function SourcesPage() {
         tags: syncTags.length > 0 ? syncTags : undefined,
         duplicatePolicy: searchDuplicatePolicy,
       });
-      if (jobTab === 'all' || jobTab === 'active') {
-        setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
-      }
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
+      setJobTab('all');
+      setJobPage(1);
       void loadJobs(true);
       notify(`已开始同步《${result.title}》`, 'success');
     } catch (err) {
@@ -368,10 +374,10 @@ export function SourcesPage() {
         duplicatePolicy: directDuplicatePolicy,
         maxChapters: Number.isFinite(maxChap) && maxChap && maxChap > 0 ? maxChap : undefined,
       });
-      if (jobTab === 'all' || jobTab === 'active') {
-        setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
-      }
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
       void loadJobs(true);
+      setJobTab('all');
+      setJobPage(1);
       setDirectUrl('');
       setDirectTitle('');
       setDirectAuthor('');
@@ -542,361 +548,86 @@ export function SourcesPage() {
     }
   };
 
+  const changeJobPage = (next: number) => {
+    setJobPage(next);
+    window.scrollTo(0, 0);
+  };
+
+  const showLatestJobs = () => {
+    setJobTab('all');
+    changeJobPage(1);
+  };
+
   const parsedBatchCount = useMemo(() => parseBatchTextToItems(batchText).length, [batchText]);
   const totalJobPages = Math.max(1, Math.ceil(jobsTotal / JOBS_PAGE_SIZE));
 
   return (
     <AppShell>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">书源检索与同步</h1>
-          <p className="page-subtitle">
-            聚合检索内置书源，将全本小说一键拉取并整理入你的私人书库。
-          </p>
-        </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-          <button
-            type="button"
-            className={`btn btn-secondary ${showBatchForm ? 'chip-active' : ''}`}
-            onClick={() => setShowBatchForm((v) => !v)}
-          >
-            <Layers size={15} />
-            <span>{showBatchForm ? '收起批量同步' : '批量导入同步'}</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-secondary ${showDirectForm ? 'chip-active' : ''}`}
-            onClick={() => setShowDirectForm((v) => !v)}
-          >
-            <Link2 size={15} />
-            <span>{showDirectForm ? '收起按网址同步' : '按网址直接同步'}</span>
-          </button>
-        </div>
+      <div className="workspace-heading">
+        <h1 className="page-title">书源同步</h1>
+        {!showCatalog && catalogSummary && (
+          <Link to="?view=catalog" className="crawl-indicator">
+            <Compass size={15} />
+            {catalogSummary.storageBudgetPaused || catalogSummary.diskSafetyPaused
+              ? '自动入库已暂停'
+              : catalogSummary.activeFeeds ? `${catalogSummary.activeFeeds} 个巡航通道已启用` : '巡航未运行'}
+          </Link>
+        )}
       </div>
-
-      {showBatchForm && (
-        <section className="card" style={{ marginBottom: 20 }}>
+      <nav className="sync-nav" aria-label="同步分区">
+        <Link to="/sources" aria-current={creating ? 'page' : undefined}>
+          <DownloadCloud size={17} />新建同步
+        </Link>
+        <Link to="?view=jobs" aria-current={showJobs ? 'page' : undefined}>
+          <ListChecks size={17} />任务队列
+        </Link>
+        <Link to="?view=catalog" aria-current={showCatalog ? 'page' : undefined}>
+          <Compass size={17} />巡航与存储
+        </Link>
+      </nav>
+      {showCatalog && (
+        <section className="card catalog-card">
           <div className="card-body">
-            <h2 className="section-title">批量导入同步</h2>
-            <form
-              onSubmit={handleBatchSync}
-              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-            >
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 12 }}>
-                <div className="field">
-                  <label className="field-label" htmlFor="batch-name">
-                    批次名称（选填）
-                  </label>
-                  <input
-                    id="batch-name"
-                    className="input input-sm"
-                    maxLength={120}
-                    placeholder="例如：周末书单"
-                    value={batchName}
-                    onChange={(e) => setBatchName(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="batch-dup-policy">
-                    去重策略
-                  </label>
-                  <select
-                    id="batch-dup-policy"
-                    className="select select-sm"
-                    value={batchDuplicatePolicy}
-                    onChange={(e) =>
-                      setBatchDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
-                    }
-                  >
-                    {DUPLICATE_POLICY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="batch-lines">
-                  书单内容（每行一条，支持书籍网址或「书名 作者」，以 # 开头的行会被忽略）
-                </label>
-                <textarea
-                  id="batch-lines"
-                  className="textarea"
-                  rows={5}
-                  placeholder={
-                    'https://example.com/book/12345\n诡秘之主 爱潜水的乌贼\n凡人修仙传\t忘语'
-                  }
-                  value={batchText}
-                  onChange={(e) => setBatchText(e.target.value)}
-                />
-                <span className="field-hint">当前已识别 {parsedBatchCount} 条待同步项</span>
-              </div>
-
-              <div className="field">
-                <label className="field-label">批量附加标签（选填）</label>
-                <TagInput value={batchTags} onChange={setBatchTags} />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowBatchForm(false)}
+            <div className="catalog-card-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <h2
+                  className="section-title"
+                  style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 7 }}
                 >
-                  收起
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={batchSubmitting || parsedBatchCount === 0}
-                >
-                  {batchSubmitting ? (
-                    <Loader2 size={15} className="spinner" />
-                  ) : (
-                    <Layers size={15} />
-                  )}
-                  <span>提交批量同步（{parsedBatchCount}）</span>
-                </button>
-              </div>
-            </form>
-
-            {batchResult && (
-              <div
-                className={`alert ${batchResult.unresolvedItems.length > 0 ? 'alert-warning' : 'alert-success'}`}
-                style={{ marginTop: 14, flexDirection: 'column', gap: 8 }}
-              >
-                <div style={{ fontWeight: 500 }}>
-                  批次「{batchResult.name || batchResult.id.slice(0, 8)}」已提交：共{' '}
-                  {batchResult.totalItems} 项，成功入队 {batchResult.queuedCount} 项，未解析{' '}
-                  {batchResult.unresolvedItems.length} 项。
-                </div>
-                {batchResult.unresolvedItems.length > 0 && (
-                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
-                    {batchResult.unresolvedItems.map((item, idx) => (
-                      <li key={`${item.title}-${idx}`}>
-                        <strong>{item.title}</strong>
-                        {item.author ? `（${item.author}）` : ''}：{item.reason}
-                      </li>
-                    ))}
-                  </ul>
+                  <Compass size={17} />
+                  <span>全站巡航</span>
+                </h2>
+                {catalogSummary && (
+                  <>
+                    <span
+                      className={`badge ${catalogSummary.activeFeeds > 0 ? 'badge-accent' : ''}`}
+                    >
+                      {catalogSummary.activeFeeds > 0
+                        ? `已启用 ${catalogSummary.activeFeeds} 个通道`
+                        : '未运行'}
+                    </span>
+                    {catalogSummary.storageBudgetPaused && (
+                      <span className="badge badge-danger">OSS 达到上限，暂停自动入库</span>
+                    )}
+                    {catalogSummary.diskSafetyPaused && (
+                      <span className="badge badge-danger">磁盘空间不足，暂停自动入库</span>
+                    )}
+                  </>
                 )}
               </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {showDirectForm && (
-        <section className="card" style={{ marginBottom: 20 }}>
-          <div className="card-body">
-            <h2 className="section-title">按网址直接同步</h2>
-            <form
-              onSubmit={handleDirectSync}
-              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-            >
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-url">
-                    书籍详情页网址 *
-                  </label>
-                  <input
-                    id="direct-url"
-                    type="url"
-                    required
-                    className="input"
-                    placeholder="https://..."
-                    value={directUrl}
-                    onChange={(e) => setDirectUrl(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-source">
-                    指定书源（选填）
-                  </label>
-                  <select
-                    id="direct-source"
-                    className="select"
-                    value={directSourceId}
-                    onChange={(e) => setDirectSourceId(e.target.value)}
-                  >
-                    <option value="">自动匹配书源</option>
-                    {sources.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                        {!s.enabled ? '（已停用）' : !s.searchable ? '（仅网址）' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 140px', gap: 12 }}>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-title">
-                    覆盖书名（选填）
-                  </label>
-                  <input
-                    id="direct-title"
-                    className="input input-sm"
-                    placeholder="留空则从页面解析"
-                    value={directTitle}
-                    onChange={(e) => setDirectTitle(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-author">
-                    覆盖作者（选填）
-                  </label>
-                  <input
-                    id="direct-author"
-                    className="input input-sm"
-                    placeholder="留空则从页面解析"
-                    value={directAuthor}
-                    onChange={(e) => setDirectAuthor(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-max">
-                    最大章节数
-                  </label>
-                  <input
-                    id="direct-max"
-                    type="number"
-                    min={1}
-                    max={50000}
-                    className="input input-sm"
-                    placeholder="不限"
-                    value={directMaxChapters}
-                    onChange={(e) => setDirectMaxChapters(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 12 }}>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-dup-policy">
-                    去重策略
-                  </label>
-                  <select
-                    id="direct-dup-policy"
-                    className="select select-sm"
-                    value={directDuplicatePolicy}
-                    onChange={(e) =>
-                      setDirectDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
-                    }
-                  >
-                    {DUPLICATE_POLICY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="direct-category">
-                    指定分类（选填）
-                  </label>
-                  <select
-                    id="direct-category"
-                    className="select select-sm"
-                    value={directCategory}
-                    onChange={(e) => setDirectCategory(e.target.value as BookCategory | '')}
-                  >
-                    <option value="">自动识别分类</option>
-                    {BOOK_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="field">
-                <label className="field-label">入库标签（选填）</label>
-                <TagInput value={directTags} onChange={setDirectTags} />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowDirectForm(false)}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => { void loadCatalogSummary(); void loadJobs(true); }}
+                  title="刷新巡航状态"
                 >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={directSubmitting || !directUrl.trim()}
-                >
-                  {directSubmitting ? (
-                    <Loader2 size={15} className="spinner" />
-                  ) : (
-                    <DownloadCloud size={15} />
-                  )}
-                  <span>开始同步</span>
+                  <RefreshCw size={14} className={catalogLoading ? 'spinner' : ''} />
+                  <span>刷新</span>
                 </button>
               </div>
-            </form>
-          </div>
-        </section>
-      )}
-
-      {/* Site-wide Catalog Crawl & Dedup Pool */}
-      <section className="card catalog-card" style={{ marginBottom: 20 }}>
-        <div className="card-body">
-          <div className="catalog-card-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h2
-                className="section-title"
-                style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 7 }}
-              >
-                <Compass size={17} />
-                <span>全站书库巡航与去重池</span>
-              </h2>
-              {catalogSummary && (
-                <>
-                  <span
-                    className={`badge ${catalogSummary.activeFeeds > 0 ? 'badge-accent' : ''}`}
-                  >
-                    {catalogSummary.activeFeeds > 0
-                      ? `已启用 ${catalogSummary.activeFeeds} 个通道`
-                      : '未运行'}
-                  </span>
-                  {catalogSummary.storageBudgetPaused && (
-                    <span className="badge badge-danger">OSS 达到上限，暂停自动入库</span>
-                  )}
-                  {catalogSummary.diskSafetyPaused && (
-                    <span className="badge badge-danger">磁盘空间不足，暂停自动入库</span>
-                  )}
-                </>
-              )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => { void loadCatalogSummary(); void loadJobs(true); }}
-                title="刷新巡航状态"
-              >
-                <RefreshCw size={14} className={catalogLoading ? 'spinner' : ''} />
-                <span>刷新</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setCatalogCollapsed((v) => !v)}
-              >
-                {catalogCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-                <span>{catalogCollapsed ? '展开' : '收起'}</span>
-              </button>
-            </div>
-          </div>
 
-          {!catalogCollapsed && (
             <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
               {catalogError && (
                 <div className="alert alert-warning">
@@ -948,7 +679,7 @@ export function SourcesPage() {
                             跨源去重跳过 {catalogSummary.duplicateSkippedCount.toLocaleString('zh-CN')}
                           </span>
                           <span className="badge badge-warning">
-                            待投喂 {catalogSummary.discoveredCount.toLocaleString('zh-CN')}
+                            待入队 {catalogSummary.discoveredCount.toLocaleString('zh-CN')}
                           </span>
                           {catalogSummary.failedCount > 0 && (
                             <span className="badge badge-danger">
@@ -970,7 +701,7 @@ export function SourcesPage() {
                         <select
                           id="catalog-tier-select"
                           className="select select-sm"
-                          style={{ width: 'auto', minWidth: 210 }}
+                          style={{ width: 'auto', maxWidth: '100%' }}
                           value={catalogTier}
                           onChange={(e) => setCatalogTier(Number(e.target.value) as 1 | 2 | 3)}
                         >
@@ -1100,304 +831,597 @@ export function SourcesPage() {
                 )
               )}
             </div>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
 
-      <div className="sources-layout">
-        {/* Left: Source Selection & Search */}
-        <section className="card">
-          <div className="card-body">
-            <h2 className="section-title">聚合搜书</h2>
-
-            {sourcesError && (
-              <div className="alert alert-warning" style={{ marginBottom: 14 }}>
-                <AlertTriangle size={16} />
-                <span>{sourcesError}</span>
+      {creating && (
+        <div className="sources-layout">
+          <section className="card">
+            <div className="card-body">
+              <div className="method-picker" role="group" aria-label="同步方式">
+                <button aria-pressed={method === 'search'} onClick={() => setMethod('search')}>
+                  <Search size={16} />搜书
+                </button>
+                <button aria-pressed={method === 'direct'} onClick={() => setMethod('direct')}>
+                  <Link2 size={16} />网址导入
+                </button>
+                <button aria-pressed={method === 'batch'} onClick={() => setMethod('batch')}>
+                  <Layers size={16} />批量导入
+                </button>
               </div>
-            )}
-
-            <div style={{ marginBottom: 14 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginBottom: 8,
-                  fontSize: 12.5,
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                <span>
-                  可搜书源（已选 {selectedSourceIds.length} / {searchableEnabledSources.length}）
-                </span>
-                {searchableEnabledSources.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ height: 24, padding: '0 6px' }}
-                    onClick={() =>
-                      setSelectedSourceIds(
-                        selectedSourceIds.length === searchableEnabledSources.length
-                          ? []
-                          : searchableEnabledSources.map((s) => s.id),
-                      )
-                    }
+              {method === 'batch' && (
+                <>
+                  <form
+                    onSubmit={handleBatchSync}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
                   >
-                    {selectedSourceIds.length === searchableEnabledSources.length
-                      ? '清空选择'
-                      : '全选可搜书源'}
-                  </button>
-                )}
-              </div>
-
-              {sourcesLoading ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)' }}>
-                  <Loader2 size={14} className="spinner" />
-                  <span style={{ fontSize: 13 }}>加载书源…</span>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {searchableEnabledSources.map((src) => {
-                      const active = selectedSourceIds.includes(src.id);
-                      return (
-                        <button
-                          key={src.id}
-                          type="button"
-                          className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
-                          onClick={() => toggleSource(src.id)}
-                          title={src.homepage}
+                    <div className="field-grid">
+                      <div className="field">
+                        <label className="field-label" htmlFor="batch-name">
+                          批次名称（选填）
+                        </label>
+                        <input
+                          id="batch-name"
+                          className="input input-sm"
+                          maxLength={120}
+                          placeholder="例如：周末书单"
+                          value={batchName}
+                          onChange={(e) => setBatchName(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="batch-dup-policy">
+                          去重策略
+                        </label>
+                        <select
+                          id="batch-dup-policy"
+                          className="select select-sm"
+                          value={batchDuplicatePolicy}
+                          onChange={(e) =>
+                            setBatchDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
+                          }
                         >
-                          <span>{src.name}</span>
-                          {src.proxyRequired && (
-                            <span style={{ opacity: 0.7, fontSize: 11 }}>·代理</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    {searchableEnabledSources.length === 0 && (
-                      <span style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-                        当前暂无支持在线搜索的已启用书源，可使用「按网址直接同步」。
-                      </span>
-                    )}
-                  </div>
+                          {DUPLICATE_POLICY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
 
-                  {nonSearchableOrDisabledSources.length > 0 && (
+                    <div className="field">
+                      <label className="field-label" htmlFor="batch-lines">
+                        书单内容（每行一条，支持书籍网址或「书名 作者」，以 # 开头的行会被忽略）
+                      </label>
+                      <textarea
+                        id="batch-lines"
+                        className="textarea"
+                        rows={5}
+                        placeholder={
+                          'https://example.com/book/12345\n诡秘之主 爱潜水的乌贼\n凡人修仙传\t忘语'
+                        }
+                        value={batchText}
+                        onChange={(e) => setBatchText(e.target.value)}
+                      />
+                      <span className="field-hint">当前已识别 {parsedBatchCount} 条待同步项</span>
+                    </div>
+
+                    <div className="field">
+                      <label className="field-label">批量附加标签（选填）</label>
+                      <TagInput value={batchTags} onChange={setBatchTags} />
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={batchSubmitting || parsedBatchCount === 0}
+                      >
+                        {batchSubmitting ? (
+                          <Loader2 size={15} className="spinner" />
+                        ) : (
+                          <Layers size={15} />
+                        )}
+                        <span>提交批量同步（{parsedBatchCount}）</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  {batchResult && (
+                    <div
+                      className={`alert ${batchResult.unresolvedItems.length > 0 ? 'alert-warning' : 'alert-success'}`}
+                      style={{ marginTop: 14, flexDirection: 'column', gap: 8 }}
+                    >
+                      <div style={{ fontWeight: 500 }}>
+                        批次「{batchResult.name || batchResult.id.slice(0, 8)}」已提交：共{' '}
+                        {batchResult.totalItems} 项，成功入队 {batchResult.queuedCount} 项，未解析{' '}
+                        {batchResult.unresolvedItems.length} 项。
+                      </div>
+                      {batchResult.unresolvedItems.length > 0 && (
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
+                          {batchResult.unresolvedItems.map((item, idx) => (
+                            <li key={`${item.title}-${idx}`}>
+                              <strong>{item.title}</strong>
+                              {item.author ? `（${item.author}）` : ''}：{item.reason}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {method === 'direct' && (
+                <>
+                  <form
+                    onSubmit={handleDirectSync}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+                  >
+                    <div className="field-grid">
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-url">
+                          书籍详情页网址 *
+                        </label>
+                        <input
+                          id="direct-url"
+                          type="url"
+                          required
+                          className="input"
+                          placeholder="https://..."
+                          value={directUrl}
+                          onChange={(e) => setDirectUrl(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-source">
+                          指定书源（选填）
+                        </label>
+                        <select
+                          id="direct-source"
+                          className="select"
+                          value={directSourceId}
+                          onChange={(e) => setDirectSourceId(e.target.value)}
+                        >
+                          <option value="">自动匹配书源</option>
+                          {sources.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                              {!s.enabled ? '（已停用）' : !s.searchable ? '（仅网址）' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="field-grid">
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-title">
+                          覆盖书名（选填）
+                        </label>
+                        <input
+                          id="direct-title"
+                          className="input input-sm"
+                          placeholder="留空则从页面解析"
+                          value={directTitle}
+                          onChange={(e) => setDirectTitle(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-author">
+                          覆盖作者（选填）
+                        </label>
+                        <input
+                          id="direct-author"
+                          className="input input-sm"
+                          placeholder="留空则从页面解析"
+                          value={directAuthor}
+                          onChange={(e) => setDirectAuthor(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-max">
+                          最大章节数
+                        </label>
+                        <input
+                          id="direct-max"
+                          type="number"
+                          min={1}
+                          max={50000}
+                          className="input input-sm"
+                          placeholder="不限"
+                          value={directMaxChapters}
+                          onChange={(e) => setDirectMaxChapters(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="field-grid">
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-dup-policy">
+                          去重策略
+                        </label>
+                        <select
+                          id="direct-dup-policy"
+                          className="select select-sm"
+                          value={directDuplicatePolicy}
+                          onChange={(e) =>
+                            setDirectDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
+                          }
+                        >
+                          {DUPLICATE_POLICY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="direct-category">
+                          指定分类（选填）
+                        </label>
+                        <select
+                          id="direct-category"
+                          className="select select-sm"
+                          value={directCategory}
+                          onChange={(e) => setDirectCategory(e.target.value as BookCategory | '')}
+                        >
+                          <option value="">自动识别分类</option>
+                          {BOOK_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <label className="field-label">入库标签（选填）</label>
+                      <TagInput value={directTags} onChange={setDirectTags} />
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={directSubmitting || !directUrl.trim()}
+                      >
+                        {directSubmitting ? (
+                          <Loader2 size={15} className="spinner" />
+                        ) : (
+                          <DownloadCloud size={15} />
+                        )}
+                        <span>开始同步</span>
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )}
+
+              {method === 'search' && (
+                <>
+                  <form onSubmit={handleSearch} style={{ display: 'flex', gap: 10, marginBottom: 14 }}>
+                    <div className="search-input-wrap">
+                      <Search size={16} className="search-input-icon" />
+                      <input
+                        type="search"
+                        aria-label="搜索在线书源"
+                        className="input"
+                        placeholder="搜索书名或作者"
+                        value={keyword}
+                        onChange={(e) => setKeyword(e.target.value)}
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={searching || !keyword.trim() || !selectedSourceIds.length}
+                    >
+                      {searching ? <Loader2 size={15} className="spinner" /> : <Search size={15} />}
+                      <span>{searching ? '搜索中…' : '搜索'}</span>
+                    </button>
+                  </form>
+
+                  {sourcesError && (
+                    <div className="alert alert-warning" style={{ marginBottom: 14 }}>
+                      <AlertTriangle size={16} />
+                      <span>{sourcesError}</span>
+                    </div>
+                  )}
+
+                  <div style={{ marginBottom: 14 }}>
                     <div
                       style={{
                         display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                        不可搜书源：
-                      </span>
-                      {nonSearchableOrDisabledSources.map((src) => {
-                        const reason = !src.enabled ? '已停用' : '仅网址同步';
-                        return (
-                          <span
-                            key={src.id}
-                            className="chip chip-disabled"
-                            title={
-                              !src.enabled
-                                ? `${src.name} 已停用`
-                                : `${src.name} 不支持在线搜索，请粘贴书籍 URL 通过「按网址直接同步」拉取`
-                            }
-                          >
-                            <span>{src.name}</span>
-                            <span style={{ opacity: 0.75 }}>（{reason}）</span>
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <form onSubmit={handleSearch} style={{ display: 'flex', gap: 10, marginBottom: 14 }}>
-              <div className="search-input-wrap">
-                <Search size={16} className="search-input-icon" />
-                <input
-                  type="search"
-                  className="input"
-                  placeholder="输入书名或作者名搜索在线书源…"
-                  value={keyword}
-                  onChange={(e) => setKeyword(e.target.value)}
-                />
-              </div>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={searching || !keyword.trim()}
-              >
-                {searching ? <Loader2 size={15} className="spinner" /> : <Search size={15} />}
-                <span>{searching ? '搜索中…' : '搜索'}</span>
-              </button>
-            </form>
-
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'minmax(0, 1fr) minmax(210px, 0.85fr)',
-                gap: 12,
-                marginBottom: 16,
-              }}
-            >
-              <div className="field">
-                <label className="field-label" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  同步时自动附加的标签（选填）
-                </label>
-                <TagInput
-                  value={syncTags}
-                  onChange={setSyncTags}
-                  placeholder="例如：玄幻、连载"
-                />
-              </div>
-              <div className="field">
-                <label
-                  className="field-label"
-                  htmlFor="search-dup-policy"
-                  style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}
-                >
-                  同名书去重策略
-                </label>
-                <select
-                  id="search-dup-policy"
-                  className="select"
-                  value={searchDuplicatePolicy}
-                  onChange={(e) =>
-                    setSearchDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
-                  }
-                >
-                  {DUPLICATE_POLICY_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {searchError && (
-              <div className="alert alert-error" style={{ marginBottom: 14 }}>
-                <AlertCircle size={16} />
-                <span>{searchError}</span>
-              </div>
-            )}
-
-            {searchResponse && (
-              <div>
-                {searchResponse.errors.length > 0 && (
-                  <div className="alert alert-warning" style={{ marginBottom: 14, flexDirection: 'column' }}>
-                    <button
-                      type="button"
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        padding: 0,
-                        display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        width: '100%',
-                        color: 'inherit',
-                        fontWeight: 500,
+                        marginBottom: 8,
+                        fontSize: 12.5,
+                        color: 'var(--text-secondary)',
                       }}
-                      onClick={() => setShowErrors((v) => !v)}
                     >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <AlertTriangle size={15} />
-                        <span>{searchResponse.errors.length} 个书源响应超时或失败</span>
+                      <span>
+                        可搜书源（已选 {selectedSourceIds.length} / {searchableEnabledSources.length}）
                       </span>
-                      {showErrors ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                    </button>
-                    {showErrors && (
-                      <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
-                        {searchResponse.errors.map((item) => (
-                          <li key={item.sourceId}>
-                            <strong>{item.sourceName}</strong>：{item.message}
-                          </li>
-                        ))}
-                      </ul>
+                      {searchableEnabledSources.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ height: 24, padding: '0 6px' }}
+                          onClick={() =>
+                            setSelectedSourceIds(
+                              selectedSourceIds.length === searchableEnabledSources.length
+                                ? []
+                                : searchableEnabledSources.map((s) => s.id),
+                            )
+                          }
+                        >
+                          {selectedSourceIds.length === searchableEnabledSources.length
+                            ? '清空选择'
+                            : '全选可搜书源'}
+                        </button>
+                      )}
+                    </div>
+
+                    {sourcesLoading ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)' }}>
+                        <Loader2 size={14} className="spinner" />
+                        <span style={{ fontSize: 13 }}>加载书源…</span>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {searchableEnabledSources.map((src) => {
+                            const active = selectedSourceIds.includes(src.id);
+                            return (
+                              <button
+                                key={src.id}
+                                type="button"
+                                className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
+                                aria-pressed={active}
+                                onClick={() => toggleSource(src.id)}
+                                title={src.homepage}
+                              >
+                                <span>{src.name}</span>
+                                {src.proxyRequired && (
+                                  <span style={{ opacity: 0.7, fontSize: 11 }}>·代理</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                          {searchableEnabledSources.length === 0 && (
+                            <span style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+                              当前暂无支持在线搜索的已启用书源，可使用「网址导入」。
+                            </span>
+                          )}
+                        </div>
+
+                        {nonSearchableOrDisabledSources.length > 0 && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: 6,
+                            }}
+                          >
+                            <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                              不可搜书源：
+                            </span>
+                            {nonSearchableOrDisabledSources.map((src) => {
+                              const reason = !src.enabled ? '已停用' : '仅网址同步';
+                              return (
+                                <span
+                                  key={src.id}
+                                  className="chip chip-disabled"
+                                  title={
+                                    !src.enabled
+                                      ? `${src.name} 已停用`
+                                      : `${src.name} 不支持在线搜索，请粘贴书籍 URL 通过「网址导入」拉取`
+                                  }
+                                >
+                                  <span>{src.name}</span>
+                                  <span style={{ opacity: 0.75 }}>（{reason}）</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
 
-                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 12 }}>
-                  关键词「{searchResponse.keyword}」共返回 {searchResponse.results.length} 条结果
-                </div>
+                  <details className="sync-options">
+                    <summary>
+                      入库选项 · {DUPLICATE_POLICY_OPTIONS.find((option) => option.value === searchDuplicatePolicy)?.label}
+                      {syncTags.length > 0 && ` · ${syncTags.length} 个标签`}
+                    </summary>
+                    <div className="field-grid">
+                      <div className="field">
+                        <label className="field-label" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                          同步时自动附加的标签（选填）
+                        </label>
+                        <TagInput
+                          value={syncTags}
+                          onChange={setSyncTags}
+                          placeholder="例如：玄幻、连载"
+                        />
+                      </div>
+                      <div className="field">
+                        <label
+                          className="field-label"
+                          htmlFor="search-dup-policy"
+                          style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}
+                        >
+                          同名书去重策略
+                        </label>
+                        <select
+                          id="search-dup-policy"
+                          className="select"
+                          value={searchDuplicatePolicy}
+                          onChange={(e) =>
+                            setSearchDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
+                          }
+                        >
+                          {DUPLICATE_POLICY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </details>
 
-                {searchResponse.results.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '32px 16px' }}>
-                    <p>未从已选书源检索到匹配小说，可尝试更换关键词或切换书源。</p>
-                  </div>
-                ) : (
-                  <div className="result-list">
-                    {searchResponse.results.map((item) => {
-                      const isSyncing = syncingUrl === item.url;
-                      return (
-                        <div key={`${item.sourceId}-${item.url}`} className="result-row">
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <strong style={{ fontFamily: 'var(--font-serif)', fontSize: 16 }}>
-                                {item.title}
-                              </strong>
-                              <span className="badge">{item.sourceName}</span>
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 12.5,
-                                color: 'var(--text-secondary)',
-                                marginTop: 4,
-                                display: 'flex',
-                                flexWrap: 'wrap',
-                                gap: 10,
-                              }}
-                            >
-                              <span>作者：{item.author || '佚名'}</span>
-                              {item.latestChapter && <span>最新：{item.latestChapter}</span>}
-                            </div>
-                          </div>
+                  {searchError && (
+                    <div className="alert alert-error" style={{ marginBottom: 14 }}>
+                      <AlertCircle size={16} />
+                      <span>{searchError}</span>
+                    </div>
+                  )}
 
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <a
-                              href={item.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="btn btn-ghost btn-sm"
-                              title="在新标签页查看源站"
-                            >
-                              <ExternalLink size={14} />
-                            </a>
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              disabled={isSyncing}
-                              onClick={() => void handleSyncFromResult(item)}
-                            >
-                              {isSyncing ? (
-                                <Loader2 size={14} className="spinner" />
-                              ) : (
-                                <DownloadCloud size={14} />
-                              )}
-                              <span>一键同步到我的书库</span>
-                            </button>
-                          </div>
+                  {searchResponse && (
+                    <div>
+                      {searchResponse.errors.length > 0 && (
+                        <div className="alert alert-warning" style={{ marginBottom: 14, flexDirection: 'column' }}>
+                          <button
+                            type="button"
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              padding: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              width: '100%',
+                              color: 'inherit',
+                              fontWeight: 500,
+                            }}
+                            onClick={() => setShowErrors((v) => !v)}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <AlertTriangle size={15} />
+                              <span>{searchResponse.errors.length} 个书源响应超时或失败</span>
+                            </span>
+                            {showErrors ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                          </button>
+                          {showErrors && (
+                            <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
+                              {searchResponse.errors.map((item) => (
+                                <li key={item.sourceId}>
+                                  <strong>{item.sourceName}</strong>：{item.message}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </section>
+                      )}
 
-        {/* Right: Sync Job Queue & Archive */}
-        <aside className="card">
+                      <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 12 }}>
+                        关键词「{searchResponse.keyword}」共返回 {searchResponse.results.length} 条结果
+                      </div>
+
+                      {searchResponse.results.length === 0 ? (
+                        <div className="empty-state" style={{ padding: '32px 16px' }}>
+                          <p>未从已选书源检索到匹配小说，可尝试更换关键词或切换书源。</p>
+                        </div>
+                      ) : (
+                        <div className="result-list">
+                          {searchResponse.results.map((item) => {
+                            const isSyncing = syncingUrl === item.url;
+                            return (
+                              <div key={`${item.sourceId}-${item.url}`} className="result-row">
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <strong style={{ fontFamily: 'var(--font-serif)', fontSize: 16 }}>
+                                      {item.title}
+                                    </strong>
+                                    <span className="badge">{item.sourceName}</span>
+                                  </div>
+                                  <div
+                                    style={{
+                                      fontSize: 12.5,
+                                      color: 'var(--text-secondary)',
+                                      marginTop: 4,
+                                      display: 'flex',
+                                      flexWrap: 'wrap',
+                                      gap: 10,
+                                    }}
+                                  >
+                                    <span>作者：{item.author || '佚名'}</span>
+                                    {item.latestChapter && <span>最新：{item.latestChapter}</span>}
+                                  </div>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <a
+                                    href={item.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="btn btn-ghost btn-sm"
+                                    title="在新标签页查看源站"
+                                  >
+                                    <ExternalLink size={14} />
+                                  </a>
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    disabled={isSyncing}
+                                    onClick={() => void handleSyncFromResult(item)}
+                                  >
+                                    {isSyncing ? (
+                                      <Loader2 size={14} className="spinner" />
+                                    ) : (
+                                      <DownloadCloud size={14} />
+                                    )}
+                                    <span>同步入库</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+          <aside className="card">
+            <div className="card-body">
+              <div className="recent-heading">
+                <h2 className="section-title">最近任务</h2>
+                <Link to="?view=jobs" onClick={showLatestJobs}>
+                  查看全部 →
+                </Link>
+              </div>
+              {jobsLoading ? <Loader2 size={16} className="spinner" /> : jobsError ? (
+                <button className="btn btn-ghost" onClick={() => void loadJobs()}>任务加载失败，点击重试</button>
+              ) : jobs.length === 0 ? (
+                <p className="field-hint">提交同步后，可在这里查看进度。</p>
+              ) : jobs.slice(0, 4).map((job) => (
+                <Link key={job.id} className="recent-job" to="?view=jobs"
+                  onClick={showLatestJobs}>
+                  <strong>{job.title || job.sourceUrl}</strong>
+                  <span className={`badge ${STATUS_BADGE[job.status]}`}>{jobLabel(job)}</span>
+                  <small>
+                    {job.sourceName || jobKind(job)} · {formatRelativeTime(job.updatedAt)}
+                    {isJobActive(job) && job.totalChapters > 0 &&
+                      ` · ${job.fetchedChapters} / ${job.totalChapters} 章`}
+                  </small>
+                </Link>
+              ))}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {showJobs && (
+        <section className="card jobs-panel">
           <div className="card-body">
             <div
               style={{
@@ -1412,7 +1436,7 @@ export function SourcesPage() {
                   同步任务队列
                 </h2>
                 <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>
-                  共 {jobsTotal} 条记录
+                  {jobsLoading ? '正在加载…' : jobsError ? '加载失败' : `共 ${jobsTotal.toLocaleString()} 条记录`}
                 </div>
               </div>
               <button
@@ -1451,11 +1475,13 @@ export function SourcesPage() {
               <div style={{ textAlign: 'center', padding: '28px 0', color: 'var(--text-secondary)' }}>
                 <Loader2 size={18} className="spinner" />
               </div>
+            ) : jobsError ? (
+              <div className="alert alert-error">任务加载失败，请刷新队列。</div>
             ) : jobs.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '32px 12px', color: 'var(--text-secondary)' }}>
                 <p style={{ margin: 0, fontSize: 13 }}>当前筛选下暂无同步任务。</p>
                 <p style={{ margin: '6px 0 0', fontSize: 12, color: 'var(--text-tertiary)' }}>
-                  在左侧搜书，或使用「按网址直接同步」「批量导入同步」发起拉取。
+                  前往「新建同步」搜书或导入书单。
                 </p>
               </div>
             ) : (
@@ -1504,7 +1530,7 @@ export function SourcesPage() {
                         </div>
 
                         {job.status !== 'skipped' && (
-                          <div>
+                          <div className="job-progress">
                             <div className="progress-row">
                               <span>
                                 {job.totalChapters > 0
@@ -1555,15 +1581,7 @@ export function SourcesPage() {
                           </div>
                         )}
 
-                        <div
-                          style={{
-                            display: 'flex',
-                            flexWrap: 'wrap',
-                            alignItems: 'center',
-                            justifyContent: 'flex-end',
-                            gap: 8,
-                          }}
-                        >
+                        <div className="job-actions">
                           {active && (
                             <button
                               type="button"
@@ -1695,7 +1713,7 @@ export function SourcesPage() {
                       type="button"
                       className="btn btn-secondary btn-sm"
                       disabled={jobPage <= 1}
-                      onClick={() => setJobPage((p) => Math.max(1, p - 1))}
+                      onClick={() => changeJobPage(jobPage - 1)}
                     >
                       上一页
                     </button>
@@ -1706,7 +1724,7 @@ export function SourcesPage() {
                       type="button"
                       className="btn btn-secondary btn-sm"
                       disabled={jobPage >= totalJobPages}
-                      onClick={() => setJobPage((p) => Math.min(totalJobPages, p + 1))}
+                      onClick={() => changeJobPage(jobPage + 1)}
                     >
                       下一页
                     </button>
@@ -1715,8 +1733,8 @@ export function SourcesPage() {
               </>
             )}
           </div>
-        </aside>
-      </div>
+        </section>
+      )}
     </AppShell>
   );
 }

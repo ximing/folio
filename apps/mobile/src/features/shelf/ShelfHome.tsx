@@ -1,10 +1,11 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
   RefreshControl,
-  ScrollView,
+  useWindowDimensions,
   StyleSheet,
   Text,
   TextInput,
@@ -12,9 +13,8 @@ import {
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
-import { BookOpen, Search, SlidersHorizontal, X } from 'lucide-react-native';
+import { ArrowDownWideNarrow, BookOpen, LayoutGrid, List, Search, SlidersHorizontal, X } from 'lucide-react-native';
 import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
 import { EmptyState } from '../../components/EmptyState';
 import { Screen } from '../../components/Screen';
 import { OfflineService } from '../../services/offline.service';
@@ -23,6 +23,8 @@ import type { ThemeTokens } from '../../theme/palette';
 import { useTheme } from '../../theme/use-theme';
 import { BookCard } from './BookCard';
 import { FilterSheet, SORT_OPTIONS } from './FilterSheet';
+
+const VIEW_KEY = 'folio.library.view';
 
 export const ShelfHome = observer(function ShelfHome() {
   const t = useTheme();
@@ -33,16 +35,29 @@ export const ShelfHome = observer(function ShelfHome() {
   const [searchDraft, setSearchDraft] = useState(shelf.query);
   const [filterOpen, setFilterOpen] = useState(false);
 
+  const [grid, setGrid] = useState<boolean | null>(null);
   useEffect(() => {
-    void shelf.loadInitial();
-    void offline.refresh();
-  }, [shelf, offline]);
+    let mounted = true;
+    void AsyncStorage.getItem(VIEW_KEY).then((value) => {
+      if (mounted) setGrid((current) => current ?? (value === 'grid'));
+    }).catch(() => undefined);
+    return () => { mounted = false; };
+  }, []);
+
+  const toggleLayout = () => {
+    setGrid(!grid);
+    void AsyncStorage.setItem(VIEW_KEY, grid ? 'list' : 'grid').catch(() => undefined);
+  };
+
+  const { width, fontScale } = useWindowDimensions();
+  const available = width - 2 * t.space[4] + t.space[3];
+  const columns = grid ? Math.max(2, Math.floor(available / (112 * fontScale))) : 1;
+  const tileWidth = Math.floor(available / columns - t.space[3]);
 
   useFocusEffect(
     useCallback(() => {
-      if (shelf.books.length > 0) {
-        void shelf.refresh(true);
-      }
+      if (shelf.books.length) void shelf.refresh(true);
+      else void shelf.loadInitial();
       void offline.refresh();
     }, [shelf, offline]),
   );
@@ -63,8 +78,18 @@ export const ShelfHome = observer(function ShelfHome() {
     <Screen edges={['top']}>
       <View style={styles.header}>
         <View style={styles.headerTop}>
-          <Text style={styles.heading}>书架</Text>
-          <Text style={styles.totalText}>{shelf.total} 本</Text>
+          <Text style={styles.heading}>我的书库</Text>
+          <Text style={styles.totalText} numberOfLines={1}>
+            {shelf.loading && !shelf.books.length ? '加载中…' : `${shelf.total.toLocaleString()} 本`}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={grid ? '切换列表' : '切换封面网格'}
+            onPress={toggleLayout}
+            style={styles.viewToggle}
+          >
+            {grid ? <List size={21} color={t.fgPrimary} /> : <LayoutGrid size={20} color={t.fgPrimary} />}
+          </Pressable>
         </View>
 
         <View style={styles.searchRow}>
@@ -75,18 +100,21 @@ export const ShelfHome = observer(function ShelfHome() {
               onChangeText={setSearchDraft}
               onSubmitEditing={handleSearchSubmit}
               returnKeyType="search"
-              placeholder="搜索书名、作者..."
+              accessibilityLabel="搜索书库"
+              placeholder="搜索书名或作者"
               placeholderTextColor={t.fgTertiary}
               style={styles.searchInput}
             />
             {searchDraft.length > 0 ? (
-              <Pressable onPress={handleClearSearch} hitSlop={8}>
+              <Pressable accessibilityLabel="清空搜索" onPress={handleClearSearch} hitSlop={8}>
                 <X size={16} color={t.fgTertiary} />
               </Pressable>
             ) : null}
           </View>
 
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="排序与筛选"
             onPress={() => setFilterOpen(true)}
             style={[
               styles.filterBtn,
@@ -105,66 +133,61 @@ export const ShelfHome = observer(function ShelfHome() {
           </Pressable>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.quickBar}
-        >
-          <Chip
-            label={`排序：${currentSortLabel}`}
-            tone="accent"
-            onPress={() => setFilterOpen(true)}
-          />
-          <Chip
-            label="连载中"
-            selected={shelf.serialStatus === 'ongoing'}
-            onPress={() =>
-              void shelf.applyFilters({
-                serialStatus: shelf.serialStatus === 'ongoing' ? '' : 'ongoing',
-              })
-            }
-          />
-          <Chip
-            label="已完结"
-            selected={shelf.serialStatus === 'completed'}
-            onPress={() =>
-              void shelf.applyFilters({
-                serialStatus: shelf.serialStatus === 'completed' ? '' : 'completed',
-              })
-            }
-          />
-          {shelf.categories.slice(0, 6).map((cat) => (
-            <Chip
-              key={cat.category}
-              label={`${cat.category} ${cat.count}`}
-              selected={shelf.category === cat.category}
-              onPress={() =>
-                void shelf.applyFilters({
-                  category:
-                    shelf.category === cat.category
-                      ? ''
-                      : (cat.category as typeof shelf.category),
-                })
-              }
-            />
-          ))}
-        </ScrollView>
+        <View style={styles.quickBar}>
+          {(['', 'ongoing', 'completed'] as const).map((status, index) => {
+            const active = shelf.serialStatus === status;
+            return (
+              <Pressable
+                key={status || 'all'}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                style={[styles.status, active && styles.activeStatus]}
+                onPress={() => void shelf.applyFilters({ serialStatus: status })}
+              >
+                <Text style={[styles.statusLabel, active && styles.activeLabel]}>
+                  {['全部', '连载', '完结'][index]}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Pressable style={styles.sort} onPress={() => setFilterOpen(true)}>
+            <ArrowDownWideNarrow size={15} color={t.fgSecondary} />
+            <Text style={styles.sortLabel} numberOfLines={1}>{currentSortLabel}</Text>
+          </Pressable>
+        </View>
+        {shelf.category || shelf.selectedTag ? (
+          <Pressable
+            accessibilityLabel="清除分类和标签"
+            style={styles.applied}
+            onPress={() => void shelf.applyFilters({ category: '', selectedTag: '' })}
+          >
+            <Text numberOfLines={1} style={styles.activeLabel}>
+              {[shelf.category === 'uncategorized' ? '未分类' : shelf.category, shelf.selectedTag].filter(Boolean).join(' · ')}
+            </Text>
+            <X size={14} color={t.accent} />
+          </Pressable>
+        ) : null}
       </View>
 
       {shelf.loading && shelf.books.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator size="small" color={t.accent} />
-          <Text style={styles.loadingText}>正在加载书架...</Text>
+          <Text style={styles.loadingText}>正在加载书库...</Text>
         </View>
       ) : shelf.error && shelf.books.length === 0 ? (
         <EmptyState
-          title="加载书架失败"
+          title="加载书库失败"
           description={shelf.error}
           action={<Button onPress={() => void shelf.loadInitial()}>重新加载</Button>}
         />
       ) : (
         <FlatList
+          key={columns}
+          numColumns={columns}
+          columnWrapperStyle={grid ? styles.gridRow : undefined}
+          keyboardDismissMode="on-drag"
           data={shelf.books}
+          extraData={offline.books}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           refreshControl={
@@ -177,6 +200,7 @@ export const ShelfHome = observer(function ShelfHome() {
           renderItem={({ item }) => (
             <BookCard
               book={item}
+              tileWidth={grid ? tileWidth : undefined}
               offlineCached={offline.isCached(item.id)}
               onOpenReader={() => router.push(`/reader/${item.id}`)}
               onOpenDetail={() => router.push(`/book/${item.id}`)}
@@ -190,12 +214,12 @@ export const ShelfHome = observer(function ShelfHome() {
               title={
                 shelf.query || shelf.activeFilterCount > 0
                   ? '没有匹配的书籍'
-                  : '书架还是空的'
+                  : '书库还是空的'
               }
               description={
                 shelf.query || shelf.activeFilterCount > 0
                   ? '试试调整搜索词或清除筛选条件'
-                  : '前往「书源」搜索并同步第一本小说，或在网页端上传 TXT'
+                  : '前往「同步」搜索并同步第一本小说，或在网页端上传 TXT'
               }
               action={
                 shelf.query || shelf.activeFilterCount > 0 ? (
@@ -251,16 +275,15 @@ const createStyles = (t: ThemeTokens) =>
     header: {
       paddingHorizontal: t.space[4],
       paddingTop: t.space[2],
-      paddingBottom: t.space[2],
-      gap: t.space[3],
+      gap: t.space[2],
       borderBottomWidth: 1,
       borderBottomColor: t.border,
       backgroundColor: t.bgCanvas,
     },
     headerTop: {
       flexDirection: 'row',
-      alignItems: 'baseline',
-      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: t.space[2],
     },
     heading: {
       fontSize: t.type.heading.fontSize,
@@ -268,6 +291,7 @@ const createStyles = (t: ThemeTokens) =>
       color: t.fgPrimary,
     },
     totalText: {
+      flex: 1,
       fontSize: t.type.meta.fontSize,
       color: t.fgTertiary,
     },
@@ -281,7 +305,7 @@ const createStyles = (t: ThemeTokens) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: t.space[2],
-      height: 40,
+      height: 44,
       borderRadius: t.radius.md,
       borderWidth: 1,
       borderColor: t.border,
@@ -295,8 +319,8 @@ const createStyles = (t: ThemeTokens) =>
       paddingVertical: 0,
     },
     filterBtn: {
-      width: 40,
-      height: 40,
+      width: 44,
+      height: 44,
       borderRadius: t.radius.md,
       borderWidth: 1,
       borderColor: t.border,
@@ -326,10 +350,38 @@ const createStyles = (t: ThemeTokens) =>
       fontWeight: '700',
       color: t.fgOnAccent,
     },
-    quickBar: {
-      gap: t.space[2],
-      paddingBottom: 2,
+    viewToggle: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    quickBar: { flexDirection: 'row', alignItems: 'center', gap: t.space[4] },
+    status: {
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingHorizontal: 2,
+      borderBottomWidth: 2,
+      borderBottomColor: t.bgCanvas,
     },
+    activeStatus: { borderBottomColor: t.accent },
+    statusLabel: { fontSize: t.type.body.fontSize, color: t.fgSecondary },
+    activeLabel: { color: t.accent, fontWeight: '700', flexShrink: 1 },
+    sort: {
+      marginLeft: 'auto',
+      minHeight: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexShrink: 1,
+      gap: 4,
+    },
+    sortLabel: { color: t.fgSecondary, fontSize: t.type.meta.fontSize, flexShrink: 1 },
+    applied: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      alignSelf: 'flex-start',
+      backgroundColor: t.accentSoft,
+      borderRadius: t.radius.sm,
+      padding: t.space[2],
+      marginBottom: t.space[2],
+    },
+    gridRow: { gap: t.space[3] },
     listContent: {
       padding: t.space[4],
       gap: t.space[3],

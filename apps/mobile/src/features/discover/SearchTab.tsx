@@ -2,13 +2,15 @@ import { useMemo } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { observer, useService } from '@rabjs/react';
-import { Compass, DownloadCloud, Search } from 'lucide-react-native';
+import { Compass, DownloadCloud, Search, X } from 'lucide-react-native';
 import { Button } from '../../components/Button';
 import { Chip } from '../../components/Chip';
 import { EmptyState } from '../../components/EmptyState';
@@ -25,6 +27,11 @@ export const SearchTab = observer(function SearchTab({
   const styles = useMemo(() => createStyles(t), [t]);
   const discover = useService(DiscoverService);
 
+  const search = () => {
+    Keyboard.dismiss();
+    void discover.search();
+  };
+
   return (
     <View style={styles.flex}>
       <View style={styles.searchBar}>
@@ -33,17 +40,24 @@ export const SearchTab = observer(function SearchTab({
           <TextInput
             value={discover.keyword}
             onChangeText={(text) => discover.setKeyword(text)}
-            onSubmitEditing={() => void discover.search()}
+            onSubmitEditing={search}
             returnKeyType="search"
-            placeholder="输入书名或作者，聚合搜索书源..."
+            accessibilityLabel="搜索在线书源"
+            placeholder="搜索书名或作者"
             placeholderTextColor={t.fgTertiary}
             style={styles.input}
           />
+          {discover.keyword.length > 0 && (
+            <Pressable hitSlop={8} accessibilityLabel="清除关键词" onPress={() => discover.setKeyword('')}>
+              <X size={16} color={t.fgSecondary} />
+            </Pressable>
+          )}
         </View>
         <Button
           size="md"
           loading={discover.searching}
-          onPress={() => void discover.search()}
+          disabled={!discover.keyword.trim()}
+          onPress={search}
         >
           搜索
         </Button>
@@ -60,11 +74,15 @@ export const SearchTab = observer(function SearchTab({
       {discover.searching && discover.results.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator size="small" color={t.accent} />
-          <Text style={styles.loadingText}>正在并发查询书源...</Text>
+          <Text style={styles.loadingText}>正在搜索书源…</Text>
         </View>
       ) : (
         <FlatList
           data={discover.results}
+          extraData={discover.syncingUrls}
+          ListHeaderComponent={discover.results.length ? (
+            <Text style={styles.author}>{discover.results.length} 条结果 · 选择书源同步入库</Text>
+          ) : null}
           keyExtractor={(item) => `${item.sourceId}:${item.url}`}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
@@ -80,18 +98,12 @@ export const SearchTab = observer(function SearchTab({
                 </View>
 
                 <Text style={styles.author} numberOfLines={1}>
-                  作者：{item.author?.trim() || '佚名'}
+                  {item.author?.trim() || '佚名'}
                 </Text>
 
-                {item.latestChapter ? (
-                  <Text style={styles.latest} numberOfLines={1}>
-                    最新：{item.latestChapter}
-                  </Text>
-                ) : null}
-
                 <View style={styles.cardFooter}>
-                  <Text style={styles.urlText} numberOfLines={1}>
-                    {item.url}
+                  <Text style={styles.latest} numberOfLines={2} selectable>
+                    {item.latestChapter ? `最新 · ${item.latestChapter}` : item.url}
                   </Text>
                   <Button
                     size="sm"
@@ -112,11 +124,12 @@ export const SearchTab = observer(function SearchTab({
           ListEmptyComponent={
             <EmptyState
               icon={<Compass size={36} color={t.fgTertiary} />}
-              title={discover.hasSearched ? '未找到相关小说' : '聚合书源找书'}
+              action={discover.searchErrorMsg ? <Button onPress={search}>重试</Button> : undefined}
+              title={discover.searchErrorMsg ? '搜索失败' : discover.hasSearched ? '未找到相关小说' : '想读哪本书？'}
               description={
-                discover.hasSearched
+                discover.searchErrorMsg ?? (discover.hasSearched
                   ? '可以换一个关键词或只输入书名主干再试'
-                  : '输入书名或作者，一键搜索已启用的在线书源并后台同步入库'
+                  : '输入书名或作者，搜索已启用的书源。也可以切到「网址导入」粘贴链接。')
               }
             />
           }
@@ -212,6 +225,7 @@ const createStyles = (t: ThemeTokens) =>
       color: t.fgSecondary,
     },
     latest: {
+      flex: 1,
       fontSize: t.type.caption.fontSize + 1,
       color: t.fgTertiary,
     },
@@ -221,10 +235,5 @@ const createStyles = (t: ThemeTokens) =>
       justifyContent: 'space-between',
       gap: t.space[3],
       marginTop: t.space[1],
-    },
-    urlText: {
-      flex: 1,
-      fontSize: t.type.caption.fontSize,
-      color: t.fgTertiary,
     },
   });

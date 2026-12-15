@@ -12,14 +12,14 @@ import {
   BookOpen,
   Compass,
   Download,
-  FileEdit,
+  X,
   Loader2,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { AppShell } from '../components/AppShell';
 import { BookCover } from '../components/BookCover';
@@ -36,7 +36,7 @@ const SORT_OPTIONS: Array<{ value: BookSort; label: string }> = [
 ];
 
 const SERIAL_STATUS_OPTIONS: Array<{ value: '' | BookSerialStatus; label: string }> = [
-  { value: '', label: '全部状态' },
+  { value: '', label: '全部' },
   { value: 'ongoing', label: '连载' },
   { value: 'completed', label: '完结' },
 ];
@@ -55,6 +55,7 @@ export function ShelfPage() {
   const [qInput, setQInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
   const [authorInput, setAuthorInput] = useState('');
+  const [tagSearch, setTagSearch] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Active query params
@@ -105,7 +106,9 @@ export function ShelfPage() {
     }
   }, []);
 
+  const bookRequest = useRef(0);
   const loadBooks = useCallback(async () => {
+    const request = ++bookRequest.current;
     setLoading(true);
     setError(null);
     try {
@@ -121,12 +124,14 @@ export function ShelfPage() {
         limit: PAGE_SIZE,
         offset,
       });
+      if (request !== bookRequest.current) return;
       setBooks(res.items);
       setTotal(res.total);
     } catch (err) {
+      if (request !== bookRequest.current) return;
       setError(err instanceof ApiError ? err.message : '加载书库失败，请稍后重试。');
     } finally {
-      setLoading(false);
+      if (request === bookRequest.current) setLoading(false);
     }
   }, [
     queryQ,
@@ -164,6 +169,7 @@ export function ShelfPage() {
     setQueryQ('');
     setQueryTitle('');
     setQueryAuthor('');
+    setTagSearch('');
     setSelectedTags([]);
     setSelectedCategory('');
     setSerialStatus('');
@@ -190,22 +196,15 @@ export function ShelfPage() {
     void loadCategories();
   };
 
-  const { activeCategories, uncategorizedEntry } = useMemo(() => {
-    const named: CategoryCount[] = [];
-    let uncat: CategoryCount | null = null;
-    for (const item of categories) {
-      if (item.count <= 0) continue;
-      if (item.category === 'uncategorized') {
-        uncat = item;
-      } else {
-        named.push(item);
-      }
-    }
-    return { activeCategories: named, uncategorizedEntry: uncat };
-  }, [categories]);
-
+  const tagQuery = tagSearch.trim().toLowerCase();
+  const visibleTags = tagQuery ? tags.filter(({ name }) => name.toLowerCase().includes(tagQuery)) : tags;
+  const advancedCount = selectedTags.length + Number(Boolean(queryTitle)) + Number(Boolean(queryAuthor));
   const existingTagNames = useMemo(() => tags.map((t) => t.name), [tags]);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const changePage = (direction: -1 | 1) => {
+    setOffset((prev) => Math.max(0, prev + direction * PAGE_SIZE));
+    window.scrollTo(0, 0);
+  };
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
@@ -215,23 +214,17 @@ export function ShelfPage() {
       uploadModalOpen={uploadOpen}
       onUploadModalChange={setUploadOpen}
     >
-      <div className="page-header">
-        <div>
+      <div className="workspace-heading">
+        <div className="shelf-heading">
           <h1 className="page-title">我的书库</h1>
-          <p className="page-subtitle">
-            按书名、作者或标签检阅藏书，随时从上次读到的位置继续。
-          </p>
+          <span role="status">
+            {loading ? '检索中…' : `${hasActiveFilters ? '找到' : '共'} ${total.toLocaleString()} 本`}
+            {!loading && currentPage > 1 && ` · 第 ${currentPage} 页`}
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <Link to="/sources" className="btn btn-secondary">
-            <Compass size={15} />
-            <span>书源搜书</span>
-          </Link>
-          <button type="button" className="btn btn-primary" onClick={() => setUploadOpen(true)}>
-            <Upload size={15} />
-            <span>上传小说</span>
-          </button>
-        </div>
+        <Link to="/sources" className="btn btn-secondary">
+          <Compass size={16} /> 去书源找书
+        </Link>
       </div>
 
       <section className="search-panel" aria-label="书库检索">
@@ -242,44 +235,42 @@ export function ShelfPage() {
               <input
                 type="search"
                 className="input"
-                placeholder="综合检索书名、作者或简介…"
+                aria-label="搜索书库"
+                placeholder="搜索书名、作者或简介"
                 value={qInput}
                 onChange={(e) => setQInput(e.target.value)}
               />
             </div>
 
-            <button
-              type="button"
-              className={`btn btn-secondary ${showAdvanced ? 'chip-active' : ''}`}
-              onClick={() => setShowAdvanced((v) => !v)}
-            >
-              <SlidersHorizontal size={15} />
-              <span>高级筛选</span>
-            </button>
-
+            <button type="submit" className="btn btn-primary">搜索</button>
             <select
-              aria-label="排序方式"
-              className="select"
-              style={{ width: 'auto', minWidth: 132 }}
-              value={sort}
+              className="select category-select"
+              aria-label="书籍分类"
+              value={selectedCategory}
               onChange={(e) => {
                 setOffset(0);
-                setSort(e.target.value as BookSort);
+                setSelectedCategory(e.target.value as CategoryFilterValue);
               }}
             >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
+              <option value="">全部分类</option>
+              {categories.filter((item) => item.count > 0).map(({ category, count }) => (
+                <option key={category} value={category}>
+                  {category === 'uncategorized' ? '未分类' : category}（{count}）
                 </option>
               ))}
             </select>
-
-            <button type="submit" className="btn btn-primary">
-              检索
+            <button
+              type="button"
+              className={`btn btn-secondary ${showAdvanced ? 'chip-active' : ''}`}
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              <SlidersHorizontal size={15} />
+              <span>筛选{advancedCount > 0 && ` · ${advancedCount}`}</span>
             </button>
 
             {hasActiveFilters && (
-              <button type="button" className="btn btn-ghost" onClick={resetFilters}>
+              <button type="button" className="btn btn-ghost reset-filters" onClick={resetFilters}>
                 <RotateCcw size={14} />
                 <span>重置</span>
               </button>
@@ -317,72 +308,45 @@ export function ShelfPage() {
           )}
         </form>
 
-        {tags.length > 0 && (
-          <div className="tag-cloud" aria-label="标签筛选">
-            <span className="tag-cloud-label">标签：</span>
-            {tags.map((item) => {
-              const active = selectedTags.includes(item.name);
-              return (
-                <button
-                  key={item.name}
-                  type="button"
-                  className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
-                  onClick={() => toggleTag(item.name)}
-                >
-                  <span>{item.name}</span>
-                  <span style={{ opacity: 0.65 }}>{item.count}</span>
-                </button>
-              );
-            })}
+        {showAdvanced && tags.length > 0 && (
+          <div className="tag-picker">
+            <input className="input input-sm" type="search" aria-label="查找标签"
+              placeholder={`查找标签（共 ${tags.length} 个）`} value={tagSearch}
+              onChange={(e) => setTagSearch(e.target.value)} />
+            <div className="tag-cloud" role="group" aria-label="标签筛选">
+              {!visibleTags.length && <span className="field-hint">没有匹配的标签</span>}
+              {visibleTags.map((item) => {
+                const active = selectedTags.includes(item.name);
+                return (
+                  <button
+                    key={item.name}
+                    type="button"
+                    className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => toggleTag(item.name)}
+                  >
+                    <span>{item.name}</span>
+                    <span style={{ opacity: 0.65 }}>{item.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {selectedTags.length > 0 && (
+          <div className="selected-tags">
+            {selectedTags.map((name) => (
+              <button type="button" key={name} className="chip chip-active"
+                aria-label={`移除标签 ${name}`} onClick={() => toggleTag(name)}>
+                {name} <X size={12} />
+              </button>
+            ))}
           </div>
         )}
       </section>
 
-      <section className="shelf-filter-strip" aria-label="分类与状态筛选">
-        <div className="category-bar" role="tablist" aria-label="书籍分类">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={selectedCategory === ''}
-            className={`chip chip-clickable ${selectedCategory === '' ? 'chip-active' : ''}`}
-            onClick={() => {
-              setOffset(0);
-              setSelectedCategory('');
-            }}
-          >
-            全部
-          </button>
-          {activeCategories.map((item) => {
-            const catValue = item.category as BookCategory;
-            const active = selectedCategory === catValue;
-            return (
-              <button
-                key={item.category}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
-                onClick={() => selectCategory(catValue)}
-              >
-                <span>{item.category}</span>
-                <span style={{ opacity: 0.65 }}>{item.count}</span>
-              </button>
-            );
-          })}
-          {uncategorizedEntry && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={selectedCategory === 'uncategorized'}
-              className={`chip chip-clickable ${selectedCategory === 'uncategorized' ? 'chip-active' : ''}`}
-              onClick={() => selectCategory('uncategorized')}
-            >
-              <span>未分类</span>
-              <span style={{ opacity: 0.65 }}>{uncategorizedEntry.count}</span>
-            </button>
-          )}
-        </div>
-
+      <div className="shelf-filter-strip">
         <div className="shelf-status-controls">
           <div className="segmented-pills" role="group" aria-label="连载状态">
             {SERIAL_STATUS_OPTIONS.map((opt) => {
@@ -391,6 +355,7 @@ export function ShelfPage() {
                 <button
                   key={opt.value || 'all'}
                   type="button"
+                  aria-pressed={active}
                   className={`segmented-pill ${active ? 'active' : ''}`}
                   onClick={() => {
                     setOffset(0);
@@ -416,7 +381,22 @@ export function ShelfPage() {
             <span>仅看缺章</span>
           </button>
         </div>
-      </section>
+        <select
+          aria-label="排序方式"
+          className="select"
+          value={sort}
+          onChange={(e) => {
+            setOffset(0);
+            setSort(e.target.value as BookSort);
+          }}
+        >
+          {SORT_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
 
       {error && (
         <div className="alert alert-error" style={{ marginBottom: 18 }}>
@@ -424,18 +404,6 @@ export function ShelfPage() {
           <span>{error}</span>
         </div>
       )}
-
-      <div className="shelf-meta-bar">
-        <span>
-          {loading ? '正在检索书库…' : `共收录 ${total} 部作品`}
-          {hasActiveFilters && !loading ? '（已应用筛选）' : ''}
-        </span>
-        {totalPages > 1 && (
-          <span>
-            第 {currentPage} / {totalPages} 页
-          </span>
-        )}
-      </div>
 
       {loading ? (
         <div className="empty-state card">
@@ -543,7 +511,7 @@ export function ShelfPage() {
 
                       {book.tags.length > 0 && (
                         <div className="book-card-tags">
-                          {book.tags.slice(0, 4).map((tag) => (
+                          {book.tags.slice(0, 2).map((tag) => (
                             <button
                               key={tag}
                               type="button"
@@ -553,33 +521,32 @@ export function ShelfPage() {
                               {tag}
                             </button>
                           ))}
-                          {book.tags.length > 4 && (
-                            <span className="chip">+{book.tags.length - 4}</span>
+                          {book.tags.length > 2 && (
+                            <span className="chip">+{book.tags.length - 2}</span>
                           )}
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="progress-wrap">
-                    <div className="progress-row">
-                      <span>
-                        {progress ? `读至第 ${readChapter} 章` : '尚未开始阅读'}
-                      </span>
-                      <span>{progress ? `${percent}%` : ''}</span>
+                  {progress && (
+                    <div className="progress-wrap">
+                      <div className="progress-row">
+                        <span>读至第 {readChapter} 章</span>
+                        <span>{percent}%</span>
+                      </div>
+                      <div className="progress-track">
+                        <div className="progress-fill" style={{ width: `${percent}%` }} />
+                      </div>
                     </div>
-                    <div className="progress-track">
-                      <div className="progress-fill" style={{ width: `${percent}%` }} />
-                    </div>
-                  </div>
+                  )}
 
                   <div className="book-card-actions">
-                    <Link to={readPath} className="btn btn-primary btn-sm" style={{ flex: 1 }}>
-                      <BookOpen size={14} />
+                    <Link to={readPath} className={`btn btn-sm ${progress ? 'btn-primary' : 'btn-ghost'}`}>
+                      <BookOpen size={15} />
                       <span>{progress ? '继续阅读' : '开始阅读'}</span>
                     </Link>
-                    <Link to={`/books/${book.id}`} className="btn btn-secondary btn-sm">
-                      <FileEdit size={13} />
+                    <Link to={`/books/${book.id}`} className="btn btn-ghost btn-sm">
                       <span>详情</span>
                     </Link>
                     <a
@@ -610,7 +577,7 @@ export function ShelfPage() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={offset <= 0}
-                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+                onClick={() => changePage(-1)}
               >
                 上一页
               </button>
@@ -621,7 +588,7 @@ export function ShelfPage() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={offset + PAGE_SIZE >= total}
-                onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                onClick={() => changePage(1)}
               >
                 下一页
               </button>

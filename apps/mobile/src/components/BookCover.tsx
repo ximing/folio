@@ -12,7 +12,7 @@ export function BookCover({
   title: string;
   author?: string | null;
   coverUrl?: string | null;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'fluid';
 }) {
   const t = useTheme();
   const [failed, setFailed] = useState(false);
@@ -23,8 +23,9 @@ export function BookCover({
 
   const palette = useMemo(() => bookCoverPalette(title || 'Folio'), [title]);
   const styles = useMemo(() => createStyles(t), [t]);
-  const dimensions =
-    size === 'lg'
+  const dimensions = size === 'fluid'
+    ? { width: '100%' as const, aspectRatio: 0.72 }
+    : size === 'lg'
       ? { width: 108, height: 148 }
       : size === 'sm'
         ? { width: 54, height: 74 }
@@ -47,7 +48,7 @@ export function BookCover({
             <Text
               style={[
                 styles.title,
-                size === 'lg' ? styles.titleLg : size === 'sm' ? styles.titleSm : null,
+                size === 'lg' || size === 'fluid' ? styles.titleLg : size === 'sm' ? styles.titleSm : null,
                 { color: palette.fg },
               ]}
               numberOfLines={size === 'sm' ? 2 : 3}

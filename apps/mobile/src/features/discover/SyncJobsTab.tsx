@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -10,7 +11,7 @@ import {
 import { router } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
 import { BookOpen, ListChecks, RotateCcw, XCircle } from 'lucide-react-native';
-import type { SyncJobStatus } from '@folio/dto';
+import type { SyncJob, SyncJobStatus } from '@folio/dto';
 import { Button } from '../../components/Button';
 import { Chip } from '../../components/Chip';
 import { EmptyState } from '../../components/EmptyState';
@@ -18,6 +19,10 @@ import { formatRelativeTime, formatSyncJobStatus } from '../../lib/format';
 import { DiscoverService } from '../../services/discover.service';
 import type { ThemeTokens } from '../../theme/palette';
 import { useTheme } from '../../theme/use-theme';
+
+const filters: readonly (SyncJobStatus | undefined)[] = [
+  undefined, 'running', 'pending', 'partial_completed', 'failed', 'completed', 'skipped', 'cancelled',
+];
 
 function statusTone(
   status: SyncJobStatus,
@@ -42,28 +47,49 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
   const styles = useMemo(() => createStyles(t), [t]);
   const discover = useService(DiscoverService);
 
-  if (discover.jobsLoading && discover.jobs.length === 0) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="small" color={t.accent} />
-        <Text style={styles.loadingText}>正在加载同步任务...</Text>
-      </View>
-    );
-  }
+  const list = useRef<FlatList<SyncJob>>(null);
+  useEffect(() => {
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [discover.jobPage, discover.jobStatus]);
 
-  if (discover.jobsError && discover.jobs.length === 0) {
-    return (
-      <EmptyState
-        title="加载失败"
-        description={discover.jobsError}
-        action={<Button onPress={() => void discover.loadJobs(false)}>重试</Button>}
-      />
-    );
-  }
-
+  const pages = Math.ceil(discover.jobsTotal / discover.pageSize);
   return (
     <FlatList
+      ref={list}
       data={discover.jobs}
+      extraData={discover.busyJobIds}
+      ListHeaderComponent={
+        <View style={styles.filters}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actionsRow}>
+            {filters.map((status) => (
+              <Chip
+                key={status ?? 'all'}
+                label={status ? formatSyncJobStatus(status) : '全部'}
+                selected={status === discover.jobStatus}
+                onPress={() => void discover.selectJobs(status)}
+              />
+            ))}
+          </ScrollView>
+          {discover.jobsError ? (
+            <Button variant="ghost" size="sm" onPress={() => void discover.loadJobs()}>
+              {discover.jobsError} · 重试
+            </Button>
+          ) : discover.jobsLoading ? (
+            <ActivityIndicator color={t.accent} />
+          ) : (
+            <Text style={styles.subtitle}>共 {discover.jobsTotal.toLocaleString()} 条任务</Text>
+          )}
+        </View>
+      }
+      ListFooterComponent={pages > 1 ? (
+        <View style={styles.progressRow}>
+          <Button size="sm" variant="secondary" disabled={discover.jobPage <= 1}
+            onPress={() => void discover.selectJobs(discover.jobStatus, discover.jobPage - 1)}>上一页</Button>
+          <Text style={styles.subtitle}>{discover.jobPage} / {pages}</Text>
+          <Button size="sm" variant="secondary" disabled={discover.jobPage >= pages}
+            onPress={() => void discover.selectJobs(discover.jobStatus, discover.jobPage + 1)}>下一页</Button>
+        </View>
+      ) : null}
       keyExtractor={(item) => item.id}
       contentContainerStyle={styles.listContent}
       refreshControl={
@@ -92,9 +118,10 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
             <View style={styles.cardTop}>
               <View style={styles.titleBlock}>
                 <Text style={styles.title} numberOfLines={1}>
-                  {item.title || '未命名任务'}
+                  {item.title || item.sourceUrl || '未命名任务'}
                 </Text>
                 <Text style={styles.subtitle} numberOfLines={1}>
+                  {item.repairMissing ? '补章 · ' : item.autoRefresh ? '追更 · ' : ''}
                   {item.author ? `${item.author} · ` : ''}
                   {item.sourceName || item.sourceId || '书源'} ·{' '}
                   {formatRelativeTime(item.updatedAt)}
@@ -103,25 +130,29 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
               <Chip label={formatSyncJobStatus(item.status)} tone={statusTone(item.status)} />
             </View>
 
-            <View style={styles.progressSection}>
-              <View style={styles.progressRow}>
-                <Text style={styles.progressText}>
-                  已抓取 {item.fetchedChapters} / {item.totalChapters || '—'} 章
-                  {item.failedChapters > 0 ? `（失败 ${item.failedChapters}）` : ''}
-                </Text>
-                <Text style={styles.progressPct}>{pct}%</Text>
+            {item.status === 'skipped' ? (
+              <Text style={styles.subtitle}>{item.skippedReason || '已跳过同步'}</Text>
+            ) : (
+              <View style={styles.progressSection}>
+                <View style={styles.progressRow}>
+                  <Text style={styles.progressText}>
+                    {item.repairMissing ? '已补' : '已抓取'} {item.fetchedChapters} / {item.totalChapters || '—'} 章
+                    {item.failedChapters > 0 ? `（失败 ${item.failedChapters}）` : ''}
+                  </Text>
+                  <Text style={styles.progressPct}>{pct}%</Text>
+                </View>
+                <View style={styles.track}>
+                  <View
+                    style={[
+                      styles.fill,
+                      { width: `${pct}%` },
+                      item.status === 'failed' ? styles.fillDanger : null,
+                      item.status === 'completed' ? styles.fillSuccess : null,
+                    ]}
+                  />
+                </View>
               </View>
-              <View style={styles.track}>
-                <View
-                  style={[
-                    styles.fill,
-                    { width: `${pct}%` },
-                    item.status === 'failed' ? styles.fillDanger : null,
-                    item.status === 'completed' ? styles.fillSuccess : null,
-                  ]}
-                />
-              </View>
-            </View>
+            )}
 
             {item.errorMessage ? (
               <Text style={styles.errorText} numberOfLines={2}>
@@ -172,29 +203,21 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
           </View>
         );
       }}
-      ListEmptyComponent={
+      ListEmptyComponent={discover.jobsLoading || discover.jobsError ? null : (
         <EmptyState
           icon={<ListChecks size={36} color={t.fgTertiary} />}
           title="暂无同步任务"
-          description="在「聚合搜书」中找到小说并点击同步入库后，任务进度会显示在这里"
+          description={discover.jobStatus ? '试试切换其他任务状态' : '从在线搜书或网址导入开始同步'}
         />
-      }
+      )}
     />
   );
 });
 
 const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
-    center: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: t.space[2],
-    },
-    loadingText: {
-      fontSize: t.type.meta.fontSize,
-      color: t.fgSecondary,
-    },
+    filters: { gap: t.space[3] },
+    actionsRow: { gap: t.space[2] },
     listContent: {
       padding: t.space[4],
       gap: t.space[3],
@@ -237,6 +260,7 @@ const createStyles = (t: ThemeTokens) =>
       alignItems: 'center',
     },
     progressText: {
+      flex: 1,
       fontSize: t.type.caption.fontSize + 1,
       color: t.fgSecondary,
     },
