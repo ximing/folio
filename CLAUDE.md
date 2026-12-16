@@ -60,4 +60,4 @@ pnpm --filter @folio/server migrate
 
 - Docker 镜像由 `Dockerfile`（多阶段 `node:22-slim`，含 `argon2` 原生依赖、`builtin.json`、`drizzle` 与 `apps/web/dist`）构建，`.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
 - 保留 `biz` 上 `/root/apps/folio` 现有 Compose 配置及宿主机挂载，server 与 worker 共享 `/data/folio`。server 暴露 `13019:3026`，worker 清空代理变量直连国内书源。
-- 禁止在 `biz` 执行 `docker build`。等 GitHub Actions 发布后执行 `docker compose pull && docker compose run --rm migrate && docker compose up -d`，先验证 `local`，配置好 OSS 后再切换 `s3`。迁移、核验、清理及回滚按 [README](README.md#生产部署与迁移) 分阶段执行。
+- 禁止在 `biz` 执行 `docker build`。等 GitHub Actions 发布后执行 `docker compose pull && docker compose run --rm migrate && docker compose up -d`，先验证 `local`，配置好 OSS 后再切换 `s3`。迁移、核验、清理及回滚按 [开发者文档](DEVELOPMENT.md#生产部署与迁移) 分阶段执行。
