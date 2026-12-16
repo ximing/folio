@@ -1,11 +1,12 @@
+import { Spinner } from '../../components/Spinner.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Button } from '../../components/Button';
-import { humanError } from '../../lib/errors';
-import { authService } from '../../services/auth.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { Button } from '../../components/Button.js';
+import { humanError } from '../../lib/errors.js';
+import { authService } from '../../services/auth.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export function OidcCallbackScreen() {
   const t = useTheme();
@@ -48,7 +49,7 @@ export function OidcCallbackScreen() {
         </>
       ) : (
         <>
-          <ActivityIndicator size="small" color={t.accent} />
+          <Spinner color={t.accent} />
           <Text style={styles.message}>正在完成统一账号登录...</Text>
         </>
       )}

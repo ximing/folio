@@ -1,6 +1,6 @@
+import { Spinner } from '../../components/Spinner.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   AppState,
   Pressable,
   StyleSheet,
@@ -26,37 +26,36 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ChapterDetail, ChapterSummary } from '@folio/dto';
-import { Button } from '../../components/Button';
-import { toast } from '../../components/toast';
-import { client } from '../../lib/api';
-import { humanError } from '../../lib/errors';
-import { computeReadingPercent } from '../../lib/format';
-import { getOfflineBookMeta, readOfflineChapters } from '../../lib/offline-storage';
+import { Button } from '../../components/Button.js';
+import { toast } from '../../components/toast.js';
+import { client } from '../../lib/api.js';
+import { humanError } from '../../lib/errors.js';
+import { computeReadingPercent } from '../../lib/format.js';
+import { getOfflineBookMeta, readOfflineChapters } from '../../lib/offline-storage.js';
 import {
   DEFAULT_READER_PREFS,
   loadReaderPrefs,
   mergeReaderPrefs,
   saveReaderPrefs,
   type ReaderPrefs,
-} from '../../lib/reader-prefs';
-import { OfflineService } from '../../services/offline.service';
-import type { ReaderThemeId } from '../../theme/palette';
-import { useReaderTheme, useTheme } from '../../theme/use-theme';
-import { chapterCache } from './chapter-cache';
-import { ChapterScrubber } from './ChapterScrubber';
-import { InBookSearchSheet } from './InBookSearchSheet';
-import { PagedReaderView } from './PagedReaderView';
+} from '../../lib/reader-prefs.js';
+import { OfflineService } from '../../services/offline.service.js';
+import { PaperChoices } from './PaperChoices.js';
+import { ReadingSurface, useReaderTheme } from '../../theme/use-theme.js';
+import { chapterCache } from './chapter-cache.js';
+import { ChapterScrubber } from './ChapterScrubber.js';
+import { InBookSearchSheet } from './InBookSearchSheet.js';
+import { PagedReaderView } from './PagedReaderView.js';
 import {
   flushPendingProgress,
   loadLocalProgress,
   recordReadingProgress,
   resolveInitialProgress,
-} from './progress-sync';
-import { ReaderSettingsSheet } from './ReaderSettingsSheet';
-import { ScrollReaderView } from './ScrollReaderView';
-import { TocSheet } from './TocSheet';
+} from './progress-sync.js';
+import { ReaderSettingsSheet } from './ReaderSettingsSheet.js';
+import { ScrollReaderView } from './ScrollReaderView.js';
+import { TocSheet } from './TocSheet.js';
 
-const READER_THEME_IDS: readonly ReaderThemeId[] = ['paper', 'sepia', 'dark'];
 const KEEP_AWAKE_TAG = 'folio-reader';
 
 export interface ReaderScreenProps {
@@ -70,7 +69,6 @@ export const ReaderScreen = observer(function ReaderScreen({
   initialChapterIndex,
   initialQuery,
 }: ReaderScreenProps) {
-  const t = useTheme();
   const insets = useSafeAreaInsets();
   const offline = useService(OfflineService);
 
@@ -383,7 +381,7 @@ export const ReaderScreen = observer(function ReaderScreen({
 
       {loading && !chapter ? (
         <View style={[styles.center, { backgroundColor: rt.sheetBg }]}>
-          <ActivityIndicator size="small" color={rt.accent} />
+          <Spinner color={rt.accent} />
           <Text style={[styles.metaText, { color: rt.muted }]}>正在加载章节...</Text>
         </View>
       ) : error && !chapter ? (
@@ -434,7 +432,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             },
           ]}
         >
-          <ActivityIndicator size="small" color={rt.accent} />
+          <Spinner color={rt.accent} />
           <Text style={[styles.loadingToastText, { color: rt.muted }]}>切换章节...</Text>
         </View>
       ) : null}
@@ -497,7 +495,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             accessibilityLabel="离线缓存"
           >
             {downloadStage ? (
-              <ActivityIndicator size="small" color={rt.accent} />
+              <Spinner color={rt.accent} />
             ) : offlineMeta ? (
               <CheckCircle2 size={19} color={rt.success} />
             ) : (
@@ -603,37 +601,11 @@ export const ReaderScreen = observer(function ReaderScreen({
           </View>
 
           <View style={styles.controlsRow}>
-            <View style={styles.themeGroup}>
-              {READER_THEME_IDS.map((id) => {
-                const selected = prefs.theme === id;
-                const themeToken = t.readerThemes[id];
-                return (
-                  <Pressable
-                    key={id}
-                    onPress={() => updatePrefs({ theme: id })}
-                    style={[
-                      styles.themePill,
-                      {
-                        backgroundColor: selected ? rt.accent : rt.surface,
-                        borderColor: selected ? rt.accent : rt.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.themePillText,
-                        { color: selected ? rt.onAccent : rt.text },
-                      ]}
-                    >
-                      {themeToken.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
+            <PaperChoices compact value={prefs.theme} onSelect={(theme) => updatePrefs({ theme })} />
             <View style={styles.actionGroup}>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={prefs.mode === 'page' ? '改用上下滚动' : '改用左右翻页'}
                 onPress={() =>
                   updatePrefs({ mode: prefs.mode === 'page' ? 'scroll' : 'page' })
                 }
@@ -676,35 +648,37 @@ export const ReaderScreen = observer(function ReaderScreen({
         </View>
       ) : null}
 
-      <TocSheet
-        visible={tocOpen}
-        chapters={chapters}
-        currentChapterIndex={chapterIndex}
-        onSelectChapter={(idx) => {
-          void loadChapter(idx, { scrollRatio: 0, enterAtEnd: false });
-        }}
-        onClose={() => setTocOpen(false)}
-      />
+      <ReadingSurface.Provider value={prefs.theme}>
+        <TocSheet
+          visible={tocOpen}
+          chapters={chapters}
+          currentChapterIndex={chapterIndex}
+          onSelectChapter={(idx) => {
+            void loadChapter(idx, { scrollRatio: 0, enterAtEnd: false });
+          }}
+          onClose={() => setTocOpen(false)}
+        />
 
-      <InBookSearchSheet
-        visible={searchOpen}
-        bookId={bookId}
-        readerThemeId={prefs.theme}
-        initialQuery={highlightQuery}
-        onSelectMatch={(targetChapterIndex, query) => {
-          setHighlightQuery(query);
-          void loadChapter(targetChapterIndex, { scrollRatio: 0, enterAtEnd: false });
-        }}
-        onClose={() => setSearchOpen(false)}
-      />
+        <InBookSearchSheet
+          visible={searchOpen}
+          bookId={bookId}
+          readerThemeId={prefs.theme}
+          initialQuery={highlightQuery}
+          onSelectMatch={(targetChapterIndex, query) => {
+            setHighlightQuery(query);
+            void loadChapter(targetChapterIndex, { scrollRatio: 0, enterAtEnd: false });
+          }}
+          onClose={() => setSearchOpen(false)}
+        />
 
-      <ReaderSettingsSheet
-        visible={settingsOpen}
-        prefs={prefs}
-        onUpdatePrefs={updatePrefs}
-        onResetPrefs={resetPrefs}
-        onClose={() => setSettingsOpen(false)}
-      />
+        <ReaderSettingsSheet
+          visible={settingsOpen}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          onResetPrefs={resetPrefs}
+          onClose={() => setSettingsOpen(false)}
+        />
+      </ReadingSurface.Provider>
     </View>
   );
 });
@@ -736,8 +710,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   iconBtn: {
-    width: 36,
-    height: 36,
+    width: 40,
+    height: 40,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 18,
@@ -751,7 +725,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   topSub: {
-    fontSize: 11,
+    fontSize: 12,
   },
   loadingToast: {
     position: 'absolute',
@@ -841,25 +815,11 @@ const styles = StyleSheet.create({
     opacity: 0.35,
   },
   controlsRow: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-  },
-  themeGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  themePill: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  themePillText: {
-    fontSize: 12,
-    fontWeight: '600',
   },
   actionGroup: {
     flexDirection: 'row',
@@ -867,12 +827,13 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   modeBtn: {
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: 1,
   },
   modeBtnText: {

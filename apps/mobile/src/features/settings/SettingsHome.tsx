@@ -1,6 +1,6 @@
+import { useConfirmDialog } from '../../components/ConfirmDialog.js';
 import { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   Image,
   Linking,
   Pressable,
@@ -20,18 +20,18 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react-native';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import { Screen } from '../../components/Screen';
-import { formatFileSize } from '../../lib/format';
-import { AppUpdateService } from '../../services/app-update.service';
-import { useAuth } from '../../services/auth.service';
-import { OfflineService } from '../../services/offline.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { themeService, useThemeChoice, type ThemeChoice } from '../../theme/theme.service';
-import { useTheme } from '../../theme/use-theme';
-import { formatProgress, progressRatio } from './app-update';
-import { ReaderPrefsSheet } from './ReaderPrefsSheet';
+import { Button } from '../../components/Button.js';
+import { Segments } from '../../components/Segments.js';
+import { Screen } from '../../components/Screen.js';
+import { formatFileSize } from '../../lib/format.js';
+import { AppUpdateService } from '../../services/app-update.service.js';
+import { useAuth } from '../../services/auth.service.js';
+import { OfflineService } from '../../services/offline.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { themeService, useThemeChoice, type ThemeChoice } from '../../theme/theme.service.js';
+import { useTheme } from '../../theme/use-theme.js';
+import { formatProgress, progressRatio } from './app-update.js';
+import { ReaderPrefsSheet } from './ReaderPrefsSheet.js';
 
 const THEME_OPTIONS: readonly { value: ThemeChoice; label: string }[] = [
   { value: 'system', label: '跟随系统' },
@@ -41,6 +41,7 @@ const THEME_OPTIONS: readonly { value: ThemeChoice; label: string }[] = [
 
 export const SettingsHome = observer(function SettingsHome() {
   const t = useTheme();
+  const { confirm, dialog } = useConfirmDialog();
   const styles = useMemo(() => createStyles(t), [t]);
   const auth = useAuth();
   const themeChoice = useThemeChoice();
@@ -61,33 +62,25 @@ export const SettingsHome = observer(function SettingsHome() {
 
   const handleClearCache = () => {
     if (offline.bookCount === 0) return;
-    Alert.alert(
-      '清空离线缓存',
-      `确定清空全部 ${offline.bookCount} 本离线书籍（共 ${formatFileSize(offline.totalBytes)}）吗？不会影响云端书库。`,
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '全部清空',
-          style: 'destructive',
-          onPress: () => void offline.clearAll(),
-        },
-      ],
-    );
+    confirm({
+      title: '清空离线缓存',
+      message: `确定清空全部 ${offline.bookCount} 本离线书籍（共 ${formatFileSize(offline.totalBytes)}）吗？不会影响云端书库。`,
+      action: '全部清空',
+      onConfirm: () => void offline.clearAll(),
+    });
   };
 
   const handleLogout = () => {
-    Alert.alert('退出登录', '确定要退出当前账号吗？', [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '退出登录',
-        style: 'destructive',
-        onPress: () => {
-          void auth.logout().then(() => {
-            router.replace('/login');
-          });
-        },
+    confirm({
+      title: '退出登录',
+      message: '确定要退出当前账号吗？',
+      action: '退出登录',
+      onConfirm: () => {
+        void auth.logout().then(() => {
+          router.replace('/login');
+        });
       },
-    ]);
+    });
   };
 
   const ratio = progressRatio(update.bytesDownloaded, update.totalBytes);
@@ -95,7 +88,7 @@ export const SettingsHome = observer(function SettingsHome() {
 
   return (
     <Screen scroll edges={['top']}>
-      <Text style={styles.heading}>设置</Text>
+      <Text style={styles.heading}>个人设置</Text>
 
       <View style={styles.profileCard}>
         {user?.avatarUrl ? (
@@ -124,16 +117,8 @@ export const SettingsHome = observer(function SettingsHome() {
             <Text style={styles.cardTitle}>应用主题</Text>
           </View>
         </View>
-        <View style={styles.chipRow}>
-          {THEME_OPTIONS.map((opt) => (
-            <Chip
-              key={opt.value}
-              label={opt.label}
-              selected={themeChoice === opt.value}
-              onPress={() => themeService().setChoice(opt.value)}
-            />
-          ))}
-        </View>
+        <Segments label="应用主题" options={THEME_OPTIONS} value={themeChoice}
+          onChange={(choice) => themeService().setChoice(choice)} />
 
         <Pressable
           accessibilityRole="button"
@@ -174,7 +159,10 @@ export const SettingsHome = observer(function SettingsHome() {
           </Button>
         </View>
 
-        <View style={[styles.rowBetween, styles.divider]}>
+      </View>
+
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
           <View style={styles.cardHeader}>
             <Download size={18} color={t.accent} />
             <View style={styles.rowText}>
@@ -253,6 +241,7 @@ export const SettingsHome = observer(function SettingsHome() {
       </Button>
 
       <ReaderPrefsSheet visible={prefsOpen} onClose={() => setPrefsOpen(false)} />
+      {dialog}
     </Screen>
   );
 });
@@ -260,6 +249,7 @@ export const SettingsHome = observer(function SettingsHome() {
 const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
     heading: {
+      fontFamily: 'serif',
       fontSize: t.type.heading.fontSize,
       fontWeight: '700',
       color: t.fgPrimary,
@@ -285,7 +275,7 @@ const createStyles = (t: ThemeTokens) =>
       width: 52,
       height: 52,
       borderRadius: 26,
-      backgroundColor: t.accentSoft,
+      backgroundColor: t.bgCard,
       borderWidth: 1,
       borderColor: t.accentBorder,
       alignItems: 'center',
@@ -302,6 +292,7 @@ const createStyles = (t: ThemeTokens) =>
       gap: 2,
     },
     profileName: {
+      fontFamily: 'serif',
       fontSize: t.type.title.fontSize,
       fontWeight: '700',
       color: t.fgPrimary,
@@ -319,7 +310,7 @@ const createStyles = (t: ThemeTokens) =>
       gap: t.space[3],
     },
     divider: { borderTopWidth: 1, borderTopColor: t.border, paddingTop: t.space[3] },
-    groupTitle: { color: t.fgSecondary, ...t.type.meta, fontWeight: '600', marginTop: t.space[1] },
+    groupTitle: { color: t.accent, ...t.type.body, fontWeight: '600', marginTop: t.space[1] },
     rowText: { flexShrink: 1 },
     pressed: {
       backgroundColor: t.bgHover,
@@ -347,11 +338,6 @@ const createStyles = (t: ThemeTokens) =>
       marginTop: 2,
     },
     serverText: { ...t.type.caption, color: t.fgSecondary },
-    chipRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: t.space[2],
-    },
     progressWrap: {
       gap: 6,
     },

@@ -1,11 +1,12 @@
+import { Button, FileInput, Input, Option, Select, TextArea } from './controls.js';
 import type { Book } from '@folio/dto';
 import { AlertCircle, FileText, Image as ImageIcon, Loader2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { ApiError, api, type OnDuplicatePolicy } from '../lib/api';
-import { guessBookMetadataFromFilename } from '../lib/filename-meta';
-import { formatFileSize } from '../lib/format';
-import { TagInput } from './TagInput';
-import { useToast } from './Toast';
+import { ApiError, api, type OnDuplicatePolicy } from '../lib/api.js';
+import { guessBookMetadataFromFilename } from '../lib/filename-meta.js';
+import { formatFileSize } from '../lib/format.js';
+import { TagInput } from './TagInput.js';
+import { useToast } from './Toast.js';
 
 interface UploadModalProps {
   open: boolean;
@@ -133,9 +134,9 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">上传小说</h2>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={handleClose} aria-label="关闭">
+          <Button type="button" className="btn btn-ghost btn-icon" onClick={handleClose} aria-label="关闭">
             <X size={18} />
-          </button>
+          </Button>
         </div>
 
         <form onSubmit={handleSubmit}>
@@ -147,22 +148,22 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
                   <div>{error}</div>
                   {duplicateHit && (
                     <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                      <button
+                      <Button
                         type="button"
                         className="btn btn-sm btn-secondary"
                         disabled={submitting}
                         onClick={() => void submitWithPolicy('replace')}
                       >
                         覆盖原书
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
                         className="btn btn-sm btn-secondary"
                         disabled={submitting}
                         onClick={() => void submitWithPolicy('keep')}
                       >
                         保留副本
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -181,9 +182,8 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
                 onDragLeave={() => setDragging(false)}
                 onDrop={handleDrop}
               >
-                <input
+                <FileInput
                   ref={txtInputRef}
-                  type="file"
                   accept=".txt,text/plain"
                   style={{ display: 'none' }}
                   onChange={(e) => pickTxtFile(e.target.files?.[0])}
@@ -215,7 +215,7 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
                 <label className="field-label" htmlFor="upload-title">
                   书名
                 </label>
-                <input
+                <Input
                   id="upload-title"
                   className="input"
                   value={title}
@@ -229,7 +229,7 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
                 <label className="field-label" htmlFor="upload-author">
                   作者
                 </label>
-                <input
+                <Input
                   id="upload-author"
                   className="input"
                   value={author}
@@ -244,7 +244,7 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
               <label className="field-label" htmlFor="upload-desc">
                 简介
               </label>
-              <textarea
+              <TextArea
                 id="upload-desc"
                 className="textarea"
                 style={{ minHeight: 72 }}
@@ -263,9 +263,8 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, alignItems: 'start' }}>
               <div className="field">
                 <label className="field-label">封面图片（选填）</label>
-                <input
+                <FileInput
                   ref={coverInputRef}
-                  type="file"
                   accept="image/jpeg,image/png,image/webp"
                   style={{ display: 'none' }}
                   onChange={(e) => setCover(e.target.files?.[0] ?? null)}
@@ -284,22 +283,22 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
                       }}
                     />
                   )}
-                  <button
+                  <Button
                     type="button"
                     className="btn btn-secondary btn-sm"
                     onClick={() => coverInputRef.current?.click()}
                   >
                     <ImageIcon size={14} />
                     {cover ? '更换封面' : '选择封面'}
-                  </button>
+                  </Button>
                   {cover && (
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={() => setCover(null)}
                     >
                       清除
-                    </button>
+                    </Button>
                   )}
                 </div>
                 <span className="field-hint">支持 JPG / PNG / WebP，10MB 以内</span>
@@ -309,28 +308,28 @@ export function UploadModal({ open, onClose, onUploaded, existingTags = [] }: Up
                 <label className="field-label" htmlFor="upload-dup">
                   重复书籍处理
                 </label>
-                <select
+                <Select
                   id="upload-dup"
                   className="select"
                   value={onDuplicate}
-                  onChange={(e) => setOnDuplicate(e.target.value as OnDuplicatePolicy)}
+                  onValueChange={(value) => setOnDuplicate(value as OnDuplicatePolicy)}
                 >
-                  <option value="error">遇重复提示</option>
-                  <option value="replace">覆盖原书</option>
-                  <option value="keep">保留副本</option>
-                </select>
+                  <Option value="error">遇重复提示</Option>
+                  <Option value="replace">覆盖原书</Option>
+                  <Option value="keep">保留副本</Option>
+                </Select>
               </div>
             </div>
           </div>
 
           <div className="modal-footer">
-            <button type="button" className="btn btn-secondary" onClick={handleClose} disabled={submitting}>
+            <Button type="button" className="btn btn-secondary" onClick={handleClose} disabled={submitting}>
               取消
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting || !file}>
+            </Button>
+            <Button type="submit" className="btn btn-primary" disabled={submitting || !file}>
               {submitting ? <Loader2 size={15} className="spinner" /> : <Upload size={15} />}
               {submitting ? '正在入库…' : '确认上传'}
-            </button>
+            </Button>
           </div>
         </form>
       </div>

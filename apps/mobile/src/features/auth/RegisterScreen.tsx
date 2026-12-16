@@ -1,3 +1,5 @@
+import { Bookplate } from '../../components/Bookplate.js';
+import { Field } from '../../components/Field.js';
 import { useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -6,17 +8,16 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Button } from '../../components/Button';
-import { toast } from '../../components/toast';
-import { humanError } from '../../lib/errors';
-import { useAuth } from '../../services/auth.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { Button } from '../../components/Button.js';
+import { toast } from '../../components/toast.js';
+import { humanError } from '../../lib/errors.js';
+import { useAuth } from '../../services/auth.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export function RegisterScreen() {
   const t = useTheme();
@@ -71,12 +72,13 @@ export function RegisterScreen() {
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <View style={styles.card}>
-            <Text style={styles.title}>创建 Folio 账号</Text>
+            <Bookplate />
+            <Text style={styles.title}>创建账号</Text>
             <Text style={styles.subtitle}>服务器：{auth.serverUrl}</Text>
 
             <View style={styles.field}>
               <Text style={styles.label}>昵称（可选）</Text>
-              <TextInput
+              <Field
                 value={displayName}
                 onChangeText={setDisplayName}
                 placeholder="你的称呼"
@@ -87,7 +89,7 @@ export function RegisterScreen() {
 
             <View style={styles.field}>
               <Text style={styles.label}>邮箱</Text>
-              <TextInput
+              <Field
                 value={email}
                 onChangeText={setEmail}
                 autoCapitalize="none"
@@ -101,7 +103,7 @@ export function RegisterScreen() {
 
             <View style={styles.field}>
               <Text style={styles.label}>密码（至少 8 位）</Text>
-              <TextInput
+              <Field
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
@@ -113,7 +115,7 @@ export function RegisterScreen() {
 
             <View style={styles.field}>
               <Text style={styles.label}>确认密码</Text>
-              <TextInput
+              <Field
                 value={confirmPassword}
                 onChangeText={setConfirmPassword}
                 secureTextEntry
@@ -164,7 +166,7 @@ const createStyles = (t: ThemeTokens) =>
       gap: t.space[4],
     },
     title: {
-      fontSize: t.type.heading.fontSize,
+      fontSize: t.type.title.fontSize,
       fontWeight: '700',
       color: t.fgPrimary,
     },

@@ -1,6 +1,7 @@
+import { Button, Input } from './controls.js';
 import { X } from 'lucide-react';
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { parseTagInput } from '../lib/format';
+import { parseTagInput } from '../lib/format.js';
 
 interface TagInputProps {
   value: string[];
@@ -57,7 +58,7 @@ export function TagInput({
           <span key={tag} className="chip chip-active">
             {tag}
             {!disabled && (
-              <button
+              <Button
                 type="button"
                 className="tag-chip-remove"
                 aria-label={`移除标签 ${tag}`}
@@ -67,11 +68,11 @@ export function TagInput({
                 }}
               >
                 <X size={12} />
-              </button>
+              </Button>
             )}
           </span>
         ))}
-        <input
+        <Input
           ref={inputRef}
           type="text"
           className="tag-input-field"
@@ -86,14 +87,14 @@ export function TagInput({
       {unusedSuggestions.length > 0 && !disabled && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
           {unusedSuggestions.map((tag) => (
-            <button
+            <Button
               key={tag}
               type="button"
               className="chip chip-clickable"
               onClick={() => onChange(parseTagInput(tag, value))}
             >
               + {tag}
-            </button>
+            </Button>
           ))}
         </div>
       )}

@@ -1,3 +1,4 @@
+import { Button, FileInput, Input, Option, Select, TextArea } from '../components/controls.js';
 import {
   BOOK_CATEGORIES,
   type BookCategory,
@@ -12,6 +13,12 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  ArrowDownUp,
+  BookMarked,
+  ChevronDown,
+  ChevronUp,
+  List,
+  ListRestart,
   BookOpen,
   Check,
   Download,
@@ -28,20 +35,20 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { AppShell } from '../components/AppShell';
+import { AppShell } from '../components/AppShell.js';
 import { isJobActive, jobMessage, repairRequest } from '../lib/sync-view.js';
-import { BookCover } from '../components/BookCover';
-import { TagInput } from '../components/TagInput';
-import { useToast } from '../components/Toast';
-import { ApiError, api } from '../lib/api';
+import { BookCover } from '../components/BookCover.js';
+import { TagInput } from '../components/TagInput.js';
+import { useToast } from '../components/Toast.js';
+import { ApiError, api } from '../lib/api.js';
 import {
   formatDateTime,
   formatFileSize,
   formatWordCount,
   splitHighlightSegments,
-} from '../lib/format';
+} from '../lib/format.js';
 
-type DetailTab = 'chapters' | 'search';
+type DetailTab = 'chapters' | 'search' | 'manage';
 
 const SERIAL_STATUS_META: Record<BookSerialStatus, { label: string; badgeClass: string }> = {
   ongoing: { label: '连载', badgeClass: 'badge-accent' },
@@ -93,6 +100,10 @@ function BookDetailContent({ id }: { id?: string }) {
 
   // Lower tabs: chapters & in-book search
   const [activeTab, setActiveTab] = useState<DetailTab>('chapters');
+  const [expanded, setExpanded] = useState(false);
+  const [descending, setDescending] = useState(false);
+  const [showHoles, setShowHoles] = useState(false);
+  const currentChapter = useRef<HTMLAnchorElement>(null);
   const [chapterFilter, setChapterFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -347,9 +358,18 @@ function BookDetailContent({ id }: { id?: string }) {
 
   const filteredChapters = useMemo(() => {
     const q = chapterFilter.trim().toLowerCase();
-    if (!q) return chapters;
-    return chapters.filter((ch) => ch.title.toLowerCase().includes(q));
-  }, [chapters, chapterFilter]);
+    const rows = q
+      ? chapters.filter((ch) => ch.title.toLowerCase().includes(q) || String(ch.index + 1) === q)
+      : chapters;
+    return descending ? rows.slice().reverse() : rows;
+  }, [chapters, chapterFilter, descending]);
+
+  const progress = book?.readingProgress;
+  const percent = progress
+    ? Math.min(100, Math.max(0, Math.round((progress.chapterIndex + (progress.scrollRatio ?? 0)) / Math.max(1, book?.chapterCount ?? 0) * 100)))
+    : 0;
+  const description = Array.from(book?.description ?? '');
+  const resume = progress ? chapters[progress.chapterIndex] : chapters[0];
 
   return (
     <AppShell existingTags={allTags}>
@@ -371,8 +391,8 @@ function BookDetailContent({ id }: { id?: string }) {
           <span>{error ?? '未找到该书籍。'}</span>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-          <section className="card">
+        <div className="book-entry">
+          <section className="book-presentation">
             <div className="detail-hero">
               <div className="detail-cover-col">
                 <BookCover
@@ -381,15 +401,14 @@ function BookDetailContent({ id }: { id?: string }) {
                   coverUrl={book.coverUrl}
                   size="lg"
                 />
-                <input
+                <FileInput
                   ref={coverInputRef}
-                  type="file"
                   accept="image/jpeg,image/png,image/webp"
                   style={{ display: 'none' }}
                   onChange={(e) => void handleCoverUpload(e.target.files?.[0])}
                 />
-                <div className="detail-cover-btns">
-                  <button
+                {editing && <div className="detail-cover-btns">
+                  <Button
                     type="button"
                     className="btn btn-secondary btn-sm"
                     disabled={coverBusy}
@@ -397,18 +416,18 @@ function BookDetailContent({ id }: { id?: string }) {
                   >
                     {coverBusy ? <Loader2 size={13} className="spinner" /> : <ImageIcon size={13} />}
                     <span>更换封面</span>
-                  </button>
+                  </Button>
                   {book.coverUrl && (
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       disabled={coverBusy}
                       onClick={() => void handleRemoveCover()}
                     >
                       移除封面
-                    </button>
+                    </Button>
                   )}
-                </div>
+                </div>}
               </div>
 
               <div className="detail-meta-col">
@@ -422,7 +441,7 @@ function BookDetailContent({ id }: { id?: string }) {
                         <label className="field-label" htmlFor="edit-book-title">
                           书名 *
                         </label>
-                        <input
+                        <Input
                           id="edit-book-title"
                           className="input"
                           required
@@ -435,7 +454,7 @@ function BookDetailContent({ id }: { id?: string }) {
                         <label className="field-label" htmlFor="edit-book-author">
                           作者
                         </label>
-                        <input
+                        <Input
                           id="edit-book-author"
                           className="input"
                           maxLength={120}
@@ -450,34 +469,34 @@ function BookDetailContent({ id }: { id?: string }) {
                         <label className="field-label" htmlFor="edit-book-category">
                           分类
                         </label>
-                        <select
+                        <Select
                           id="edit-book-category"
                           className="select"
                           value={editCategory}
-                          onChange={(e) => setEditCategory(e.target.value as BookCategory | '')}
+                          onValueChange={(value) => setEditCategory(value as BookCategory | '')}
                         >
-                          <option value="">未分类</option>
+                          <Option value="">未分类</Option>
                           {BOOK_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>
+                            <Option key={cat} value={cat}>
                               {cat}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                       <div className="field">
                         <label className="field-label" htmlFor="edit-book-serial">
                           连载状态
                         </label>
-                        <select
+                        <Select
                           id="edit-book-serial"
                           className="select"
                           value={editSerialStatus}
-                          onChange={(e) => setEditSerialStatus(e.target.value as BookSerialStatus)}
+                          onValueChange={(value) => setEditSerialStatus(value as BookSerialStatus)}
                         >
-                          <option value="ongoing">连载</option>
-                          <option value="completed">完结</option>
-                          <option value="unknown">未知</option>
-                        </select>
+                          <Option value="ongoing">连载</Option>
+                          <Option value="completed">完结</Option>
+                          <Option value="unknown">未知</Option>
+                        </Select>
                       </div>
                     </div>
 
@@ -485,7 +504,7 @@ function BookDetailContent({ id }: { id?: string }) {
                       <label className="field-label" htmlFor="edit-book-desc">
                         简介
                       </label>
-                      <textarea
+                      <TextArea
                         id="edit-book-desc"
                         className="textarea"
                         maxLength={4000}
@@ -500,11 +519,11 @@ function BookDetailContent({ id }: { id?: string }) {
                     </div>
 
                     <div style={{ display: 'flex', gap: 10 }}>
-                      <button type="submit" className="btn btn-primary" disabled={savingMeta}>
+                      <Button type="submit" className="btn btn-primary" disabled={savingMeta}>
                         {savingMeta ? <Loader2 size={15} className="spinner" /> : <Check size={15} />}
                         <span>保存修改</span>
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
                         className="btn btn-secondary"
                         disabled={savingMeta}
@@ -512,7 +531,7 @@ function BookDetailContent({ id }: { id?: string }) {
                       >
                         <X size={15} />
                         <span>取消</span>
-                      </button>
+                      </Button>
                     </div>
                   </form>
                 ) : (
@@ -542,24 +561,22 @@ function BookDetailContent({ id }: { id?: string }) {
                           )}
                         </div>
                       </div>
-                      <button type="button" className="btn btn-secondary btn-sm" onClick={startEditing}>
+                      <Button type="button" className="btn btn-ghost btn-sm" aria-label="编辑信息与封面" onClick={startEditing}>
                         <Pencil size={13} />
-                        <span>编辑信息</span>
-                      </button>
+                        <span>编辑</span>
+                      </Button>
                     </div>
 
                     <div className="detail-stats">
-                      <span>字数：{formatWordCount(book.wordCount)}</span>
-                      <span>章节：{book.chapterCount} 章</span>
-                      <span>体积：{formatFileSize(book.fileSizeBytes)}</span>
-                      <span>入库：{formatDateTime(book.createdAt)}</span>
-                      {book.lastSyncedAt && <span>上次同步：{formatDateTime(book.lastSyncedAt)}</span>}
+                      <span>{formatWordCount(book.wordCount)}</span>
+                      <span>共 {book.chapterCount.toLocaleString('zh-CN')} 章</span>
+                      {book.lastSyncedAt && <span>{formatDateTime(book.lastSyncedAt)} 同步</span>}
                     </div>
 
                     {book.tags.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
                         {book.tags.map((tag) => (
-                          <span key={tag} className="chip chip-active">
+                          <span key={tag} className="book-subject">
                             {tag}
                           </span>
                         ))}
@@ -567,68 +584,29 @@ function BookDetailContent({ id }: { id?: string }) {
                     )}
 
                     {book.description ? (
-                      <p className="detail-desc">{book.description}</p>
+                      <p className="detail-desc">
+                        {expanded || description.length <= 112 ? book.description : description.slice(0, 112).join('') + '…'}
+                        {description.length > 112 && (
+                          <Button className="book-desc-more" type="button" aria-expanded={expanded}
+                            onClick={() => setExpanded((value) => !value)}>
+                            {expanded ? '收起' : '展开简介'}
+                          </Button>
+                        )}
+                      </p>
                     ) : (
                       <p style={{ color: 'var(--text-tertiary)', margin: '10px 0 14px' }}>
-                        暂无作品简介，可点击「编辑信息」补充。
+                        暂无作品简介
                       </p>
                     )}
 
-                    {book.sources && book.sources.length > 0 && (
-                      <div className="source-link-list">
-                        <span className="source-link-label">
-                          <Link2 size={13} />
-                          <span>关联书源：</span>
-                        </span>
-                        {book.sources.map((src) => (
-                          <a
-                            key={src.id}
-                            href={src.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className={`source-link-item ${src.isPrimary ? 'primary' : ''}`}
-                            title={src.sourceUrl}
-                          >
-                            <span>{src.sourceName || src.sourceId || '自定义来源'}</span>
-                            {src.isPrimary && <span className="source-primary-tag">主源</span>}
-                            {src.lastChapterCount !== null && (
-                              <span style={{ opacity: 0.7 }}>{src.lastChapterCount}章</span>
-                            )}
-                            <ExternalLink size={11} />
-                          </a>
-                        ))}
-                      </div>
-                    )}
-
-                    {book.readingProgress && (
-                      <div style={{ marginBottom: 12 }}>
-                        <span className="badge badge-accent">
-                          上次读至第 {book.readingProgress.chapterIndex + 1} 章 ·{' '}
-                          {formatDateTime(book.readingProgress.updatedAt)}
-                        </span>
-                      </div>
-                    )}
-
                     <div className="detail-actions">
-                      <Link
-                        to={
-                          book.readingProgress
-                            ? `/books/${book.id}/read/${book.readingProgress.chapterIndex}`
-                            : `/books/${book.id}/read`
-                        }
-                        className="btn btn-primary"
-                      >
-                        <BookOpen size={15} />
-                        <span>{book.readingProgress ? '继续阅读' : '开始阅读'}</span>
-                      </Link>
-
                       <a href={api.getBookDownloadUrl(book.id)} className="btn btn-secondary">
                         <Download size={15} />
                         <span>下载原 TXT</span>
                       </a>
 
                       {book.sourceUrl && (
-                        <button
+                        <Button
                           type="button"
                           className="btn btn-secondary"
                           disabled={syncBusy}
@@ -640,180 +618,286 @@ function BookDetailContent({ id }: { id?: string }) {
                             <RefreshCw size={15} />
                           )}
                           <span>追更同步</span>
-                        </button>
-                      )}
-
-                      {!confirmDelete ? (
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline"
-                          onClick={() => setConfirmDelete(true)}
-                        >
-                          <Trash2 size={15} />
-                          <span>删除小说</span>
-                        </button>
-                      ) : (
-                        <div
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            padding: '4px 10px',
-                            borderRadius: 'var(--radius-sm)',
-                            background: 'var(--danger-soft)',
-                            border: '1px solid var(--danger-border)',
-                          }}
-                        >
-                          <span style={{ fontSize: 12.5, color: 'var(--danger)' }}>
-                            确认永久删除？
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            disabled={deleting}
-                            onClick={() => void handleDelete()}
-                          >
-                            {deleting ? '删除中…' : '确认删除'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            disabled={deleting}
-                            onClick={() => setConfirmDelete(false)}
-                          >
-                            取消
-                          </button>
-                        </div>
+                        </Button>
                       )}
                     </div>
 
-                    {book.missingChapterCount > 0 && (
-                      <div className="missing-chapters-box" style={{ marginTop: 14 }}>
-                        <div className="missing-chapters-header">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <AlertTriangle size={15} />
-                            <strong>存在 {book.missingChapterCount} 个缺失章节</strong>
-                          </div>
-                          <div className="repair-actions">
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              disabled={!repair || syncBusy}
-                              onClick={() => void startRepair()}
-                            >
-                              {repairing ? <Loader2 size={13} className="spinner" /> : <Wrench size={13} />}
-                              智能补章
-                            </button>
-                            {missingChapters[0]?.jobId && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                disabled={syncBusy}
-                                onClick={() => void handleRetryMissingChapters()}
-                              >
-                                {retryingMissing ? <Loader2 size={13} className="spinner" /> : <RefreshCw size={13} />}
-                                重试原任务
-                              </button>
-                            )}
-                            <Link to="/sources" className="btn btn-ghost btn-sm">查看同步任务</Link>
-                          </div>
-                        </div>
-                        <div style={{ fontSize: 12.5, paddingTop: 6 }}>
-                          {repair
-                            ? '优先从主源补抓，再尝试其他书源。只补能确认匹配的缺章。'
-                            : '缺少主书源信息，无法智能补章。请前往书源同步页查找可用书源。'}
-                        </div>
-
-                        {missingLoading ? (
-                          <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
-                            正在加载缺章明细…
-                          </div>
-                        ) : missingChapters.length > 0 ? (
-                          <ul className="failure-list">
-                            {missingChapters.slice(0, 12).map((item) => (
-                              <li key={item.id} className="failure-item">
-                                <span className="failure-item-title">
-                                  第 {item.chapterIndex + 1} 章 · {item.chapterTitle}
-                                </span>
-                                <span className="failure-item-err">
-                                  {item.errorMessage}（已试 {item.attempts} 次）
-                                </span>
-                              </li>
-                            ))}
-                            {missingChapters.length > 12 && (
-                              <li className="failure-item" style={{ color: 'var(--text-secondary)' }}>
-                                其余 {missingChapters.length - 12} 章请前往书源同步页查看完整明细。
-                              </li>
-                            )}
-                          </ul>
-                        ) : (
-                          <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
-                            暂无缺章明细，请前往书源同步页查看任务记录。
-                          </div>
-                        )}
+                  </>
+                )}
+              </div>
+              {!editing && (
+                <aside className="reading-place" aria-label="阅读进度">
+                  <div className="reading-place-caption">
+                    <BookMarked size={16} />
+                    {progress ? '上次读到' : '从这里开始'}
+                  </div>
+                  <strong>{resume?.title ?? '正文'}</strong>
+                  {progress && (
+                    <>
+                      <div className="reading-record">
+                        <span>第 {progress.chapterIndex + 1} / {book.chapterCount} 章</span>
+                        <span>{percent}%</span>
                       </div>
-                    )}
+                      <div className="progress-track">
+                        <div className="progress-fill" style={{ width: percent + '%' }} />
+                      </div>
+                      <time dateTime={progress.updatedAt}>{formatDateTime(progress.updatedAt)}</time>
+                    </>
+                  )}
+                  <Link
+                    to={
+                      book.readingProgress
+                        ? `/books/${book.id}/read/${book.readingProgress.chapterIndex}`
+                        : `/books/${book.id}/read`
+                    }
+                    className="btn btn-primary"
+                  >
+                    <BookOpen size={15} />
+                    <span>{book.readingProgress ? '继续阅读' : '开始阅读'}</span>
+                  </Link>
 
-                    {lastSyncJob && (
-                      <div
-                        role="status"
-                        className={`sync-feedback alert ${lastSyncJob.status === 'failed' ? 'alert-error'
-                          : lastSyncJob.status === 'partial_completed' || pollError ? 'alert-warning' : 'alert-info'}`}
-                        style={{ marginTop: 14 }}
+                </aside>
+              )}
+            </div>
+            {book.missingChapterCount > 0 && (
+              <div className="missing-chapters-box" style={{ marginTop: 14 }}>
+                <div className="missing-chapters-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <AlertTriangle size={15} />
+                    <Button type="button" className="book-show-holes" aria-expanded={showHoles}
+                      onClick={() => setShowHoles((value) => !value)}>
+                      缺少 {book.missingChapterCount} 章
+                      {showHoles ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    </Button>
+                  </div>
+                  <div className="repair-actions">
+                    <Button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!repair || syncBusy}
+                      onClick={() => void startRepair()}
+                    >
+                      {repairing ? <Loader2 size={13} className="spinner" /> : <Wrench size={13} />}
+                      智能补章
+                    </Button>
+                    {missingChapters[0]?.jobId && (
+                      <Button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={syncBusy}
+                        onClick={() => void handleRetryMissingChapters()}
                       >
-                        <RefreshCw size={15} className={activeJob ? 'spinner' : ''} style={{ flexShrink: 0 }} />
-                        <span>
-                          {jobMessage(lastSyncJob)}
-                          {pollError && ' · 刷新失败，正在重试'}
-                          {' · '}<Link to="/sources" style={{ textDecoration: 'underline' }}>查看同步任务</Link>
-                        </span>
+                        {retryingMissing ? <Loader2 size={13} className="spinner" /> : <RefreshCw size={13} />}
+                        重试原任务
+                      </Button>
+                    )}
+                    <Link to="/sources?view=jobs" className="btn btn-ghost btn-sm">查看同步任务</Link>
+                  </div>
+                </div>
+                {showHoles && (
+                  <>
+                    <div style={{ fontSize: 12.5, paddingTop: 6 }}>
+                      {repair
+                        ? '优先从主源补抓，再尝试其他书源。只补能确认匹配的缺章。'
+                        : '缺少主书源信息，无法智能补章。请前往「找书与导入」查找可用书源。'}
+                    </div>
+
+                    {missingLoading ? (
+                      <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
+                        正在加载缺章明细…
+                      </div>
+                    ) : missingChapters.length > 0 ? (
+                      <ul className="failure-list">
+                        {missingChapters.slice(0, 12).map((item) => (
+                          <li key={item.id} className="failure-item">
+                            <span className="failure-item-title">
+                              第 {item.chapterIndex + 1} 章 · {item.chapterTitle}
+                            </span>
+                            <span className="failure-item-err">
+                              {item.errorMessage}（已试 {item.attempts} 次）
+                            </span>
+                          </li>
+                        ))}
+                        {missingChapters.length > 12 && (
+                          <li className="failure-item" style={{ color: 'var(--text-secondary)' }}>
+                            其余 {missingChapters.length - 12} 章请前往「任务队列」查看完整明细。
+                          </li>
+                        )}
+                      </ul>
+                    ) : (
+                      <div style={{ fontSize: 12.5, paddingTop: 6, opacity: 0.85 }}>
+                        暂无缺章明细，请前往「任务队列」查看任务记录。
                       </div>
                     )}
                   </>
                 )}
               </div>
-            </div>
+            )}
+
+            {lastSyncJob && (
+              <div
+                role="status"
+                className={`sync-feedback alert ${lastSyncJob.status === 'failed' ? 'alert-error'
+                  : lastSyncJob.status === 'partial_completed' || pollError ? 'alert-warning' : 'alert-info'}`}
+                style={{ marginTop: 14 }}
+              >
+                <RefreshCw size={15} className={activeJob ? 'spinner' : ''} style={{ flexShrink: 0 }} />
+                <span>
+                  {jobMessage(lastSyncJob)}
+                  {pollError && ' · 刷新失败，正在重试'}
+                  {' · '}<Link to="/sources?view=jobs" style={{ textDecoration: 'underline' }}>查看同步任务</Link>
+                </span>
+              </div>
+            )}
           </section>
 
-          <section className="card">
-            <div className="subtabs" role="tablist">
-              <button
+          <section className="card book-navigation">
+            <div className="subtabs" role="tablist" aria-label="书籍内容">
+              <Button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'chapters'}
                 className={`subtab-btn ${activeTab === 'chapters' ? 'active' : ''}`}
                 onClick={() => setActiveTab('chapters')}
               >
-                章节目录（{chapters.length}）
-              </button>
-              <button
+                <List size={16} /> 章节目录
+              </Button>
+              <Button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'search'}
                 className={`subtab-btn ${activeTab === 'search' ? 'active' : ''}`}
                 onClick={() => setActiveTab('search')}
               >
-                书内全文搜索
-              </button>
+                <Search size={15} /> 书内搜索
+              </Button>
+              <Button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'manage'}
+                className={`subtab-btn ${activeTab === 'manage' ? 'active' : ''}`}
+                onClick={() => setActiveTab('manage')}
+              >
+                <Link2 size={15} /> 书源与管理
+              </Button>
             </div>
 
             <div className="card-body">
-              {activeTab === 'chapters' ? (
+              {activeTab === 'manage' ? (
+                <div className="book-management">
+                  <div className="detail-stats">
+                    <span>原文大小 {formatFileSize(book.fileSizeBytes)}</span>
+                    <span>{formatDateTime(book.createdAt)} 入库</span>
+                    {!book.sources?.length && <span>暂无关联书源</span>}
+                  </div>
+                  {book.sources && book.sources.length > 0 && (
+                    <div className="source-link-list">
+                      <span className="source-link-label">
+                        <Link2 size={13} />
+                        <span>关联书源：</span>
+                      </span>
+                      {book.sources.map((src) => (
+                        <a
+                          key={src.id}
+                          href={src.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={`source-link-item ${src.isPrimary ? 'primary' : ''}`}
+                          title={src.sourceUrl}
+                        >
+                          <span>{src.sourceName || src.sourceId || '自定义来源'}</span>
+                          {src.isPrimary && <span className="source-primary-tag">主源</span>}
+                          {src.lastChapterCount !== null && (
+                            <span style={{ opacity: 0.7 }}>{src.lastChapterCount}章</span>
+                          )}
+                          <ExternalLink size={11} />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="detail-actions">
+                    <Button type="button" className="btn btn-secondary" onClick={() => {
+                      startEditing();
+                      window.scrollTo(0, 0);
+                    }}>
+                      <Pencil size={15} /> 编辑信息与封面
+                    </Button>
+                    {!confirmDelete ? (
+                      <Button
+                        type="button"
+                        className="btn btn-danger-outline"
+                        onClick={() => setConfirmDelete(true)}
+                      >
+                        <Trash2 size={15} />
+                        <span>删除小说</span>
+                      </Button>
+                    ) : (
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '4px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--danger-soft)',
+                          border: '1px solid var(--danger-border)',
+                        }}
+                      >
+                        <span style={{ fontSize: 12.5, color: 'var(--danger)' }}>
+                          确认永久删除？
+                        </span>
+                        <Button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={deleting}
+                          onClick={() => void handleDelete()}
+                        >
+                          {deleting ? '删除中…' : '确认删除'}
+                        </Button>
+                        <Button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={deleting}
+                          onClick={() => setConfirmDelete(false)}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : activeTab === 'chapters' ? (
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <div className="book-chapter-tools">
                     <div className="search-input-wrap" style={{ maxWidth: 340 }}>
                       <Search size={15} className="search-input-icon" />
-                      <input
+                      <Input
                         type="search"
                         className="input input-sm"
-                        placeholder="按章节名筛选…"
+                        aria-label="按章节名或序号筛选" placeholder="按章节名或序号筛选"
                         value={chapterFilter}
                         onChange={(e) => setChapterFilter(e.target.value)}
                       />
                     </div>
                     <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                      显示 {filteredChapters.length} / {chapters.length} 章
+                      {chapterFilter.trim() ? `匹配 ${filteredChapters.length} 章` : `共 ${chapters.length} 章`}
                     </span>
+                    {progress && (
+                      <Button className="btn btn-sm btn-ghost" type="button" onClick={() => {
+                        setChapterFilter('');
+                        requestAnimationFrame(() => {
+                          currentChapter.current?.focus({ preventScroll: true });
+                          currentChapter.current?.scrollIntoView({ block: 'center' });
+                        });
+                      }}>
+                        <ListRestart size={15} /> 定位上次阅读
+                      </Button>
+                    )}
+                    <Button type="button" className="btn btn-secondary btn-sm" aria-pressed={descending}
+                      onClick={() => setDescending((value) => !value)}>
+                      <ArrowDownUp size={14} /> {descending ? '最新在前' : '最早在前'}
+                    </Button>
                   </div>
 
                   {filteredChapters.length === 0 ? (
@@ -827,9 +911,13 @@ function BookDetailContent({ id }: { id?: string }) {
                         return (
                           <Link
                             key={ch.index}
+                            ref={isCurrent ? currentChapter : undefined}
+                            aria-current={isCurrent ? 'location' : undefined}
+                            title={ch.title}
                             to={`/books/${book.id}/read/${ch.index}`}
                             className={`chapter-item ${isCurrent ? 'current' : ''}`}
                           >
+                            {isCurrent && <BookMarked size={14} aria-label="上次阅读" />}
                             <span className="chapter-item-title">{ch.title}</span>
                             <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)', flexShrink: 0 }}>
                               {formatWordCount(ch.wordCount)}
@@ -848,21 +936,21 @@ function BookDetailContent({ id }: { id?: string }) {
                   >
                     <div className="search-input-wrap">
                       <Search size={15} className="search-input-icon" />
-                      <input
+                      <Input
                         type="search"
                         className="input"
-                        placeholder="输入人物、地名或台词检索全书…"
+                        aria-label="书内搜索" placeholder="输入人物、地名或台词检索全书…"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                       />
                     </div>
-                    <button
+                    <Button
                       type="submit"
                       className="btn btn-primary"
                       disabled={searching || !searchQuery.trim()}
                     >
                       {searching ? <Loader2 size={15} className="spinner" /> : '搜索'}
-                    </button>
+                    </Button>
                   </form>
 
                   {searchError && (

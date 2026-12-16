@@ -1,5 +1,6 @@
+import { Field } from '../../components/Field.js';
 import { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import {
   BOOK_CATEGORIES,
   type BookCategory,
@@ -7,13 +8,13 @@ import {
   type BookSerialStatus,
   type UpdateBookInput,
 } from '@folio/dto';
-import { BottomSheet } from '../../components/BottomSheet';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import { toast } from '../../components/toast';
-import { parseTagInput } from '../../lib/format';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { BottomSheet } from '../../components/BottomSheet.js';
+import { Button } from '../../components/Button.js';
+import { Chip } from '../../components/Chip.js';
+import { toast } from '../../components/toast.js';
+import { parseTagInput } from '../../lib/format.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 const SERIAL_OPTIONS: readonly { value: BookSerialStatus; label: string }[] = [
   { value: 'ongoing', label: '连载中' },
@@ -85,7 +86,7 @@ export function EditBookSheet({
     <BottomSheet visible={visible} title="编辑书籍信息" onClose={onClose}>
       <View style={styles.field}>
         <Text style={styles.label}>书名</Text>
-        <TextInput
+        <Field
           value={title}
           onChangeText={setTitle}
           placeholder="输入书名"
@@ -96,7 +97,7 @@ export function EditBookSheet({
 
       <View style={styles.field}>
         <Text style={styles.label}>作者</Text>
-        <TextInput
+        <Field
           value={author}
           onChangeText={setAuthor}
           placeholder="输入作者"
@@ -137,7 +138,7 @@ export function EditBookSheet({
       <View style={styles.field}>
         <Text style={styles.label}>标签（点击已有标签移除）</Text>
         <View style={styles.tagRow}>
-          <TextInput
+          <Field
             value={tagInput}
             onChangeText={setTagInput}
             placeholder="输入标签，逗号分隔"
@@ -165,7 +166,7 @@ export function EditBookSheet({
 
       <View style={styles.field}>
         <Text style={styles.label}>简介</Text>
-        <TextInput
+        <Field
           value={description}
           onChangeText={setDescription}
           placeholder="书籍简介（可选）"

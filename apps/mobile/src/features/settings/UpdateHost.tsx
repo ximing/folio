@@ -1,11 +1,12 @@
+import { Bookplate } from '../../components/Bookplate.js';
 import { useMemo } from 'react';
-import { Linking, Modal, StyleSheet, Text, View } from 'react-native';
+import { Linking, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { observer, useService } from '@rabjs/react';
-import { Button } from '../../components/Button';
-import { AppUpdateService } from '../../services/app-update.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
-import { formatProgress, progressRatio } from './app-update';
+import { Button } from '../../components/Button.js';
+import { AppUpdateService } from '../../services/app-update.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
+import { formatProgress, progressRatio } from './app-update.js';
 
 export const UpdateHost = observer(function UpdateHost() {
   const t = useTheme();
@@ -21,8 +22,9 @@ export const UpdateHost = observer(function UpdateHost() {
 
   return (
     <Modal visible animationType="fade" presentationStyle="fullScreen">
-      <View style={styles.screen}>
-        <Text style={styles.title}>需要更新 Folio</Text>
+      <ScrollView contentContainerStyle={styles.screen} style={{ backgroundColor: t.bgCanvas }}>
+        <Bookplate />
+        <Text accessibilityRole="header" style={styles.title}>更新应用</Text>
         <Text style={styles.body}>
           当前版本已过旧，请更新到 v{remote.versionName} 以继续使用。
         </Text>
@@ -63,7 +65,7 @@ export const UpdateHost = observer(function UpdateHost() {
             </Button>
           )}
         </View>
-      </View>
+      </ScrollView>
     </Modal>
   );
 });
@@ -71,7 +73,7 @@ export const UpdateHost = observer(function UpdateHost() {
 const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
     screen: {
-      flex: 1,
+      flexGrow: 1,
       backgroundColor: t.bgCanvas,
       paddingHorizontal: t.space[6],
       paddingVertical: t.space[8],

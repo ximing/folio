@@ -1,9 +1,10 @@
-import { AlertCircle, BookMarked, KeyRound, Loader2 } from 'lucide-react';
+import { Button, Input } from '../components/controls.js';
+import { AlertCircle, BookOpen, KeyRound, Loader2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
-import { useAuth } from '../context/AuthContext';
-import { ApiError, api } from '../lib/api';
-import { buildOidcStartUrl, getOidcErrorMessage, sanitizeReturnPath } from '../lib/oidc';
+import { useAuth } from '../context/AuthContext.js';
+import { ApiError, api } from '../lib/api.js';
+import { buildOidcStartUrl, getOidcErrorMessage, sanitizeReturnPath } from '../lib/oidc.js';
 
 type AuthModeTab = 'login' | 'register';
 
@@ -90,17 +91,15 @@ export function LoginPage() {
 
   return (
     <div className="auth-page">
+      <section className="auth-pane">
+        <div className="brand"><BookOpen size={34} />Folio</div>
+        <div className="auth-title">山间一卷书</div>
+        <p>云端藏书 · 随处续读</p>
+      </section>
       <div className="auth-card">
-        <div className="auth-brand">
-          <span className="brand-mark" style={{ width: 40, height: 40, borderRadius: 10 }}>
-            <BookMarked size={22} />
-          </span>
-          <h1 className="auth-brand-title">Folio</h1>
-          <p className="auth-brand-sub">安静收藏、检索与阅读你的私人书库</p>
-        </div>
-
+        <h1>{tab === 'login' ? '欢迎回来' : '创建账号'}</h1>
         <div className="tabs" role="tablist" aria-label="登录或注册">
-          <button
+          <Button
             type="button"
             role="tab"
             aria-selected={tab === 'login'}
@@ -111,8 +110,8 @@ export function LoginPage() {
             }}
           >
             登录
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             role="tab"
             aria-selected={tab === 'register'}
@@ -123,7 +122,7 @@ export function LoginPage() {
             }}
           >
             注册
-          </button>
+          </Button>
         </div>
 
         {(error || oidcErrorMessage) && (
@@ -139,7 +138,7 @@ export function LoginPage() {
               <label className="field-label" htmlFor="auth-display-name">
                 昵称（选填）
               </label>
-              <input
+              <Input
                 id="auth-display-name"
                 type="text"
                 className="input"
@@ -156,7 +155,7 @@ export function LoginPage() {
             <label className="field-label" htmlFor="auth-email">
               邮箱
             </label>
-            <input
+            <Input
               id="auth-email"
               type="email"
               className="input"
@@ -172,7 +171,7 @@ export function LoginPage() {
             <label className="field-label" htmlFor="auth-password">
               密码
             </label>
-            <input
+            <Input
               id="auth-password"
               type="password"
               className="input"
@@ -185,7 +184,7 @@ export function LoginPage() {
             />
           </div>
 
-          <button
+          <Button
             type="submit"
             className="btn btn-primary btn-lg"
             style={{ marginTop: 4, width: '100%' }}
@@ -193,13 +192,13 @@ export function LoginPage() {
           >
             {submitting && <Loader2 size={16} className="spinner" />}
             {tab === 'login' ? '登录书库' : '创建账号并进入'}
-          </button>
+          </Button>
         </form>
 
         {oidcEnabled && (
           <div>
             <div className="divider-line">或</div>
-            <button
+            <Button
               type="button"
               className="btn btn-secondary btn-lg"
               style={{ width: '100%' }}
@@ -207,7 +206,7 @@ export function LoginPage() {
             >
               <KeyRound size={16} />
               <span>使用统一账号登录</span>
-            </button>
+            </Button>
             <p className="oidc-note">使用管理员已开通的统一账号。这里不会注册新账号。</p>
           </div>
         )}

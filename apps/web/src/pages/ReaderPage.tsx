@@ -1,7 +1,13 @@
+import { Button, Input, Slider } from '../components/controls.js';
 import type { Book, ChapterDetail, ChapterSummary, InBookSearchResponse } from '@folio/dto';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowUp,
+  BookOpen,
+  Focus,
+  ListRestart,
+  XCircle,
   ChevronLeft,
   ChevronRight,
   List,
@@ -20,8 +26,8 @@ import {
   type FormEvent,
 } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { ApiError, api } from '../lib/api';
-import { formatWordCount, splitHighlightSegments } from '../lib/format';
+import { ApiError, api } from '../lib/api.js';
+import { formatWordCount, splitHighlightSegments } from '../lib/format.js';
 import {
   DEFAULT_READER_PREFS,
   READER_LIMITS,
@@ -29,7 +35,7 @@ import {
   saveReaderPrefs,
   type ReaderPrefs,
   type ReaderTheme,
-} from '../lib/reader-prefs';
+} from '../lib/reader-prefs.js';
 
 function splitParagraphs(content: string): string[] {
   return content
@@ -39,10 +45,39 @@ function splitParagraphs(content: string): string[] {
 }
 
 const THEME_OPTIONS: Array<{ value: ReaderTheme; label: string; bg: string; fg: string }> = [
-  { value: 'paper', label: '纸白', bg: '#ffffff', fg: '#1c1917' },
-  { value: 'sepia', label: '羊皮纸', bg: '#f4ecd8', fg: '#382c1e' },
-  { value: 'dark', label: '夜读', bg: '#18181b', fg: '#dad5cc' },
+  { value: 'paper', label: '纸白', bg: '#ffffff', fg: '#203630' },
+  { value: 'sepia', label: '暖纸', bg: '#f4ecd8', fg: '#382c1e' },
+  { value: 'dark', label: '夜读', bg: '#1c2a28', fg: '#d8e2db' },
 ];
+
+const TYPEFACE_KEY = 'folio.reader.typeface';
+type Typeface = 'serif' | 'sans';
+
+function ChapterProgress() {
+  const [percent, setPercent] = useState(0);
+  useEffect(() => {
+    const measure = () => {
+      const height = document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = height <= 0 ? 1 : Math.max(0, Math.min(1, window.scrollY / height));
+      setPercent(Math.round(ratio * 100));
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(document.body);
+    window.addEventListener('scroll', measure, { passive: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      resize.disconnect();
+      window.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+  return (
+    <div className="chapter-gauge" role="progressbar" aria-label="本章阅读进度" aria-valuenow={percent}>
+      <span style={{ width: percent + '%' }} />
+    </div>
+  );
+}
 
 export function ReaderPage() {
   const { id, chapterIndex: chapterParam } = useParams<{ id: string; chapterIndex?: string }>();
@@ -61,6 +96,16 @@ export function ReaderPage() {
   const [loadingChapter, setLoadingChapter] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [focused, setFocused] = useState(false);
+  const [typeface, setTypeface] = useState<Typeface>(() => {
+    try { return localStorage.getItem(TYPEFACE_KEY) === 'sans' ? 'sans' : 'serif'; }
+    catch { return 'serif'; }
+  });
+  const chooseTypeface = (face: Typeface) => {
+    setTypeface(face);
+    try { localStorage.setItem(TYPEFACE_KEY, face); } catch { /* Session-only preference */ }
+  };
+
   // Panels
   const [tocOpen, setTocOpen] = useState(false);
   const [tocFilter, setTocFilter] = useState('');
@@ -73,8 +118,11 @@ export function ReaderPage() {
   const [searchResult, setSearchResult] = useState<InBookSearchResponse | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  const article = useRef<HTMLDivElement>(null);
+  const drawerTrigger = useRef<HTMLButtonElement>(null);
   const activeTocItemRef = useRef<HTMLButtonElement | null>(null);
   const pendingScrollRatioRef = useRef<number | null>(null);
+  const pendingSave = useRef<(() => void) | null>(null);
   const progressTimerRef = useRef<number | null>(null);
   const lastSavedRef = useRef<{ chapterIndex: number; scrollRatio: number } | null>(null);
 
@@ -89,6 +137,8 @@ export function ReaderPage() {
       const clampedRatio = Math.min(1, Math.max(0, Math.round(scrollRatio * 1000) / 1000));
 
       const flush = () => {
+        pendingSave.current = null;
+        progressTimerRef.current = null;
         const last = lastSavedRef.current;
         if (
           last &&
@@ -111,6 +161,7 @@ export function ReaderPage() {
       if (immediate) {
         flush();
       } else {
+        pendingSave.current = flush;
         progressTimerRef.current = window.setTimeout(flush, 900);
       }
     },
@@ -121,6 +172,7 @@ export function ReaderPage() {
     return () => {
       if (progressTimerRef.current !== null) {
         window.clearTimeout(progressTimerRef.current);
+        pendingSave.current?.();
       }
     };
   }, []);
@@ -199,6 +251,7 @@ export function ReaderPage() {
         pendingScrollRatioRef.current = null;
 
         window.requestAnimationFrame(() => {
+          if (cancelled) return;
           if (ratioToRestore !== null && ratioToRestore > 0) {
             const scrollable = Math.max(
               0,
@@ -225,9 +278,18 @@ export function ReaderPage() {
     };
   }, [id, activeIndex, persistProgress]);
 
+  // A search result links to the passage even when it is in the open chapter.
+  useEffect(() => {
+    if (!chapter || chapter.index !== activeIndex || !highlightQuery || loadingChapter) return;
+    const frame = requestAnimationFrame(() => {
+      article.current?.querySelector('mark')?.scrollIntoView({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeIndex, chapter, highlightQuery, loadingChapter]);
+
   // Track scroll progress
   useEffect(() => {
-    if (activeIndex === null) return;
+    if (activeIndex === null || loadingChapter || chapter?.index !== activeIndex) return;
     const onScroll = () => {
       const scrollable = document.documentElement.scrollHeight - window.innerHeight;
       const ratio = scrollable > 0 ? window.scrollY / scrollable : 0;
@@ -235,7 +297,7 @@ export function ReaderPage() {
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, [activeIndex, persistProgress]);
+  }, [activeIndex, chapter, loadingChapter, persistProgress]);
 
   const goToChapter = useCallback(
     (index: number, queryToHighlight?: string) => {
@@ -254,7 +316,15 @@ export function ReaderPage() {
   // Keyboard ArrowLeft / ArrowRight navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (tocOpen || searchOpen) return;
+      if (e.isComposing || e.altKey || e.metaKey || e.ctrlKey) return;
+      if (e.key === 'Escape') {
+        if (tocOpen) setTocOpen(false);
+        else if (searchOpen) setSearchOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else setFocused(false);
+        return;
+      }
+      if (tocOpen || searchOpen || settingsOpen || loadingChapter) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -279,14 +349,28 @@ export function ReaderPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [chapter, tocOpen, searchOpen, goToChapter]);
+  }, [chapter, tocOpen, searchOpen, settingsOpen, loadingChapter, goToChapter]);
+
+  // Prevent wheel / keyboard scrolling behind the modal panels.
+  const drawerOpen = tocOpen || searchOpen;
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const trigger = drawerTrigger.current;
+    const overflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = overflow;
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [drawerOpen]);
 
   // Scroll active TOC item into view when TOC opens
   useEffect(() => {
     if (tocOpen) {
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         activeTocItemRef.current?.scrollIntoView({ block: 'center' });
       }, 40);
+      return () => window.clearTimeout(timer);
     }
   }, [tocOpen]);
 
@@ -308,7 +392,7 @@ export function ReaderPage() {
   const filteredToc = useMemo(() => {
     const q = tocFilter.trim().toLowerCase();
     if (!q) return chapters;
-    return chapters.filter((c) => c.title.toLowerCase().includes(q));
+    return chapters.filter((c) => c.title.toLowerCase().includes(q) || String(c.index + 1) === q);
   }, [chapters, tocFilter]);
 
   const paragraphs = useMemo(() => {
@@ -322,8 +406,9 @@ export function ReaderPage() {
   }, [chapter]);
 
   return (
-    <div className="reader-shell" data-theme={prefs.theme}>
-      <header className="reader-topbar">
+    <div className="reader-shell" data-theme={prefs.theme} data-focus={focused}>
+      <header className="reader-topbar" inert={drawerOpen || focused}>
+        {chapter && !loadingChapter && <ChapterProgress />}
         <div className="reader-topbar-left">
           <Link
             to={id ? `/books/${id}` : '/'}
@@ -331,17 +416,17 @@ export function ReaderPage() {
             style={{ border: 'none', padding: '0 8px' }}
           >
             <ArrowLeft size={16} />
-            <span>返回</span>
+            <span>书籍详情</span>
           </Link>
           <div className="reader-topbar-title">
             <span className="reader-book-name">{book?.title ?? '阅读中'}</span>
-            {chapter && <span className="reader-chapter-name">· {chapter.title}</span>}
+            {chapter && <span className="reader-chapter-name"> /　{chapter.title}</span>}
           </div>
         </div>
 
         <div className="reader-topbar-actions">
           {highlightQuery && (
-            <button
+            <Button
               type="button"
               className="reader-btn"
               title="清除高亮关键词"
@@ -351,14 +436,16 @@ export function ReaderPage() {
                 setSearchParams(next, { replace: true });
               }}
             >
-              <span>高亮：{highlightQuery}</span>
+              <span className="reader-keyword">{highlightQuery}</span>
               <X size={13} />
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             type="button"
+            aria-expanded={tocOpen}
             className={`reader-btn ${tocOpen ? 'active' : ''}`}
-            onClick={() => {
+            onClick={(event) => {
+              drawerTrigger.current = event.currentTarget;
               setSettingsOpen(false);
               setSearchOpen(false);
               setTocOpen((v) => !v);
@@ -366,21 +453,24 @@ export function ReaderPage() {
           >
             <List size={15} />
             <span>目录</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            aria-expanded={searchOpen}
             className={`reader-btn ${searchOpen ? 'active' : ''}`}
-            onClick={() => {
+            onClick={(event) => {
+              drawerTrigger.current = event.currentTarget;
               setSettingsOpen(false);
               setTocOpen(false);
               setSearchOpen((v) => !v);
             }}
           >
             <Search size={15} />
-            <span>搜书</span>
-          </button>
-          <button
+            <span>书内搜索</span>
+          </Button>
+          <Button
             type="button"
+            aria-expanded={settingsOpen}
             className={`reader-btn ${settingsOpen ? 'active' : ''}`}
             onClick={() => {
               setTocOpen(false);
@@ -390,9 +480,21 @@ export function ReaderPage() {
           >
             <Type size={15} />
             <span>排版</span>
-          </button>
+          </Button>
+          <Button type="button" className="reader-btn" onClick={() => {
+            setSettingsOpen(false);
+            setFocused(true);
+          }}>
+            <Focus size={16} /> 专注阅读
+          </Button>
         </div>
       </header>
+      {focused && (
+        <Button className="reader-focus-exit reader-btn" type="button" title="退出专注阅读 (Esc)"
+          aria-label="退出专注阅读" onClick={() => setFocused(false)}>
+          <XCircle size={18} /> 退出专注
+        </Button>
+      )}
 
       {settingsOpen && (
         <div className="reader-popover" role="dialog" aria-label="排版与主题设置">
@@ -405,15 +507,18 @@ export function ReaderPage() {
             }}
           >
             <strong style={{ fontSize: 14 }}>排版与主题</strong>
-            <button
+            <Button
               type="button"
               className="reader-btn"
               style={{ height: 26, padding: '0 8px', fontSize: 12 }}
-              onClick={() => setPrefs(saveReaderPrefs(DEFAULT_READER_PREFS))}
+              onClick={() => {
+                setPrefs(saveReaderPrefs(DEFAULT_READER_PREFS));
+                chooseTypeface('serif');
+              }}
             >
               <RotateCcw size={12} />
               <span>恢复默认</span>
-            </button>
+            </Button>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -421,19 +526,25 @@ export function ReaderPage() {
               <div style={{ fontSize: 12, color: 'var(--reader-muted)', marginBottom: 6 }}>阅读主题</div>
               <div className="theme-pills">
                 {THEME_OPTIONS.map((opt) => (
-                  <button
+                  <Button
                     key={opt.value}
                     type="button"
                     className={`theme-pill ${prefs.theme === opt.value ? 'active' : ''}`}
+                    aria-pressed={prefs.theme === opt.value}
                     style={{ background: opt.bg, color: opt.fg }}
                     onClick={() => updatePrefs({ theme: opt.value })}
                   >
+                    <b aria-hidden="true">文</b>
                     {opt.label}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
 
+            <div className="reader-typeface" role="group" aria-label="正文字体">
+              <Button type="button" aria-pressed={typeface === 'serif'} onClick={() => chooseTypeface('serif')}>宋体</Button>
+              <Button type="button" aria-pressed={typeface === 'sans'} onClick={() => chooseTypeface('sans')}>黑体</Button>
+            </div>
             <div>
               <div
                 style={{
@@ -448,31 +559,30 @@ export function ReaderPage() {
                 <span>{prefs.fontSize}px</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
+                <Button
                   type="button"
                   className="reader-btn"
                   disabled={prefs.fontSize <= READER_LIMITS.fontSize.min}
                   onClick={() => updatePrefs({ fontSize: prefs.fontSize - 1 })}
                 >
                   A-
-                </button>
-                <input
-                  type="range"
-                  style={{ flex: 1, accentColor: 'var(--accent)' }}
-                  min={READER_LIMITS.fontSize.min}
+                </Button>
+                <Slider
+                  style={{ flex: 1 }}
+                  aria-label="字号" min={READER_LIMITS.fontSize.min}
                   max={READER_LIMITS.fontSize.max}
                   step={1}
                   value={prefs.fontSize}
                   onChange={(e) => updatePrefs({ fontSize: Number(e.target.value) })}
                 />
-                <button
+                <Button
                   type="button"
                   className="reader-btn"
                   disabled={prefs.fontSize >= READER_LIMITS.fontSize.max}
                   onClick={() => updatePrefs({ fontSize: prefs.fontSize + 1 })}
                 >
                   A+
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -489,10 +599,9 @@ export function ReaderPage() {
                 <span>行距</span>
                 <span>{prefs.lineHeight.toFixed(1)}</span>
               </div>
-              <input
-                type="range"
-                style={{ width: '100%', accentColor: 'var(--accent)' }}
-                min={READER_LIMITS.lineHeight.min}
+              <Slider
+                style={{ width: '100%' }}
+                aria-label="行距" min={READER_LIMITS.lineHeight.min}
                 max={READER_LIMITS.lineHeight.max}
                 step={0.1}
                 value={prefs.lineHeight}
@@ -513,10 +622,9 @@ export function ReaderPage() {
                 <span>版心宽度</span>
                 <span>{prefs.maxWidth}px</span>
               </div>
-              <input
-                type="range"
-                style={{ width: '100%', accentColor: 'var(--accent)' }}
-                min={READER_LIMITS.maxWidth.min}
+              <Slider
+                style={{ width: '100%' }}
+                aria-label="版心宽度" min={READER_LIMITS.maxWidth.min}
                 max={READER_LIMITS.maxWidth.max}
                 step={40}
                 value={prefs.maxWidth}
@@ -527,7 +635,7 @@ export function ReaderPage() {
         </div>
       )}
 
-      <main className="reader-stage" onClick={() => settingsOpen && setSettingsOpen(false)}>
+      <main className="reader-stage" inert={drawerOpen} onClick={() => settingsOpen && setSettingsOpen(false)}>
         {loadingInit || loadingChapter ? (
           <div className="empty-state" style={{ color: 'var(--reader-muted)' }}>
             <Loader2 size={24} className="spinner" />
@@ -542,18 +650,20 @@ export function ReaderPage() {
           </div>
         ) : chapter ? (
           <article className="reader-sheet" style={{ maxWidth: prefs.maxWidth }}>
-            <h1 className="reader-chapter-heading">{chapter.title}</h1>
-            <div className="reader-chapter-meta">
-              <span>{book?.title}</span>
-              {book?.author && <span>作者：{book.author}</span>}
-              <span>
-                第 {chapter.index + 1} / {chapter.totalChapters} 章
-              </span>
-              <span>本章约 {formatWordCount(chapter.wordCount)}</span>
-            </div>
+            <header className="reading-title">
+              <div className="reading-folio">
+                <BookOpen size={15} /> {chapter.index + 1} / {chapter.totalChapters}
+              </div>
+              <h1 className="reader-chapter-heading">{chapter.title}</h1>
+              <div className="reader-chapter-meta">
+                <span>{book?.title}</span>
+                {book?.author && <span>{book.author} 著</span>}
+                <span>{formatWordCount(chapter.wordCount)}</span>
+              </div>
+            </header>
 
             <div
-              className="reader-article"
+              className="reader-article" ref={article} data-typeface={typeface}
               style={{ fontSize: `${prefs.fontSize}px`, lineHeight: prefs.lineHeight }}
             >
               {paragraphs.map((para, idx) => (
@@ -572,7 +682,7 @@ export function ReaderPage() {
             </div>
 
             <nav className="reader-footer-nav" aria-label="章节切换">
-              <button
+              <Button
                 type="button"
                 className="reader-btn"
                 disabled={chapter.prevIndex === null}
@@ -580,20 +690,24 @@ export function ReaderPage() {
               >
                 <ChevronLeft size={16} />
                 <span>上一章</span>
-              </button>
+              </Button>
 
-              <button
+              <Button
                 type="button"
                 className="reader-btn"
-                onClick={() => setTocOpen(true)}
+                onClick={(event) => {
+                  drawerTrigger.current = event.currentTarget;
+                  setSettingsOpen(false);
+                  setTocOpen(true);
+                }}
               >
                 <List size={15} />
                 <span>
                   目录（{chapter.index + 1}/{chapter.totalChapters}）
                 </span>
-              </button>
+              </Button>
 
-              <button
+              <Button
                 type="button"
                 className="reader-btn"
                 disabled={chapter.nextIndex === null}
@@ -601,7 +715,7 @@ export function ReaderPage() {
               >
                 <span>下一章</span>
                 <ChevronRight size={16} />
-              </button>
+              </Button>
             </nav>
             <div
               style={{
@@ -611,11 +725,27 @@ export function ReaderPage() {
                 color: 'var(--reader-muted)',
               }}
             >
-              支持键盘方向键 ← / → 翻页
+              按 ← 或 → 切换章节
             </div>
           </article>
         ) : null}
       </main>
+
+      {!focused && chapter && !loadingChapter && (
+        <nav className="reader-shortcuts" inert={drawerOpen} aria-label="快捷翻章">
+          <Button type="button" className="reader-btn" title="上一章 (←)" aria-label="上一章"
+            disabled={chapter.prevIndex == null} onClick={() => chapter.prevIndex !== null && goToChapter(chapter.prevIndex)}>
+            <ChevronLeft size={18} />
+          </Button>
+          <Button type="button" className="reader-btn" title="下一章 (→)" aria-label="下一章"
+            disabled={chapter.nextIndex == null} onClick={() => chapter.nextIndex !== null && goToChapter(chapter.nextIndex)}>
+            <ChevronRight size={18} />
+          </Button>
+          <Button type="button" className="reader-btn" title="回到章首" aria-label="回到章首" onClick={() => window.scrollTo(0, 0)}>
+            <ArrowUp size={17} />
+          </Button>
+        </nav>
+      )}
 
       {/* TOC Drawer */}
       {tocOpen && (
@@ -631,7 +761,7 @@ export function ReaderPage() {
               <strong style={{ fontFamily: 'var(--font-serif)', fontSize: 16 }}>
                 章节目录（{chapters.length}）
               </strong>
-              <button
+              <Button
                 type="button"
                 className="reader-btn"
                 style={{ border: 'none', padding: 4 }}
@@ -639,10 +769,10 @@ export function ReaderPage() {
                 aria-label="关闭目录"
               >
                 <X size={18} />
-              </button>
+              </Button>
             </div>
             <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--reader-border)' }}>
-              <input
+              <Input
                 type="search"
                 className="input input-sm"
                 style={{
@@ -650,54 +780,42 @@ export function ReaderPage() {
                   color: 'var(--reader-text)',
                   borderColor: 'var(--reader-border)',
                 }}
-                placeholder="筛选章节…"
+                placeholder="按章节名或序号查找"
+                aria-label="筛选章节"
+                autoFocus
                 value={tocFilter}
                 onChange={(e) => setTocFilter(e.target.value)}
               />
             </div>
             <div className="drawer-body" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {filteredToc.length === 0 && <p className="reader-no-chapter">没有匹配的章节。</p>}
               {filteredToc.map((ch) => {
                 const isActive = ch.index === activeIndex;
                 return (
-                  <button
+                  <Button
                     key={ch.index}
                     ref={isActive ? activeTocItemRef : null}
+                    aria-current={isActive ? 'location' : undefined}
+                    className="reader-toc-row"
+                    title={ch.title}
                     type="button"
                     onClick={() => {
                       setTocOpen(false);
                       goToChapter(ch.index);
                     }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: 'none',
-                      textAlign: 'left',
-                      fontSize: 13.5,
-                      background: isActive ? 'var(--reader-surface)' : 'transparent',
-                      color: isActive ? 'var(--accent)' : 'var(--reader-text)',
-                      fontWeight: isActive ? 600 : 400,
-                    }}
                   >
-                    <span
-                      style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {ch.title}
-                    </span>
-                    <span style={{ fontSize: 11.5, color: 'var(--reader-muted)', flexShrink: 0 }}>
-                      {ch.index + 1}
-                    </span>
-                  </button>
+                    <span>{ch.index + 1}</span>
+                    <span>{ch.title}</span>
+                  </Button>
                 );
               })}
             </div>
+            <Button type="button" className="reader-locate" onClick={() => {
+              setTocFilter('');
+              requestAnimationFrame(() => activeTocItemRef.current?.scrollIntoView({ block: 'center' }));
+            }}>
+              <ListRestart size={16} /> 定位当前章节
+            </Button>
           </div>
         </div>
       )}
@@ -714,7 +832,7 @@ export function ReaderPage() {
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
               <strong style={{ fontFamily: 'var(--font-serif)', fontSize: 16 }}>书内全文搜索</strong>
-              <button
+              <Button
                 type="button"
                 className="reader-btn"
                 style={{ border: 'none', padding: 4 }}
@@ -722,7 +840,7 @@ export function ReaderPage() {
                 aria-label="关闭搜索"
               >
                 <X size={18} />
-              </button>
+              </Button>
             </div>
 
             <form
@@ -734,7 +852,7 @@ export function ReaderPage() {
                 borderBottom: '1px solid var(--reader-border)',
               }}
             >
-              <input
+              <Input
                 type="search"
                 className="input input-sm"
                 style={{
@@ -743,18 +861,18 @@ export function ReaderPage() {
                   color: 'var(--reader-text)',
                   borderColor: 'var(--reader-border)',
                 }}
-                placeholder="输入关键词…"
+                aria-label="书内全文搜索" placeholder="输入人物、地名或台词"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 autoFocus
               />
-              <button
+              <Button
                 type="submit"
                 className="btn btn-primary btn-sm"
                 disabled={searching || !searchInput.trim()}
               >
                 {searching ? <Loader2 size={14} className="spinner" /> : '搜索'}
-              </button>
+              </Button>
             </form>
 
             <div className="drawer-body">
@@ -779,7 +897,7 @@ export function ReaderPage() {
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {searchResult.matches.map((match) => (
-                      <button
+                      <Button
                         key={match.chapterIndex}
                         type="button"
                         onClick={() => {
@@ -821,7 +939,7 @@ export function ReaderPage() {
                             ),
                           )}
                         </div>
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 </div>

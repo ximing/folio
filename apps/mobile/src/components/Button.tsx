@@ -1,14 +1,14 @@
+import { Spinner } from './Spinner.js';
 import { useMemo, type ReactNode } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import type { ThemeTokens } from '../theme/palette';
-import { useTheme } from '../theme/use-theme';
+import type { ThemeTokens } from '../theme/palette.js';
+import { useTheme } from '../theme/use-theme.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'lg';
@@ -38,6 +38,8 @@ export function Button({
 
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: isDisabled, busy: loading }}
       onPress={onPress}
       disabled={isDisabled}
       style={({ pressed }) => [
@@ -50,8 +52,7 @@ export function Button({
       ]}
     >
       {loading ? (
-        <ActivityIndicator
-          size="small"
+        <Spinner
           color={variant === 'primary' || variant === 'danger' ? t.fgOnAccent : t.accent}
         />
       ) : (
@@ -87,12 +88,12 @@ const createStyles = (t: ThemeTokens) =>
       borderColor: 'transparent',
     },
     sm: {
-      minHeight: 34,
+      minHeight: 38,
       paddingHorizontal: t.space[3],
       paddingVertical: 6,
     },
     md: {
-      minHeight: 42,
+      minHeight: 46,
       paddingHorizontal: t.space[4],
       paddingVertical: 10,
     },
@@ -118,12 +119,13 @@ const createStyles = (t: ThemeTokens) =>
       borderColor: t.danger,
     },
     pressed: {
-      opacity: 0.85,
+      opacity: 0.78,
     },
     disabled: {
       opacity: 0.5,
     },
     label: {
+      flexShrink: 1,
       fontSize: t.type.body.fontSize,
       fontWeight: '600',
     },

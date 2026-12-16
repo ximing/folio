@@ -1,12 +1,13 @@
+import { Field } from '../../components/Field.js';
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ChevronDown, ChevronUp, Server } from 'lucide-react-native';
-import { Button } from '../../components/Button';
-import { toast } from '../../components/toast';
-import { humanError } from '../../lib/errors';
-import { useAuth } from '../../services/auth.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { Button } from '../../components/Button.js';
+import { toast } from '../../components/toast.js';
+import { humanError } from '../../lib/errors.js';
+import { useAuth } from '../../services/auth.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export function ServerUrlSection() {
   const t = useTheme();
@@ -68,7 +69,7 @@ export function ServerUrlSection() {
 
       {expanded ? (
         <View style={styles.body}>
-          <TextInput
+          <Field
             value={draft}
             onChangeText={setDraft}
             autoCapitalize="none"

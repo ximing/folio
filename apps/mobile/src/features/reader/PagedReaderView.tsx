@@ -11,10 +11,10 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import type { ChapterDetail } from '@folio/dto';
-import { computeReadingPercent } from '../../lib/format';
-import type { ReaderPrefs } from '../../lib/reader-prefs';
-import { useReaderTheme } from '../../theme/use-theme';
-import { HighlightedText } from './HighlightedText';
+import { computeReadingPercent } from '../../lib/format.js';
+import type { ReaderPrefs } from '../../lib/reader-prefs.js';
+import { useReaderTheme } from '../../theme/use-theme.js';
+import { HighlightedText } from './HighlightedText.js';
 import {
   getChapterTitleMetrics,
   PAGE_FOOTER_HEIGHT,
@@ -24,7 +24,7 @@ import {
   paginateChapter,
   scrollRatioToPageIndex,
   type ReaderPageData,
-} from './paginator';
+} from './paginator.js';
 
 function formatClock(date = new Date()): string {
   const hh = String(date.getHours()).padStart(2, '0');
@@ -428,6 +428,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   chapterTitle: {
+    fontFamily: 'serif',
+    textAlign: 'center',
     fontWeight: '700',
   },
   footer: {
@@ -436,6 +438,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   footerText: {
-    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+    fontSize: 12,
   },
 });

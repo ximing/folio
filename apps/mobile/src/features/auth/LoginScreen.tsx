@@ -1,3 +1,5 @@
+import { Bookplate, RiverWash } from '../../components/Bookplate.js';
+import { Field } from '../../components/Field.js';
 import { useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -6,22 +8,21 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import * as Linking from 'expo-linking';
 import { Redirect, router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { BookOpen, ChevronDown, ChevronUp, KeyRound, ShieldCheck } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, KeyRound, ShieldCheck } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Button } from '../../components/Button';
-import { toast } from '../../components/toast';
-import { client } from '../../lib/api';
-import { humanError } from '../../lib/errors';
-import { useAuth } from '../../services/auth.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
-import { ServerUrlSection } from './ServerUrlSection';
+import { Button } from '../../components/Button.js';
+import { toast } from '../../components/toast.js';
+import { client } from '../../lib/api.js';
+import { humanError } from '../../lib/errors.js';
+import { useAuth } from '../../services/auth.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
+import { ServerUrlSection } from './ServerUrlSection.js';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -124,18 +125,15 @@ export function LoginScreen() {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.brand}>
-            <View style={styles.logoBox}>
-              <BookOpen size={28} color={t.fgOnAccent} />
-            </View>
-            <Text style={styles.brandTitle}>Folio</Text>
-            <Text style={styles.brandSubtitle}>私人小说书库与安静阅读空间</Text>
+            <RiverWash />
+            <Bookplate large />
           </View>
 
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>邮箱登录</Text>
+            <Text style={styles.cardTitle}>登录书库</Text>
             <View style={styles.field}>
               <Text style={styles.fieldLabel}>邮箱</Text>
-              <TextInput
+              <Field
                 value={email}
                 onChangeText={setEmail}
                 autoCapitalize="none"
@@ -149,7 +147,7 @@ export function LoginScreen() {
             </View>
             <View style={styles.field}>
               <Text style={styles.fieldLabel}>密码</Text>
-              <TextInput
+              <Field
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
@@ -162,7 +160,7 @@ export function LoginScreen() {
             </View>
 
             <Button size="lg" loading={submitting} onPress={() => void handleLogin()}>
-              登录书库
+              登录
             </Button>
 
             {auth.oidcEnabled ? (
@@ -179,7 +177,7 @@ export function LoginScreen() {
                   icon={<ShieldCheck size={18} color={t.accent} />}
                   onPress={() => void handleOidcLogin()}
                 >
-                  统一账号登录 (OIDC)
+                  统一账号登录
                 </Button>
               </>
             ) : null}
@@ -196,7 +194,7 @@ export function LoginScreen() {
             <Pressable onPress={() => setShowPat((v) => !v)} style={styles.patHeader}>
               <View style={styles.patHeaderLeft}>
                 <KeyRound size={16} color={t.fgSecondary} />
-                <Text style={styles.patTitle}>使用 PAT 个人访问令牌直连</Text>
+                <Text style={styles.patTitle}>使用个人访问令牌</Text>
               </View>
               {showPat ? (
                 <ChevronUp size={18} color={t.fgSecondary} />
@@ -206,7 +204,7 @@ export function LoginScreen() {
             </Pressable>
             {showPat ? (
               <View style={styles.patBody}>
-                <TextInput
+                <Field
                   value={patToken}
                   onChangeText={setPatToken}
                   autoCapitalize="none"
@@ -250,27 +248,12 @@ const createStyles = (t: ThemeTokens) =>
       flexGrow: 1,
     },
     brand: {
-      alignItems: 'center',
-      gap: t.space[2],
-      marginBottom: t.space[2],
-    },
-    logoBox: {
-      width: 56,
-      height: 56,
+      minHeight: 122,
       borderRadius: t.radius.lg,
-      backgroundColor: t.accent,
-      alignItems: 'center',
+      backgroundColor: t.accentSoft,
       justifyContent: 'center',
-    },
-    brandTitle: {
-      fontSize: 28,
-      fontWeight: '700',
-      color: t.fgPrimary,
-      letterSpacing: 0.5,
-    },
-    brandSubtitle: {
-      fontSize: t.type.meta.fontSize,
-      color: t.fgSecondary,
+      overflow: 'hidden',
+      padding: t.space[5],
     },
     card: {
       backgroundColor: t.bgCard,

@@ -1,19 +1,20 @@
+import { PaperChoices } from './PaperChoices.js';
+import { Toggle } from '../../components/Toggle.js';
 import { useMemo } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { BottomSheet } from '../../components/BottomSheet';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { BottomSheet } from '../../components/BottomSheet.js';
+import { Button } from '../../components/Button.js';
+import { Segments } from '../../components/Segments.js';
 import {
   DEFAULT_READER_PREFS,
   READER_PREFS_BOUNDS,
   type ReaderPrefs,
-} from '../../lib/reader-prefs';
-import type { ReaderThemeId, ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
-
-const READER_THEME_IDS: readonly ReaderThemeId[] = ['paper', 'sepia', 'dark'];
+} from '../../lib/reader-prefs.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export interface ReaderSettingsSheetProps {
+  title?: string;
   visible: boolean;
   prefs: ReaderPrefs;
   onUpdatePrefs: (patch: Partial<ReaderPrefs>) => void;
@@ -23,6 +24,7 @@ export interface ReaderSettingsSheetProps {
 
 export function ReaderSettingsSheet({
   visible,
+  title = '阅读排版',
   prefs,
   onUpdatePrefs,
   onResetPrefs,
@@ -33,7 +35,7 @@ export function ReaderSettingsSheet({
   const previewTheme = t.readerThemes[prefs.theme];
 
   return (
-    <BottomSheet visible={visible} title="阅读排版设置" onClose={onClose}>
+    <BottomSheet visible={visible} title={title} onClose={onClose}>
       <View
         style={[
           styles.previewBox,
@@ -51,38 +53,31 @@ export function ReaderSettingsSheet({
             lineHeight: Math.round(prefs.fontSize * prefs.lineHeight),
           }}
         >
-          {'\u3000\u3000'}山风过林，竹影斜照。翻卷而读，字句清朗如泉。
+          {'\u3000\u3000'}山风过林，竹影斜照。
+        </Text>
+        <Text style={{
+          color: previewTheme.text,
+          fontSize: prefs.fontSize,
+          lineHeight: Math.round(prefs.fontSize * prefs.lineHeight),
+          marginTop: prefs.paragraphSpacing,
+        }}>
+          {'\u3000\u3000'}江上晚舟归来，远山渐沉入暮色。
         </Text>
       </View>
 
       <View style={styles.section}>
         <Text style={styles.label}>阅读模式</Text>
-        <View style={styles.row}>
-          <Chip
-            label="上下滚动"
-            selected={prefs.mode === 'scroll'}
-            onPress={() => onUpdatePrefs({ mode: 'scroll' })}
-          />
-          <Chip
-            label="左右翻页"
-            selected={prefs.mode === 'page'}
-            onPress={() => onUpdatePrefs({ mode: 'page' })}
-          />
-        </View>
+        <Segments
+          label="阅读模式"
+          value={prefs.mode}
+          options={[{ value: 'scroll', label: '上下滚动' }, { value: 'page', label: '左右翻页' }]}
+          onChange={(mode) => onUpdatePrefs({ mode })}
+        />
       </View>
 
       <View style={styles.section}>
         <Text style={styles.label}>主题配色</Text>
-        <View style={styles.row}>
-          {READER_THEME_IDS.map((id) => (
-            <Chip
-              key={id}
-              label={t.readerThemes[id].label}
-              selected={prefs.theme === id}
-              onPress={() => onUpdatePrefs({ theme: id })}
-            />
-          ))}
-        </View>
+        <PaperChoices value={prefs.theme} onSelect={(theme) => onUpdatePrefs({ theme })} />
       </View>
 
       <StepperRow
@@ -149,11 +144,10 @@ export function ReaderSettingsSheet({
 
       <View style={styles.switchRow}>
         <Text style={styles.label}>阅读时保持屏幕常亮</Text>
-        <Switch
+        <Toggle
+          label="阅读时保持屏幕常亮"
           value={prefs.keepAwake}
           onValueChange={(value) => onUpdatePrefs({ keepAwake: value })}
-          trackColor={{ false: t.borderStrong, true: t.accent }}
-          thumbColor={t.bgCard}
         />
       </View>
 
@@ -204,6 +198,8 @@ function StepperRow({
       <Text style={styles.label}>{label}</Text>
       <View style={styles.stepperControls}>
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={"减小" + label}
           disabled={!canDec}
           onPress={onDec}
           style={[styles.stepBtn, !canDec ? styles.stepBtnDisabled : null]}
@@ -212,6 +208,8 @@ function StepperRow({
         </Pressable>
         <Text style={styles.stepValue}>{value}</Text>
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={"增大" + label}
           disabled={!canInc}
           onPress={onInc}
           style={[styles.stepBtn, !canInc ? styles.stepBtnDisabled : null]}
@@ -233,11 +231,6 @@ const createStyles = (t: ThemeTokens) =>
     section: {
       gap: t.space[2],
     },
-    row: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: t.space[2],
-    },
     label: {
       fontSize: t.type.meta.fontSize + 1,
       fontWeight: '600',
@@ -254,8 +247,8 @@ const createStyles = (t: ThemeTokens) =>
       gap: t.space[2],
     },
     stepBtn: {
-      width: 34,
-      height: 34,
+      width: 44,
+      height: 40,
       borderRadius: t.radius.md,
       borderWidth: 1,
       borderColor: t.borderStrong,

@@ -1,5 +1,6 @@
+import { Field } from '../../components/Field.js';
 import { useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import {
   BOOK_CATEGORIES,
   type BookSerialStatus,
@@ -7,12 +8,12 @@ import {
   type CategoryCount,
   type TagCount,
 } from '@folio/dto';
-import { BottomSheet } from '../../components/BottomSheet';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import type { CategoryFilter } from '../../services/shelf.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { BottomSheet } from '../../components/BottomSheet.js';
+import { Button } from '../../components/Button.js';
+import { Chip } from '../../components/Chip.js';
+import type { CategoryFilter } from '../../services/shelf.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export const SORT_OPTIONS: readonly { value: BookSort; label: string }[] = [
   { value: 'last_read_desc', label: '最近阅读' },
@@ -132,7 +133,7 @@ export function FilterSheet({
       {tags.length > 0 ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>标签 · {matches.length}</Text>
-          <TextInput
+          <Field
             accessibilityLabel="搜索标签"
             placeholder="搜索全部标签"
             placeholderTextColor={t.fgTertiary}

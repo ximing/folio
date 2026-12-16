@@ -1,3 +1,4 @@
+import { Button, Input, NumberField } from '../components/controls.js';
 import type { AccessTokenItem, CreateAccessTokenResponse, OidcAccount } from '@folio/dto';
 import {
   AlertCircle,
@@ -15,12 +16,12 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { AppShell } from '../components/AppShell';
-import { useToast } from '../components/Toast';
-import { useAuth } from '../context/AuthContext';
-import { ApiError, api } from '../lib/api';
-import { formatDateTime } from '../lib/format';
-import { buildOidcStartUrl, getOidcErrorMessage } from '../lib/oidc';
+import { AppShell } from '../components/AppShell.js';
+import { useToast } from '../components/Toast.js';
+import { useAuth } from '../context/AuthContext.js';
+import { ApiError, api } from '../lib/api.js';
+import { formatDateTime } from '../lib/format.js';
+import { buildOidcStartUrl, getOidcErrorMessage } from '../lib/oidc.js';
 
 export function SettingsPage() {
   const { user, setUser } = useAuth();
@@ -229,7 +230,7 @@ export function SettingsPage() {
                     <label className="field-label" htmlFor="settings-name">
                       显示名称
                     </label>
-                    <input
+                    <Input
                       id="settings-name"
                       className="input"
                       maxLength={64}
@@ -243,7 +244,7 @@ export function SettingsPage() {
                     <label className="field-label" htmlFor="settings-email">
                       邮箱地址
                     </label>
-                    <input
+                    <Input
                       id="settings-email"
                       type="email"
                       required
@@ -255,10 +256,10 @@ export function SettingsPage() {
                 </div>
 
                 <div>
-                  <button type="submit" className="btn btn-primary" disabled={savingProfile}>
+                  <Button type="submit" className="btn btn-primary" disabled={savingProfile}>
                     {savingProfile && <Loader2 size={15} className="spinner" />}
                     <span>保存资料</span>
-                  </button>
+                  </Button>
                 </div>
               </form>
             </div>
@@ -285,7 +286,7 @@ export function SettingsPage() {
                       <label className="field-label" htmlFor="settings-cur-pw">
                         当前密码
                       </label>
-                      <input
+                      <Input
                         id="settings-cur-pw"
                         type="password"
                         required
@@ -300,7 +301,7 @@ export function SettingsPage() {
                       <label className="field-label" htmlFor="settings-new-pw">
                         新密码
                       </label>
-                      <input
+                      <Input
                         id="settings-new-pw"
                         type="password"
                         required
@@ -315,10 +316,10 @@ export function SettingsPage() {
                   </div>
 
                   <div>
-                    <button type="submit" className="btn btn-secondary" disabled={savingPassword}>
+                    <Button type="submit" className="btn btn-secondary" disabled={savingPassword}>
                       {savingPassword && <Loader2 size={15} className="spinner" />}
                       <span>更新密码</span>
-                    </button>
+                    </Button>
                   </div>
                 </form>
               )}
@@ -357,14 +358,14 @@ export function SettingsPage() {
                   </div>
 
                   {!oidcAccount.linked && (
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-secondary"
                       onClick={() => window.location.assign(buildOidcStartUrl('bind', '/settings?section=security'))}
                     >
                       <LinkIcon size={15} />
                       <span>绑定统一账号</span>
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -396,7 +397,7 @@ export function SettingsPage() {
                   <label className="field-label" htmlFor="pat-name">
                     令牌名称 *
                   </label>
-                  <input
+                  <Input
                     id="pat-name"
                     className="input input-sm"
                     required
@@ -411,9 +412,8 @@ export function SettingsPage() {
                   <label className="field-label" htmlFor="pat-days">
                     有效期（天，选填）
                   </label>
-                  <input
+                  <NumberField
                     id="pat-days"
-                    type="number"
                     min={1}
                     max={3650}
                     className="input input-sm"
@@ -423,7 +423,7 @@ export function SettingsPage() {
                   />
                 </div>
 
-                <button
+                <Button
                   type="submit"
                   className="btn btn-primary btn-sm"
                   style={{ height: 34 }}
@@ -431,7 +431,7 @@ export function SettingsPage() {
                 >
                   {creatingToken ? <Loader2 size={14} className="spinner" /> : <Plus size={14} />}
                   <span>生成新 Key</span>
-                </button>
+                </Button>
               </form>
 
               {createdToken && (
@@ -440,27 +440,27 @@ export function SettingsPage() {
                     <strong style={{ color: 'var(--accent)', fontSize: 13.5 }}>
                       已生成「{createdToken.item.name}」— 此密钥仅展示一次，关闭页面后无法再次查看
                     </strong>
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={() => setCreatedToken(null)}
                     >
                       已知晓
-                    </button>
+                    </Button>
                   </div>
 
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <div className="code-block" style={{ flex: 1 }}>
                       {createdToken.token}
                     </div>
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-primary btn-sm"
                       onClick={() => void copyText(createdToken.token, 'token')}
                     >
                       {copiedTarget === 'token' ? <Check size={14} /> : <Copy size={14} />}
                       <span>复制 Key</span>
-                    </button>
+                    </Button>
                   </div>
 
                   <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
@@ -470,14 +470,14 @@ export function SettingsPage() {
                     <div className="code-block" style={{ flex: 1 }}>
                       {cliCommand}
                     </div>
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-secondary btn-sm"
                       onClick={() => void copyText(cliCommand, 'cmd')}
                     >
                       {copiedTarget === 'cmd' ? <Check size={14} /> : <Copy size={14} />}
                       <span>复制命令</span>
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -519,31 +519,31 @@ export function SettingsPage() {
                         <td data-label="操作" style={{ textAlign: 'right' }}>
                           {confirmRevokeId === item.id ? (
                             <span style={{ display: 'inline-flex', gap: 6 }}>
-                              <button
+                              <Button
                                 type="button"
                                 className="btn btn-danger btn-sm"
                                 disabled={revokingId === item.id}
                                 onClick={() => void handleRevokeToken(item.id)}
                               >
                                 确认吊销
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
                                 className="btn btn-ghost btn-sm"
                                 onClick={() => setConfirmRevokeId(null)}
                               >
                                 取消
-                              </button>
+                              </Button>
                             </span>
                           ) : (
-                            <button
+                            <Button
                               type="button"
                               className="btn btn-danger-outline btn-sm"
                               onClick={() => setConfirmRevokeId(item.id)}
                             >
                               <Trash2 size={13} />
                               <span>吊销</span>
-                            </button>
+                            </Button>
                           )}
                         </td>
                       </tr>

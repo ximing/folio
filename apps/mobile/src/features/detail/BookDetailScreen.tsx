@@ -1,6 +1,6 @@
+import { useConfirmDialog } from '../../components/ConfirmDialog.js';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,24 +18,24 @@ import {
   Globe,
   Trash2,
 } from 'lucide-react-native';
-import { BookCover } from '../../components/BookCover';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import { EmptyState } from '../../components/EmptyState';
-import { Loading } from '../../components/Loading';
-import { Screen } from '../../components/Screen';
+import { BookCover } from '../../components/BookCover.js';
+import { Button } from '../../components/Button.js';
+import { Chip } from '../../components/Chip.js';
+import { EmptyState } from '../../components/EmptyState.js';
+import { Loading } from '../../components/Loading.js';
+import { Screen } from '../../components/Screen.js';
 import {
   computeReadingPercent,
   formatDateTime,
   formatFileSize,
   formatSerialStatus,
   formatWordCount,
-} from '../../lib/format';
-import { BookDetailService } from '../../services/book-detail.service';
-import { OfflineService } from '../../services/offline.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
-import { EditBookSheet } from './EditBookSheet';
+} from '../../lib/format.js';
+import { BookDetailService } from '../../services/book-detail.service.js';
+import { OfflineService } from '../../services/offline.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
+import { EditBookSheet } from './EditBookSheet.js';
 
 const DOWNLOAD_STAGE_LABEL: Record<'chapters' | 'downloading' | 'saving', string> = {
   chapters: '正在拉取目录...',
@@ -49,6 +49,7 @@ export const BookDetailScreen = observer(function BookDetailScreen({
   bookId: string;
 }) {
   const t = useTheme();
+  const { confirm, dialog } = useConfirmDialog();
   const styles = useMemo(() => createStyles(t), [t]);
   const detail = useService(BookDetailService);
   const offline = useService(OfflineService);
@@ -92,35 +93,27 @@ export const BookDetailScreen = observer(function BookDetailScreen({
   );
 
   const handleDelete = () => {
-    Alert.alert('删除书籍', `确认删除《${book.title}》吗？云端数据与本地缓存将一并移除。`, [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '确认删除',
-        style: 'destructive',
-        onPress: () => {
-          void detail.delete(book.id).then((ok) => {
-            if (ok) router.back();
-          });
-        },
+    confirm({
+      title: '删除书籍',
+      message: `确认删除《${book.title}》吗？云端数据与本地缓存将一并移除。`,
+      action: '确认删除',
+      onConfirm: () => {
+        void detail.delete(book.id).then((ok) => {
+          if (ok) router.back();
+        });
       },
-    ]);
+    });
   };
 
   const handleOfflinePress = () => {
     if (downloadStage) return;
     if (offlineMeta) {
-      Alert.alert(
-        '清理离线缓存',
-        `本书已离线缓存（${formatFileSize(offlineMeta.fileSizeBytes)}），确认清理本地缓存吗？`,
-        [
-          { text: '取消', style: 'cancel' },
-          {
-            text: '清理缓存',
-            style: 'destructive',
-            onPress: () => void offline.remove(book.id),
-          },
-        ],
-      );
+      confirm({
+        title: '清理离线缓存',
+        message: `本书已离线缓存（${formatFileSize(offlineMeta.fileSizeBytes)}），确认清理本地缓存吗？`,
+        action: '清理缓存',
+        onConfirm: () => void offline.remove(book.id),
+      });
       return;
     }
     void offline.download(book.id, book.title);
@@ -148,15 +141,15 @@ export const BookDetailScreen = observer(function BookDetailScreen({
               />
               {offlineMeta ? <Chip label="已离线" tone="success" /> : null}
             </View>
-
-            <View style={styles.statsRow}>
-              <Text style={styles.statText}>{formatWordCount(book.wordCount)}</Text>
-              <Text style={styles.statDot}>·</Text>
-              <Text style={styles.statText}>{book.chapterCount} 章</Text>
-              <Text style={styles.statDot}>·</Text>
-              <Text style={styles.statText}>{formatFileSize(book.fileSizeBytes)}</Text>
-            </View>
           </View>
+        </View>
+
+        <View style={styles.statsRow}>
+          <Text style={styles.statText}>{formatWordCount(book.wordCount)}</Text>
+          <Text style={styles.statDot}>·</Text>
+          <Text style={styles.statText}>{book.chapterCount} 章</Text>
+          <Text style={styles.statDot}>·</Text>
+          <Text style={styles.statText}>{formatFileSize(book.fileSizeBytes)}</Text>
         </View>
 
         <View style={styles.primaryActions}>
@@ -325,6 +318,7 @@ export const BookDetailScreen = observer(function BookDetailScreen({
         onClose={() => setEditOpen(false)}
         onSave={(input) => detail.update(book.id, input)}
       />
+      {dialog}
     </Screen>
   );
 });
@@ -338,12 +332,9 @@ const createStyles = (t: ThemeTokens) =>
     },
     heroCard: {
       flexDirection: 'row',
-      gap: t.space[4],
-      backgroundColor: t.bgCard,
-      borderRadius: t.radius.lg,
-      borderWidth: 1,
-      borderColor: t.border,
-      padding: t.space[4],
+      alignItems: 'center',
+      gap: t.space[5],
+      paddingHorizontal: t.space[2],
     },
     heroInfo: {
       flex: 1,
@@ -351,8 +342,9 @@ const createStyles = (t: ThemeTokens) =>
       gap: t.space[2],
     },
     title: {
-      fontSize: t.type.title.fontSize + 1,
-      lineHeight: 26,
+      fontSize: t.type.title.fontSize + 4,
+      lineHeight: 31,
+      fontFamily: 'serif',
       fontWeight: '700',
       color: t.fgPrimary,
     },
@@ -369,12 +361,14 @@ const createStyles = (t: ThemeTokens) =>
       flexDirection: 'row',
       alignItems: 'center',
       flexWrap: 'wrap',
-      gap: 5,
-      marginTop: 'auto',
+      justifyContent: 'space-evenly',
+      paddingVertical: 12,
+      backgroundColor: t.accentSoft,
+      borderRadius: t.radius.md,
     },
     statText: {
-      fontSize: t.type.caption.fontSize + 1,
-      color: t.fgTertiary,
+      fontSize: t.type.meta.fontSize,
+      color: t.accent,
     },
     statDot: {
       fontSize: t.type.caption.fontSize,
@@ -421,21 +415,20 @@ const createStyles = (t: ThemeTokens) =>
       marginTop: 2,
     },
     sectionCard: {
-      backgroundColor: t.bgCard,
-      borderRadius: t.radius.lg,
-      borderWidth: 1,
-      borderColor: t.border,
-      padding: t.space[4],
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: t.borderStrong,
+      paddingTop: t.space[4],
       gap: t.space[3],
     },
     sectionTitle: {
-      fontSize: t.type.meta.fontSize + 1,
+      fontFamily: 'serif',
+      fontSize: t.type.title.fontSize,
       fontWeight: '700',
       color: t.fgPrimary,
     },
     description: {
       fontSize: t.type.body.fontSize,
-      lineHeight: 24,
+      lineHeight: 27,
       color: t.fgSecondary,
     },
     expandLink: {

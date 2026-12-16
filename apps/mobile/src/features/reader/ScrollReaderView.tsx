@@ -12,11 +12,11 @@ import {
 } from 'react-native';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import type { ChapterDetail } from '@folio/dto';
-import { computeReadingPercent } from '../../lib/format';
-import type { ReaderPrefs } from '../../lib/reader-prefs';
-import { useReaderTheme } from '../../theme/use-theme';
-import { HighlightedText } from './HighlightedText';
-import { getChapterTitleMetrics, splitParagraphs } from './paginator';
+import { computeReadingPercent } from '../../lib/format.js';
+import type { ReaderPrefs } from '../../lib/reader-prefs.js';
+import { useReaderTheme } from '../../theme/use-theme.js';
+import { HighlightedText } from './HighlightedText.js';
+import { getChapterTitleMetrics, splitParagraphs } from './paginator.js';
 
 export interface ScrollReaderViewProps {
   chapter: ChapterDetail;
@@ -268,13 +268,15 @@ const styles = StyleSheet.create({
   },
   content: {
     flexGrow: 1,
-    paddingTop: 28,
+    paddingTop: 36,
     paddingBottom: 48,
   },
   pressableFill: {
     flexGrow: 1,
   },
   chapterTitle: {
+    fontFamily: 'serif',
+    textAlign: 'center',
     fontWeight: '700',
   },
   endCard: {

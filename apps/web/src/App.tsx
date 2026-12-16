@@ -1,12 +1,12 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
-import { ToastProvider } from './components/Toast';
-import { AuthProvider, RequireAuth } from './context/AuthContext';
-import { BookDetailPage } from './pages/BookDetailPage';
-import { LoginPage } from './pages/LoginPage';
-import { ReaderPage } from './pages/ReaderPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { ShelfPage } from './pages/ShelfPage';
-import { SourcesPage } from './pages/SourcesPage';
+import { ToastProvider } from './components/Toast.js';
+import { AuthProvider, RequireAuth } from './context/AuthContext.js';
+import { BookDetailPage } from './pages/BookDetailPage.js';
+import { LoginPage } from './pages/LoginPage.js';
+import { ReaderPage } from './pages/ReaderPage.js';
+import { SettingsPage } from './pages/SettingsPage.js';
+import { ShelfPage } from './pages/ShelfPage.js';
+import { SourcesPage } from './pages/SourcesPage.js';
 
 export function App() {
   return (

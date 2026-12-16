@@ -68,7 +68,7 @@ const config: ExpoConfig = {
   splash: {
     image: './assets/splash-icon.png',
     resizeMode: 'contain',
-    backgroundColor: '#FAF8F5',
+    backgroundColor: '#F7F7F2',
   },
   ios: {
     bundleIdentifier: 'plus.aimo.folio',
@@ -80,7 +80,7 @@ const config: ExpoConfig = {
     permissions: ['android.permission.REQUEST_INSTALL_PACKAGES'],
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
-      backgroundColor: '#FAF8F5',
+      backgroundColor: '#196550',
     },
   },
   plugins: [

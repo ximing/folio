@@ -1,22 +1,23 @@
+import { BookCover } from '../../components/BookCover.js';
+import { Field } from '../../components/Field.js';
+import { Spinner } from '../../components/Spinner.js';
 import { useMemo } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Keyboard,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { observer, useService } from '@rabjs/react';
 import { Compass, DownloadCloud, Search, X } from 'lucide-react-native';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import { EmptyState } from '../../components/EmptyState';
-import { DiscoverService } from '../../services/discover.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { Button } from '../../components/Button.js';
+import { Chip } from '../../components/Chip.js';
+import { EmptyState } from '../../components/EmptyState.js';
+import { DiscoverService } from '../../services/discover.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export const SearchTab = observer(function SearchTab({
   onSynced,
@@ -37,7 +38,7 @@ export const SearchTab = observer(function SearchTab({
       <View style={styles.searchBar}>
         <View style={styles.inputWrap}>
           <Search size={16} color={t.fgTertiary} />
-          <TextInput
+          <Field
             value={discover.keyword}
             onChangeText={(text) => discover.setKeyword(text)}
             onSubmitEditing={search}
@@ -73,7 +74,7 @@ export const SearchTab = observer(function SearchTab({
 
       {discover.searching && discover.results.length === 0 ? (
         <View style={styles.center}>
-          <ActivityIndicator size="small" color={t.accent} />
+          <Spinner color={t.accent} />
           <Text style={styles.loadingText}>正在搜索书源…</Text>
         </View>
       ) : (
@@ -90,33 +91,36 @@ export const SearchTab = observer(function SearchTab({
             const syncing = Boolean(discover.syncingUrls[item.url]);
             return (
               <View style={styles.card}>
-                <View style={styles.cardTop}>
-                  <Text style={styles.title} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  <Chip label={item.sourceName} tone="accent" />
-                </View>
+                <BookCover title={item.title} author={item.author} size="sm" />
+                <View style={styles.flex}>
+                  <View style={styles.cardTop}>
+                    <Text style={styles.title} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    <Chip label={item.sourceName} tone="accent" />
+                  </View>
 
-                <Text style={styles.author} numberOfLines={1}>
-                  {item.author?.trim() || '佚名'}
-                </Text>
-
-                <View style={styles.cardFooter}>
-                  <Text style={styles.latest} numberOfLines={2} selectable>
-                    {item.latestChapter ? `最新 · ${item.latestChapter}` : item.url}
+                  <Text style={styles.author} numberOfLines={1}>
+                    {item.author?.trim() || '佚名'}
                   </Text>
-                  <Button
-                    size="sm"
-                    loading={syncing}
-                    icon={<DownloadCloud size={14} color={t.fgOnAccent} />}
-                    onPress={() => {
-                      void discover.enqueueSync(item).then((job) => {
-                        if (job) onSynced?.();
-                      });
-                    }}
-                  >
-                    同步入库
-                  </Button>
+
+                  <View style={styles.cardFooter}>
+                    <Text style={styles.latest} numberOfLines={2} selectable>
+                      {item.latestChapter ? `最新 · ${item.latestChapter}` : item.url}
+                    </Text>
+                    <Button
+                      size="sm"
+                      loading={syncing}
+                      icon={<DownloadCloud size={14} color={t.fgOnAccent} />}
+                      onPress={() => {
+                        void discover.enqueueSync(item).then((job) => {
+                          if (job) onSynced?.();
+                        });
+                      }}
+                    >
+                      同步入库
+                    </Button>
+                  </View>
                 </View>
               </View>
             );
@@ -201,6 +205,8 @@ const createStyles = (t: ThemeTokens) =>
       flexGrow: 1,
     },
     card: {
+      flexDirection: 'row',
+      alignItems: 'center',
       backgroundColor: t.bgCard,
       borderRadius: t.radius.lg,
       borderWidth: 1,
@@ -209,12 +215,14 @@ const createStyles = (t: ThemeTokens) =>
       gap: t.space[2],
     },
     cardTop: {
+      marginBottom: 4,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: t.space[2],
     },
     title: {
+      fontFamily: 'serif',
       flex: 1,
       fontSize: t.type.body.fontSize + 1,
       fontWeight: '700',

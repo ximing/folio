@@ -1,3 +1,4 @@
+import { Button, Disclosure, Input, NumberField, Option, Select, TextArea } from '../components/controls.js';
 import {
   BOOK_CATEGORIES,
   type BookCategory,
@@ -20,10 +21,8 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
-  DownloadCloud,
-  ExternalLink,
+  DownloadCloud, ExternalLink,
   Layers,
-  ListChecks,
   Link2,
   Loader2,
   Pause,
@@ -35,13 +34,13 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { AppShell } from '../components/AppShell';
+import { AppShell } from '../components/AppShell.js';
 import { LibraryStorage } from '../components/LibraryStorage.js';
 import { isJobActive, jobKind, jobLabel } from '../lib/sync-view.js';
-import { TagInput } from '../components/TagInput';
-import { useToast } from '../components/Toast';
-import { ApiError, api } from '../lib/api';
-import { formatDateTime, formatRelativeTime } from '../lib/format';
+import { TagInput } from '../components/TagInput.js';
+import { useToast } from '../components/Toast.js';
+import { ApiError, api } from '../lib/api.js';
+import { formatDateTime, formatRelativeTime } from '../lib/format.js';
 
 const JOBS_PAGE_SIZE = 20;
 
@@ -564,7 +563,7 @@ export function SourcesPage() {
   return (
     <AppShell>
       <div className="workspace-heading">
-        <h1 className="page-title">书源同步</h1>
+        <h1 className="page-title">{showJobs ? '任务队列' : showCatalog ? '巡航与存储' : '找书与导入'}</h1>
         {!showCatalog && catalogSummary && (
           <Link to="?view=catalog" className="crawl-indicator">
             <Compass size={15} />
@@ -574,17 +573,6 @@ export function SourcesPage() {
           </Link>
         )}
       </div>
-      <nav className="sync-nav" aria-label="同步分区">
-        <Link to="/sources" aria-current={creating ? 'page' : undefined}>
-          <DownloadCloud size={17} />新建同步
-        </Link>
-        <Link to="?view=jobs" aria-current={showJobs ? 'page' : undefined}>
-          <ListChecks size={17} />任务队列
-        </Link>
-        <Link to="?view=catalog" aria-current={showCatalog ? 'page' : undefined}>
-          <Compass size={17} />巡航与存储
-        </Link>
-      </nav>
       {showCatalog && (
         <section className="card catalog-card">
           <div className="card-body">
@@ -595,7 +583,7 @@ export function SourcesPage() {
                   style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 7 }}
                 >
                   <Compass size={17} />
-                  <span>全站巡航</span>
+                  <span>书库概览</span>
                 </h2>
                 {catalogSummary && (
                   <>
@@ -616,7 +604,7 @@ export function SourcesPage() {
                 )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button
+                <Button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => { void loadCatalogSummary(); void loadJobs(true); }}
@@ -624,7 +612,7 @@ export function SourcesPage() {
                 >
                   <RefreshCw size={14} className={catalogLoading ? 'spinner' : ''} />
                   <span>刷新</span>
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -698,22 +686,22 @@ export function SourcesPage() {
                         >
                           巡航层级
                         </label>
-                        <select
+                        <Select
                           id="catalog-tier-select"
                           className="select select-sm"
                           style={{ width: 'auto', maxWidth: '100%' }}
                           value={catalogTier}
-                          onChange={(e) => setCatalogTier(Number(e.target.value) as 1 | 2 | 3)}
+                          onValueChange={(value) => setCatalogTier(Number(value) as 1 | 2 | 3)}
                         >
                           {CATALOG_TIER_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
+                            <Option key={opt.value} value={opt.value}>
                               {opt.label}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                       <div className="catalog-controls-actions">
-                        <button
+                        <Button
                           type="button"
                           className="btn btn-primary btn-sm"
                           disabled={catalogStarting}
@@ -725,8 +713,8 @@ export function SourcesPage() {
                             <Play size={14} />
                           )}
                           <span>开启全站巡航同步</span>
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
                           className="btn btn-secondary btn-sm"
                           disabled={catalogPausingAll || catalogSummary.activeFeeds === 0}
@@ -738,12 +726,12 @@ export function SourcesPage() {
                             <Pause size={14} />
                           )}
                           <span>全部暂停</span>
-                        </button>
+                        </Button>
                       </div>
                     </div>
 
                     <div className="catalog-feeds-section">
-                      <button
+                      <Button
                         type="button"
                         className="catalog-feeds-toggle"
                         onClick={() => setCatalogFeedsExpanded((v) => !v)}
@@ -753,7 +741,7 @@ export function SourcesPage() {
                           {catalogSummary.feeds.length} 个）
                         </span>
                         {catalogFeedsExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                      </button>
+                      </Button>
 
                       {catalogFeedsExpanded && (
                         <div className="catalog-feeds-list">
@@ -798,7 +786,7 @@ export function SourcesPage() {
                                     <span className="catalog-feed-stats">
                                       {feed.pagesCrawled} 页 · {feed.entriesDiscovered} 条
                                     </span>
-                                    <button
+                                    <Button
                                       type="button"
                                       className={`btn btn-sm ${isActive ? 'btn-secondary' : 'btn-primary'}`}
                                       disabled={isUpdating}
@@ -818,7 +806,7 @@ export function SourcesPage() {
                                             ? '重新巡航'
                                             : '继续'}
                                       </span>
-                                    </button>
+                                    </Button>
                                   </div>
                                 </div>
                               );
@@ -840,15 +828,15 @@ export function SourcesPage() {
           <section className="card">
             <div className="card-body">
               <div className="method-picker" role="group" aria-label="同步方式">
-                <button aria-pressed={method === 'search'} onClick={() => setMethod('search')}>
+                <Button aria-pressed={method === 'search'} onClick={() => setMethod('search')}>
                   <Search size={16} />搜书
-                </button>
-                <button aria-pressed={method === 'direct'} onClick={() => setMethod('direct')}>
+                </Button>
+                <Button aria-pressed={method === 'direct'} onClick={() => setMethod('direct')}>
                   <Link2 size={16} />网址导入
-                </button>
-                <button aria-pressed={method === 'batch'} onClick={() => setMethod('batch')}>
+                </Button>
+                <Button aria-pressed={method === 'batch'} onClick={() => setMethod('batch')}>
                   <Layers size={16} />批量导入
-                </button>
+                </Button>
               </div>
               {method === 'batch' && (
                 <>
@@ -861,7 +849,7 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="batch-name">
                           批次名称（选填）
                         </label>
-                        <input
+                        <Input
                           id="batch-name"
                           className="input input-sm"
                           maxLength={120}
@@ -874,20 +862,20 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="batch-dup-policy">
                           去重策略
                         </label>
-                        <select
+                        <Select
                           id="batch-dup-policy"
                           className="select select-sm"
                           value={batchDuplicatePolicy}
-                          onChange={(e) =>
-                            setBatchDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
+                          onValueChange={(value) =>
+                            setBatchDuplicatePolicy(value as SyncDuplicatePolicy)
                           }
                         >
                           {DUPLICATE_POLICY_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
+                            <Option key={opt.value} value={opt.value}>
                               {opt.label}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                     </div>
 
@@ -895,7 +883,7 @@ export function SourcesPage() {
                       <label className="field-label" htmlFor="batch-lines">
                         书单内容（每行一条，支持书籍网址或「书名 作者」，以 # 开头的行会被忽略）
                       </label>
-                      <textarea
+                      <TextArea
                         id="batch-lines"
                         className="textarea"
                         rows={5}
@@ -914,7 +902,7 @@ export function SourcesPage() {
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                      <button
+                      <Button
                         type="submit"
                         className="btn btn-primary"
                         disabled={batchSubmitting || parsedBatchCount === 0}
@@ -925,7 +913,7 @@ export function SourcesPage() {
                           <Layers size={15} />
                         )}
                         <span>提交批量同步（{parsedBatchCount}）</span>
-                      </button>
+                      </Button>
                     </div>
                   </form>
 
@@ -965,7 +953,7 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="direct-url">
                           书籍详情页网址 *
                         </label>
-                        <input
+                        <Input
                           id="direct-url"
                           type="url"
                           required
@@ -979,20 +967,20 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="direct-source">
                           指定书源（选填）
                         </label>
-                        <select
+                        <Select
                           id="direct-source"
                           className="select"
                           value={directSourceId}
-                          onChange={(e) => setDirectSourceId(e.target.value)}
+                          onValueChange={(value) => setDirectSourceId(value)}
                         >
-                          <option value="">自动匹配书源</option>
+                          <Option value="">自动匹配书源</Option>
                           {sources.map((s) => (
-                            <option key={s.id} value={s.id}>
+                            <Option key={s.id} value={s.id}>
                               {s.name}
                               {!s.enabled ? '（已停用）' : !s.searchable ? '（仅网址）' : ''}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                     </div>
 
@@ -1001,7 +989,7 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="direct-title">
                           覆盖书名（选填）
                         </label>
-                        <input
+                        <Input
                           id="direct-title"
                           className="input input-sm"
                           placeholder="留空则从页面解析"
@@ -1013,7 +1001,7 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="direct-author">
                           覆盖作者（选填）
                         </label>
-                        <input
+                        <Input
                           id="direct-author"
                           className="input input-sm"
                           placeholder="留空则从页面解析"
@@ -1025,9 +1013,8 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="direct-max">
                           最大章节数
                         </label>
-                        <input
+                        <NumberField
                           id="direct-max"
-                          type="number"
                           min={1}
                           max={50000}
                           className="input input-sm"
@@ -1043,38 +1030,38 @@ export function SourcesPage() {
                         <label className="field-label" htmlFor="direct-dup-policy">
                           去重策略
                         </label>
-                        <select
+                        <Select
                           id="direct-dup-policy"
                           className="select select-sm"
                           value={directDuplicatePolicy}
-                          onChange={(e) =>
-                            setDirectDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
+                          onValueChange={(value) =>
+                            setDirectDuplicatePolicy(value as SyncDuplicatePolicy)
                           }
                         >
                           {DUPLICATE_POLICY_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
+                            <Option key={opt.value} value={opt.value}>
                               {opt.label}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                       <div className="field">
                         <label className="field-label" htmlFor="direct-category">
                           指定分类（选填）
                         </label>
-                        <select
+                        <Select
                           id="direct-category"
                           className="select select-sm"
                           value={directCategory}
-                          onChange={(e) => setDirectCategory(e.target.value as BookCategory | '')}
+                          onValueChange={(value) => setDirectCategory(value as BookCategory | '')}
                         >
-                          <option value="">自动识别分类</option>
+                          <Option value="">自动识别分类</Option>
                           {BOOK_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>
+                            <Option key={cat} value={cat}>
                               {cat}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                     </div>
 
@@ -1084,7 +1071,7 @@ export function SourcesPage() {
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                      <button
+                      <Button
                         type="submit"
                         className="btn btn-primary"
                         disabled={directSubmitting || !directUrl.trim()}
@@ -1095,7 +1082,7 @@ export function SourcesPage() {
                           <DownloadCloud size={15} />
                         )}
                         <span>开始同步</span>
-                      </button>
+                      </Button>
                     </div>
                   </form>
                 </>
@@ -1106,7 +1093,7 @@ export function SourcesPage() {
                   <form onSubmit={handleSearch} style={{ display: 'flex', gap: 10, marginBottom: 14 }}>
                     <div className="search-input-wrap">
                       <Search size={16} className="search-input-icon" />
-                      <input
+                      <Input
                         type="search"
                         aria-label="搜索在线书源"
                         className="input"
@@ -1115,14 +1102,14 @@ export function SourcesPage() {
                         onChange={(e) => setKeyword(e.target.value)}
                       />
                     </div>
-                    <button
+                    <Button
                       type="submit"
                       className="btn btn-primary"
                       disabled={searching || !keyword.trim() || !selectedSourceIds.length}
                     >
                       {searching ? <Loader2 size={15} className="spinner" /> : <Search size={15} />}
                       <span>{searching ? '搜索中…' : '搜索'}</span>
-                    </button>
+                    </Button>
                   </form>
 
                   {sourcesError && (
@@ -1147,7 +1134,7 @@ export function SourcesPage() {
                         可搜书源（已选 {selectedSourceIds.length} / {searchableEnabledSources.length}）
                       </span>
                       {searchableEnabledSources.length > 0 && (
-                        <button
+                        <Button
                           type="button"
                           className="btn btn-ghost btn-sm"
                           style={{ height: 24, padding: '0 6px' }}
@@ -1162,7 +1149,7 @@ export function SourcesPage() {
                           {selectedSourceIds.length === searchableEnabledSources.length
                             ? '清空选择'
                             : '全选可搜书源'}
-                        </button>
+                        </Button>
                       )}
                     </div>
 
@@ -1177,7 +1164,7 @@ export function SourcesPage() {
                           {searchableEnabledSources.map((src) => {
                             const active = selectedSourceIds.includes(src.id);
                             return (
-                              <button
+                              <Button
                                 key={src.id}
                                 type="button"
                                 className={`chip chip-clickable ${active ? 'chip-active' : ''}`}
@@ -1189,7 +1176,7 @@ export function SourcesPage() {
                                 {src.proxyRequired && (
                                   <span style={{ opacity: 0.7, fontSize: 11 }}>·代理</span>
                                 )}
-                              </button>
+                              </Button>
                             );
                           })}
                           {searchableEnabledSources.length === 0 && (
@@ -1234,11 +1221,10 @@ export function SourcesPage() {
                     )}
                   </div>
 
-                  <details className="sync-options">
-                    <summary>
+                  <Disclosure className="sync-options" summary={<>
                       入库选项 · {DUPLICATE_POLICY_OPTIONS.find((option) => option.value === searchDuplicatePolicy)?.label}
                       {syncTags.length > 0 && ` · ${syncTags.length} 个标签`}
-                    </summary>
+                    </>}>
                     <div className="field-grid">
                       <div className="field">
                         <label className="field-label" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
@@ -1258,23 +1244,23 @@ export function SourcesPage() {
                         >
                           同名书去重策略
                         </label>
-                        <select
+                        <Select
                           id="search-dup-policy"
                           className="select"
                           value={searchDuplicatePolicy}
-                          onChange={(e) =>
-                            setSearchDuplicatePolicy(e.target.value as SyncDuplicatePolicy)
+                          onValueChange={(value) =>
+                            setSearchDuplicatePolicy(value as SyncDuplicatePolicy)
                           }
                         >
                           {DUPLICATE_POLICY_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
+                            <Option key={opt.value} value={opt.value}>
                               {opt.label}
-                            </option>
+                            </Option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                     </div>
-                  </details>
+                  </Disclosure>
 
                   {searchError && (
                     <div className="alert alert-error" style={{ marginBottom: 14 }}>
@@ -1287,7 +1273,7 @@ export function SourcesPage() {
                     <div>
                       {searchResponse.errors.length > 0 && (
                         <div className="alert alert-warning" style={{ marginBottom: 14, flexDirection: 'column' }}>
-                          <button
+                          <Button
                             type="button"
                             style={{
                               border: 'none',
@@ -1307,7 +1293,7 @@ export function SourcesPage() {
                               <span>{searchResponse.errors.length} 个书源响应超时或失败</span>
                             </span>
                             {showErrors ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                          </button>
+                          </Button>
                           {showErrors && (
                             <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
                               {searchResponse.errors.map((item) => (
@@ -1366,7 +1352,7 @@ export function SourcesPage() {
                                   >
                                     <ExternalLink size={14} />
                                   </a>
-                                  <button
+                                  <Button
                                     type="button"
                                     className="btn btn-primary btn-sm"
                                     disabled={isSyncing}
@@ -1378,7 +1364,7 @@ export function SourcesPage() {
                                       <DownloadCloud size={14} />
                                     )}
                                     <span>同步入库</span>
-                                  </button>
+                                  </Button>
                                 </div>
                               </div>
                             );
@@ -1400,7 +1386,7 @@ export function SourcesPage() {
                 </Link>
               </div>
               {jobsLoading ? <Loader2 size={16} className="spinner" /> : jobsError ? (
-                <button className="btn btn-ghost" onClick={() => void loadJobs()}>任务加载失败，点击重试</button>
+                <Button className="btn btn-ghost" onClick={() => void loadJobs()}>任务加载失败，点击重试</Button>
               ) : jobs.length === 0 ? (
                 <p className="field-hint">提交同步后，可在这里查看进度。</p>
               ) : jobs.slice(0, 4).map((job) => (
@@ -1433,13 +1419,13 @@ export function SourcesPage() {
             >
               <div>
                 <h2 className="section-title" style={{ margin: 0 }}>
-                  同步任务队列
+                  同步记录
                 </h2>
                 <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>
                   {jobsLoading ? '正在加载…' : jobsError ? '加载失败' : `共 ${jobsTotal.toLocaleString()} 条记录`}
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => { void loadJobs(); void loadCatalogSummary(true); }}
@@ -1447,14 +1433,14 @@ export function SourcesPage() {
               >
                 <RefreshCw size={14} className={jobsLoading ? 'spinner' : ''} />
                 <span>刷新</span>
-              </button>
+              </Button>
             </div>
 
             <div className="job-filter-tabs" role="tablist" aria-label="任务状态筛选">
               {JOB_FILTER_TABS.map((tab) => {
                 const active = jobTab === tab.value;
                 return (
-                  <button
+                  <Button
                     key={tab.value}
                     type="button"
                     role="tab"
@@ -1466,7 +1452,7 @@ export function SourcesPage() {
                     }}
                   >
                     {tab.label}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -1583,7 +1569,7 @@ export function SourcesPage() {
 
                         <div className="job-actions">
                           {active && (
-                            <button
+                            <Button
                               type="button"
                               className="btn btn-danger-outline btn-sm"
                               disabled={cancellingId === job.id}
@@ -1591,20 +1577,20 @@ export function SourcesPage() {
                             >
                               <XCircle size={13} />
                               <span>取消任务</span>
-                            </button>
+                            </Button>
                           )}
 
                           {job.status === 'partial_completed' && (
                             <>
-                              <button
+                              <Button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
                                 onClick={() => void handleToggleFailures(job)}
                               >
                                 {failuresExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                                 <span>{failuresExpanded ? '收起缺章' : '查看缺章'}</span>
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
                                 className="btn btn-primary btn-sm"
                                 disabled={retryingKey === `${job.id}:failed_chapters_only`}
@@ -1616,7 +1602,7 @@ export function SourcesPage() {
                                   <RefreshCw size={13} />
                                 )}
                                 <span>{job.repairMissing ? '重试补章' : '补抓缺章'}</span>
-                              </button>
+                              </Button>
                               {job.bookId && (
                                 <Link to={`/books/${job.bookId}`} className="btn btn-ghost btn-sm">
                                   查看详情
@@ -1627,7 +1613,7 @@ export function SourcesPage() {
 
                           {(job.status === 'failed' || job.status === 'cancelled') && (
                             <>
-                              <button
+                              <Button
                                 type="button"
                                 className="btn btn-primary btn-sm"
                                 disabled={retryingKey === `${job.id}:resume`}
@@ -1639,8 +1625,8 @@ export function SourcesPage() {
                                   <RefreshCw size={13} />
                                 )}
                                 <span>{job.repairMissing ? '重试补章' : '断点续传'}</span>
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
                                 disabled={retryingKey === `${job.id}:full`}
@@ -1652,7 +1638,7 @@ export function SourcesPage() {
                                   <RotateCcw size={13} />
                                 )}
                                 <span>{job.repairMissing ? '重新补章' : '重头再抓'}</span>
-                              </button>
+                              </Button>
                             </>
                           )}
 
@@ -1709,25 +1695,25 @@ export function SourcesPage() {
 
                 {jobTab !== 'active' && totalJobPages > 1 && (
                   <div className="job-pagination">
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-secondary btn-sm"
                       disabled={jobPage <= 1}
                       onClick={() => changeJobPage(jobPage - 1)}
                     >
                       上一页
-                    </button>
+                    </Button>
                     <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                       第 {jobPage} / {totalJobPages} 页（共 {jobsTotal} 条）
                     </span>
-                    <button
+                    <Button
                       type="button"
                       className="btn btn-secondary btn-sm"
                       disabled={jobPage >= totalJobPages}
                       onClick={() => changeJobPage(jobPage + 1)}
                     >
                       下一页
-                    </button>
+                    </Button>
                   </div>
                 )}
               </>

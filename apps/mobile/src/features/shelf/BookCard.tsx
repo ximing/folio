@@ -2,15 +2,15 @@ import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CheckCircle2, Info } from 'lucide-react-native';
 import type { Book } from '@folio/dto';
-import { BookCover } from '../../components/BookCover';
+import { BookCover } from '../../components/BookCover.js';
 import {
   computeReadingPercent,
   formatRelativeTime,
   formatSerialStatus,
   formatWordCount,
-} from '../../lib/format';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+} from '../../lib/format.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export function BookCard({
   book,
@@ -53,13 +53,18 @@ export function BookCard({
           style={({ pressed }) => [styles.cover, pressed && { opacity: 0.75 }]}
         >
           <BookCover title={book.title} author={book.author} coverUrl={book.coverUrl} size="fluid" />
+          {progress && (
+            <View style={styles.gridTrack}>
+              <View style={[styles.fill, { width: `${percent}%` }]} />
+            </View>
+          )}
           {offlineCached && (
             <View style={styles.cached}>
               <CheckCircle2 size={14} color={t.success} accessibilityLabel="已离线" />
             </View>
           )}
         </Pressable>
-        <Pressable onPress={onOpenDetail} accessibilityLabel={`查看《${book.title}》详情`}>
+        <Pressable accessibilityRole="button" onPress={onOpenDetail} accessibilityLabel={`查看《${book.title}》详情`}>
           <Text style={styles.tileTitle} numberOfLines={1}>{book.title}</Text>
           <Text style={styles.tileMeta} numberOfLines={1}>
             {progress ? `已读 ${percent}%` : book.author || '佚名'}
@@ -71,6 +76,7 @@ export function BookCard({
 
   return (
     <Pressable
+      accessibilityRole="button"
       onPress={onOpenReader}
       onLongPress={onOpenDetail}
       style={({ pressed }) => [styles.card, pressed ? styles.cardPressed : null]}
@@ -167,21 +173,25 @@ const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
     tile: { minWidth: 0, gap: t.space[2] },
     cover: { alignItems: 'stretch' },
+    gridTrack: {
+      position: 'absolute', bottom: 0, right: 0, left: 0,
+      height: 4, backgroundColor: t.border, overflow: 'hidden', borderRadius: 2,
+    },
     cached: {
       position: 'absolute', top: 5, right: 5,
       borderRadius: t.radius.pill, padding: 3, backgroundColor: t.successSoft,
     },
-    tileTitle: { color: t.fgPrimary, fontSize: t.type.meta.fontSize + 1, fontWeight: '600' },
-    tileMeta: { color: t.fgSecondary, fontSize: t.type.meta.fontSize - 1, marginTop: 3 },
+    tileTitle: { fontFamily: 'serif', color: t.fgPrimary, fontSize: t.type.body.fontSize, fontWeight: '600' },
+    tileMeta: { color: t.fgSecondary, fontSize: t.type.meta.fontSize, marginTop: 3 },
     missing: { color: t.warning, fontSize: t.type.caption.fontSize, alignSelf: 'center' },
     card: {
       flexDirection: 'row',
       gap: t.space[3],
-      backgroundColor: t.bgCard,
-      borderRadius: t.radius.lg,
-      borderWidth: 1,
-      borderColor: t.border,
-      padding: t.space[3],
+      alignItems: 'center',
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderColor: t.borderStrong,
+      paddingTop: t.space[1],
+      paddingBottom: t.space[4],
     },
     cardPressed: {
       backgroundColor: t.bgHover,
@@ -199,6 +209,7 @@ const createStyles = (t: ThemeTokens) =>
       gap: t.space[2],
     },
     title: {
+      fontFamily: 'serif',
       flex: 1,
       fontSize: t.type.body.fontSize + 1,
       fontWeight: '700',

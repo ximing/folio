@@ -1,17 +1,17 @@
+import { Field } from '../../components/Field.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { ArrowDownUp, Search, X } from 'lucide-react-native';
 import type { ChapterSummary } from '@folio/dto';
-import { BottomSheet } from '../../components/BottomSheet';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { BottomSheet } from '../../components/BottomSheet.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 export const TOC_ITEM_HEIGHT = 52;
 
@@ -112,7 +112,7 @@ export function TocSheet({
       <View style={styles.toolbar}>
         <View style={styles.searchBox}>
           <Search size={16} color={t.fgTertiary} />
-          <TextInput
+          <Field
             value={filter}
             onChangeText={setFilter}
             placeholder="筛选章节标题..."

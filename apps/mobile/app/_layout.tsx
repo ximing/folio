@@ -1,3 +1,4 @@
+import { StackHeader } from '../src/components/StackHeader.js';
 import { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
@@ -5,13 +6,13 @@ import { StatusBar } from 'expo-status-bar';
 import { RSRoot } from '@rabjs/react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ToastHost } from '../src/components/ToastHost';
-import { UpdateHost } from '../src/features/settings/UpdateHost';
-import { appUpdateService } from '../src/services/app-update.service';
-import { authService } from '../src/services/auth.service';
-import { registerMobileServices } from '../src/services/register';
-import { themeService } from '../src/theme/theme.service';
-import { useTheme } from '../src/theme/use-theme';
+import { ToastHost } from '../src/components/ToastHost.js';
+import { UpdateHost } from '../src/features/settings/UpdateHost.js';
+import { appUpdateService } from '../src/services/app-update.service.js';
+import { authService } from '../src/services/auth.service.js';
+import { registerMobileServices } from '../src/services/register.js';
+import { themeService } from '../src/theme/theme.service.js';
+import { useTheme } from '../src/theme/use-theme.js';
 
 registerMobileServices();
 
@@ -30,11 +31,9 @@ function RootShell() {
       <View style={[styles.root, { backgroundColor: t.bgCanvas }]}>
         <Stack
           screenOptions={{
-            headerBackTitle: '返回',
-            headerStyle: { backgroundColor: t.bgCanvas },
-            headerTintColor: t.fgPrimary,
-            headerShadowVisible: false,
-            headerTitleStyle: { color: t.fgPrimary, fontWeight: '600' },
+            header: ({ route, options }) => (
+              <StackHeader title={options.title || 'Folio'} guest={route.name === 'register'} />
+            ),
             contentStyle: { backgroundColor: t.bgCanvas },
           }}
         >

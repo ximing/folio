@@ -1,0 +1,287 @@
+/* Use native form semantics and keyboard behaviour under the Folio controls. */
+.folio-button, .folio-input {
+  appearance: none;
+}
+
+.folio-button {
+  -webkit-tap-highlight-color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-button:focus-visible,
+.folio-slider:focus-visible,
+.choice-mark > input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.folio-button.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.folio-input:not(.tag-input-field),
+.select-trigger.select {
+  min-width: 0;
+  border-radius: 9px;
+  transition: background-color .15s, border-color .15s, box-shadow .15s;
+}
+
+.folio-input:not(.tag-input-field):hover:not(:disabled, :focus),
+.select-trigger.select:hover:not(:disabled, [aria-expanded=true]) {
+  border-color: var(--text-tertiary);
+}
+
+.folio-input:not(.tag-input-field):focus,
+.select-trigger.select[aria-expanded=true],
+.tag-input-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.folio-input:user-invalid {
+  border-color: var(--danger);
+}
+
+.folio-input:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.folio-input[type=search]::-webkit-search-cancel-button,
+.folio-input[type=number]::-webkit-inner-spin-button,
+.folio-input[type=number]::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.folio-input[type=number] {
+  appearance: textfield;
+  font-variant-numeric: tabular-nums;
+}
+
+.field-with-action,
+.number-field {
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-width: 0;
+}
+
+.field-with-action .folio-input {
+  padding-right: 36px;
+}
+
+.search-input-icon {
+  z-index: 1;
+}
+
+.tag-picker .field-with-action {
+  max-width: 320px;
+}
+
+.field-action,
+.number-buttons {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.field-action, .number-buttons > button {
+  display: inline-grid;
+  place-items: center;
+  width: 27px;
+  height: 26px;
+  padding: 0;
+  color: var(--reader-muted, var(--text-secondary));
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+}
+
+.number-field .folio-input {
+  padding-right: 64px;
+}
+
+.number-buttons > button {
+  height: 24px;
+  width: 25px;
+  background: var(--bg-subtle);
+}
+
+.field-action:hover:not(:disabled),
+.number-buttons > button:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  gap: 6px;
+}
+
+.select-trigger > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.select-trigger > svg, .disclosure-toggle > svg {
+  flex: none;
+  color: var(--text-secondary);
+  transition: transform .18s;
+}
+
+.select-trigger[aria-expanded=true] > svg, .disclosure-toggle[aria-expanded=true] > svg {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.select-list {
+  position: fixed;
+  z-index: 90;
+  width: max-content;
+  max-width: min(400px, 100vw - 16px);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text-primary);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-md);
+}
+
+.select-list [role=option] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 35px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-list [role=option] > span {
+  overflow-wrap: anywhere;
+}
+
+.select-list [role=option] > svg {
+  flex: none;
+}
+
+.select-list [role=option][aria-selected=true] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.select-list [role=option][data-active=true] {
+  background: var(--accent-soft);
+}
+
+.select-list [role=option][aria-disabled=true] {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.disclosure-toggle {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text-secondary);
+  background: transparent;
+  padding: 4px 0;
+  border: 0;
+}
+
+.disclosure-toggle:hover {
+  color: var(--accent);
+}
+
+.choice-mark {
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  vertical-align: middle;
+  color: var(--bg-card);
+}
+
+.choice-mark > input {
+  appearance: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.choice-mark > input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.choice-mark > input[type=radio] {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 3px var(--bg-card);
+}
+
+.choice-mark > svg {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.choice-mark > input:checked + svg {
+  opacity: 1;
+}
+
+/* Keep the complete surface interactive, with a four-pixel rail. */
+.folio-slider {
+  --rail: var(--reader-border, var(--border-strong));
+  --ink: var(--accent);
+  appearance: none;
+  min-width: 0;
+  margin: 0;
+  height: 26px;
+  border-radius: 6px;
+  background: linear-gradient(to right, var(--ink) var(--fill), var(--rail) var(--fill)) center / 100% 4px no-repeat;
+  cursor: pointer;
+}
+
+.folio-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--reader-sheet-bg, var(--bg-card));
+  border: 3px solid var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+
+.folio-slider::-moz-range-thumb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--reader-sheet-bg, var(--bg-card));
+  border: 3px solid var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folio-button, .folio-input, .select-trigger > svg, .disclosure-toggle > svg {
+    transition: none;
+  }
+}

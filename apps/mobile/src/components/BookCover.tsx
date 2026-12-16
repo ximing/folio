@@ -1,7 +1,8 @@
+import Svg, { Path } from 'react-native-svg';
 import { useEffect, useMemo, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
-import { bookCoverPalette, type ThemeTokens } from '../theme/palette';
-import { useTheme } from '../theme/use-theme';
+import { bookCoverPalette, type ThemeTokens } from '../theme/palette.js';
+import { useTheme } from '../theme/use-theme.js';
 
 export function BookCover({
   title,
@@ -44,6 +45,13 @@ export function BookCover({
         <View style={[styles.fallback, { backgroundColor: palette.bg }]}>
           <View style={[styles.spine, { backgroundColor: palette.spine }]} />
           <View style={[styles.frame, { borderColor: palette.border }]} />
+          {size !== 'sm' && (
+            <View style={styles.engraving} pointerEvents="none">
+              <Svg width="100%" height="100%" viewBox="0 0 100 54">
+                <Path d={palette.ornament} fill="none" stroke={palette.border} strokeWidth={0.65} />
+              </Svg>
+            </View>
+          )}
           <View style={styles.textWrap}>
             <Text
               style={[
@@ -70,10 +78,12 @@ export function BookCover({
 const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
     container: {
-      borderRadius: t.radius.sm,
+      borderRadius: 5,
+      borderTopLeftRadius: 2,
+      borderBottomLeftRadius: 2,
       overflow: 'hidden',
       backgroundColor: t.bgSubtle,
-      borderWidth: 1,
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: t.border,
     },
     image: {
@@ -88,12 +98,15 @@ const createStyles = (t: ThemeTokens) =>
       paddingRight: 6,
       paddingVertical: 8,
     },
+    engraving: {
+      position: 'absolute', left: '8%', right: '3%', bottom: '18%', height: '31%', opacity: 0.64,
+    },
     spine: {
       position: 'absolute',
       left: 0,
       top: 0,
       bottom: 0,
-      width: 6,
+      width: 4,
     },
     frame: {
       position: 'absolute',
@@ -103,7 +116,7 @@ const createStyles = (t: ThemeTokens) =>
       left: 10,
       borderWidth: 1,
       borderRadius: 2,
-      opacity: 0.65,
+      opacity: 0.32,
     },
     textWrap: {
       flex: 1,
@@ -112,6 +125,7 @@ const createStyles = (t: ThemeTokens) =>
       paddingVertical: 2,
     },
     title: {
+      fontFamily: 'serif',
       fontSize: 11,
       lineHeight: 14,
       fontWeight: '700',
@@ -121,8 +135,8 @@ const createStyles = (t: ThemeTokens) =>
       lineHeight: 13,
     },
     titleLg: {
-      fontSize: 14,
-      lineHeight: 19,
+      fontSize: 16,
+      lineHeight: 23,
     },
     author: {
       fontSize: 9,

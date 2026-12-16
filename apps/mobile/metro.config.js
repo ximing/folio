@@ -20,4 +20,14 @@ config.resolver.extraNodeModules = {
   react: rootReact,
 };
 
+// Match TS bundler resolution for ESM relative .js specifiers in app source.
+// Keep package, native module and generated entry-point resolution untouched.
+const sourceRoots = ['app', 'src'].map((dir) => path.join(projectRoot, dir) + path.sep);
+config.resolver.resolveRequest = (context, name, platform) => {
+  const fromSource = sourceRoots.some((root) => context.originModulePath.startsWith(root));
+  const local = name.startsWith('./') || name.startsWith('../');
+  const specifier = fromSource && local && name.endsWith('.js') ? name.slice(0, -3) : name;
+  return context.resolveRequest(context, specifier, platform);
+};
+
 module.exports = config;

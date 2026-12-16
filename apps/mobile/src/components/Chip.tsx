@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
-import { Pressable, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
-import type { ThemeTokens } from '../theme/palette';
-import { useTheme } from '../theme/use-theme';
+import { Pressable, View, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
+import type { ThemeTokens } from '../theme/palette.js';
+import { useTheme } from '../theme/use-theme.js';
 
 export function Chip({
   label,
@@ -47,14 +47,14 @@ export function Chip({
 
   if (!onPress) {
     return (
-      <Pressable disabled style={boxStyle}>
+      <View style={boxStyle}>
         {content}
-      </Pressable>
+      </View>
     );
   }
 
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [boxStyle, pressed ? styles.pressed : null]}>
+    <Pressable accessibilityRole="button" accessibilityState={{ selected }} hitSlop={3} onPress={onPress} style={({ pressed }) => [boxStyle, pressed ? styles.pressed : null]}>
       {content}
     </Pressable>
   );
@@ -64,8 +64,8 @@ const createStyles = (t: ThemeTokens) =>
   StyleSheet.create({
     base: {
       paddingHorizontal: t.space[3],
-      paddingVertical: 5,
-      borderRadius: t.radius.pill,
+      paddingVertical: 6,
+      borderRadius: t.radius.sm + 2,
       backgroundColor: t.bgSubtle,
       borderWidth: 1,
       borderColor: t.border,

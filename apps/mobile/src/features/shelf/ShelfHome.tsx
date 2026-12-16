@@ -1,28 +1,30 @@
+import { PullToRefresh } from '../../components/PullToRefresh.js';
+import { Bookplate } from '../../components/Bookplate.js';
+import { ContinueReading } from './ContinueReading.js';
+import { Field } from '../../components/Field.js';
+import { Spinner } from '../../components/Spinner.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Pressable,
-  RefreshControl,
   useWindowDimensions,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
 import { ArrowDownWideNarrow, BookOpen, LayoutGrid, List, Search, SlidersHorizontal, X } from 'lucide-react-native';
-import { Button } from '../../components/Button';
-import { EmptyState } from '../../components/EmptyState';
-import { Screen } from '../../components/Screen';
-import { OfflineService } from '../../services/offline.service';
-import { ShelfService } from '../../services/shelf.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
-import { BookCard } from './BookCard';
-import { FilterSheet, SORT_OPTIONS } from './FilterSheet';
+import { Button } from '../../components/Button.js';
+import { EmptyState } from '../../components/EmptyState.js';
+import { Screen } from '../../components/Screen.js';
+import { OfflineService } from '../../services/offline.service.js';
+import { ShelfService } from '../../services/shelf.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
+import { BookCard } from './BookCard.js';
+import { FilterSheet, SORT_OPTIONS } from './FilterSheet.js';
 
 const VIEW_KEY = 'folio.library.view';
 
@@ -39,7 +41,7 @@ export const ShelfHome = observer(function ShelfHome() {
   useEffect(() => {
     let mounted = true;
     void AsyncStorage.getItem(VIEW_KEY).then((value) => {
-      if (mounted) setGrid((current) => current ?? (value === 'grid'));
+      if (mounted) setGrid((current) => current ?? (value !== 'list'));
     }).catch(() => undefined);
     return () => { mounted = false; };
   }, []);
@@ -62,6 +64,9 @@ export const ShelfHome = observer(function ShelfHome() {
     }, [shelf, offline]),
   );
 
+  const recent = !shelf.query && shelf.activeFilterCount === 0 && shelf.sort === 'last_read_desc'
+    ? shelf.books.find((book) => book.readingProgress)
+    : undefined;
   const currentSortLabel =
     SORT_OPTIONS.find((opt) => opt.value === shelf.sort)?.label ?? '最近阅读';
 
@@ -78,7 +83,7 @@ export const ShelfHome = observer(function ShelfHome() {
     <Screen edges={['top']}>
       <View style={styles.header}>
         <View style={styles.headerTop}>
-          <Text style={styles.heading}>我的书库</Text>
+          <Bookplate />
           <Text style={styles.totalText} numberOfLines={1}>
             {shelf.loading && !shelf.books.length ? '加载中…' : `${shelf.total.toLocaleString()} 本`}
           </Text>
@@ -95,7 +100,7 @@ export const ShelfHome = observer(function ShelfHome() {
         <View style={styles.searchRow}>
           <View style={styles.searchBox}>
             <Search size={16} color={t.fgTertiary} />
-            <TextInput
+            <Field
               value={searchDraft}
               onChangeText={setSearchDraft}
               onSubmitEditing={handleSearchSubmit}
@@ -171,7 +176,7 @@ export const ShelfHome = observer(function ShelfHome() {
 
       {shelf.loading && shelf.books.length === 0 ? (
         <View style={styles.center}>
-          <ActivityIndicator size="small" color={t.accent} />
+          <Spinner color={t.accent} />
           <Text style={styles.loadingText}>正在加载书库...</Text>
         </View>
       ) : shelf.error && shelf.books.length === 0 ? (
@@ -191,12 +196,12 @@ export const ShelfHome = observer(function ShelfHome() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           refreshControl={
-            <RefreshControl
+            <PullToRefresh
               refreshing={shelf.refreshing}
               onRefresh={() => void shelf.refresh(false)}
-              tintColor={t.accent}
             />
           }
+          ListHeaderComponent={recent ? <ContinueReading book={recent} /> : null}
           renderItem={({ item }) => (
             <BookCard
               book={item}
@@ -241,7 +246,7 @@ export const ShelfHome = observer(function ShelfHome() {
           ListFooterComponent={
             shelf.loadingMore ? (
               <View style={styles.footerLoader}>
-                <ActivityIndicator size="small" color={t.accent} />
+                <Spinner color={t.accent} />
               </View>
             ) : null
           }
@@ -285,13 +290,9 @@ const createStyles = (t: ThemeTokens) =>
       alignItems: 'center',
       gap: t.space[2],
     },
-    heading: {
-      fontSize: t.type.heading.fontSize,
-      fontWeight: '700',
-      color: t.fgPrimary,
-    },
     totalText: {
       flex: 1,
+      textAlign: 'right',
       fontSize: t.type.meta.fontSize,
       color: t.fgTertiary,
     },
@@ -381,7 +382,7 @@ const createStyles = (t: ThemeTokens) =>
       padding: t.space[2],
       marginBottom: t.space[2],
     },
-    gridRow: { gap: t.space[3] },
+    gridRow: { gap: t.space[3], marginBottom: t.space[2] },
     listContent: {
       padding: t.space[4],
       gap: t.space[3],

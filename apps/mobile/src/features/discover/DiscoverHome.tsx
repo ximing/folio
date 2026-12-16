@@ -1,21 +1,23 @@
+import { Segments } from '../../components/Segments.js';
+import { Field } from '../../components/Field.js';
 import { useCallback, useMemo, useState } from 'react';
-import { AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Keyboard, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
-import { Button } from '../../components/Button';
-import { Screen } from '../../components/Screen';
-import { DiscoverService } from '../../services/discover.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
-import { SearchTab } from './SearchTab';
-import { SyncJobsTab } from './SyncJobsTab';
+import { Button } from '../../components/Button.js';
+import { Screen } from '../../components/Screen.js';
+import { DiscoverService } from '../../services/discover.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
+import { SearchTab } from './SearchTab.js';
+import { SyncJobsTab } from './SyncJobsTab.js';
 
 const sections = [
-  { id: 'search', title: '在线搜书' },
-  { id: 'url', title: '网址导入' },
-  { id: 'jobs', title: '任务队列' },
+  { value: 'search', label: '在线搜书' },
+  { value: 'url', label: '网址导入' },
+  { value: 'jobs', label: '任务队列' },
 ] as const;
-type DiscoverTab = typeof sections[number]['id'];
+type DiscoverTab = typeof sections[number]['value'];
 
 export const DiscoverHome = observer(function DiscoverHome() {
   const t = useTheme();
@@ -55,19 +57,8 @@ export const DiscoverHome = observer(function DiscoverHome() {
     <Screen edges={['top']}>
       <View style={styles.header}>
         <Text style={styles.heading}>书源同步</Text>
-        <View style={styles.segment}>
-          {sections.map(({ id, title }) => (
-            <Pressable
-              key={id}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: tab === id }}
-              onPress={() => { Keyboard.dismiss(); setTab(id); }}
-              style={[styles.segmentItem, tab === id && styles.segmentActive]}
-            >
-              <Text style={[styles.segmentText, tab === id && styles.segmentTextActive]}>{title}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <Segments label="书源操作" options={sections} value={tab}
+          onChange={(value) => { Keyboard.dismiss(); setTab(value); }} />
       </View>
 
       {tab === 'search' && (
@@ -77,7 +68,7 @@ export const DiscoverHome = observer(function DiscoverHome() {
       {tab === 'url' && (
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
           <Text style={styles.label}>书籍详情页网址</Text>
-          <TextInput
+          <Field
             accessibilityLabel="书籍详情页网址"
             autoCapitalize="none"
             autoCorrect={false}
@@ -113,41 +104,19 @@ const createStyles = (t: ThemeTokens) =>
       borderBottomColor: t.border,
     },
     heading: {
+      fontFamily: 'serif',
       fontSize: t.type.heading.fontSize,
       fontWeight: '700',
       color: t.fgPrimary,
     },
-    segment: {
-      flexDirection: 'row',
-      backgroundColor: t.bgSubtle,
-      borderRadius: t.radius.md,
-      padding: 3,
-      gap: 4,
+    form: {
+      margin: t.space[4], padding: t.space[4], gap: t.space[3],
+      borderRadius: t.radius.lg, backgroundColor: t.bgCard,
     },
-    segmentItem: {
-      flex: 1,
-      minHeight: 42,
-      borderRadius: t.radius.sm + 2,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    segmentActive: {
-      backgroundColor: t.bgCard,
-    },
-    segmentText: {
-      fontSize: t.type.meta.fontSize + 1,
-      fontWeight: '500',
-      color: t.fgSecondary,
-    },
-    form: { padding: t.space[4], gap: t.space[3] },
     label: { fontSize: t.type.body.fontSize, fontWeight: '600', color: t.fgPrimary },
     hint: { ...t.type.meta, color: t.fgSecondary },
     input: {
-      backgroundColor: t.bgCard, color: t.fgPrimary, borderColor: t.borderStrong,
+      backgroundColor: t.bgCanvas, color: t.fgPrimary, borderColor: t.borderStrong,
       borderWidth: 1, borderRadius: t.radius.md, paddingHorizontal: t.space[3], minHeight: 48,
-    },
-    segmentTextActive: {
-      color: t.accent,
-      fontWeight: '700',
     },
   });

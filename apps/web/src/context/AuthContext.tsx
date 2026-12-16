@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Navigate, useLocation } from 'react-router';
-import { api } from '../lib/api';
+import { api } from '../lib/api.js';
 
 interface AuthContextValue {
   user: User | null;

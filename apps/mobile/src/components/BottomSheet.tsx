@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ThemeTokens } from '../theme/palette';
-import { useTheme } from '../theme/use-theme';
+import type { ThemeTokens } from '../theme/palette.js';
+import { useTheme } from '../theme/use-theme.js';
 
 export function BottomSheet({
   visible,
@@ -42,10 +42,10 @@ export function BottomSheet({
           <View style={styles.handle} />
           {title ? (
             <View style={styles.header}>
-              <Text style={styles.title} numberOfLines={1}>
+              <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>
                 {title}
               </Text>
-              <Pressable onPress={onClose} hitSlop={8} style={styles.closeBtn}>
+              <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={onClose} hitSlop={8} style={styles.closeBtn}>
                 <X size={20} color={t.fgSecondary} />
               </Pressable>
             </View>

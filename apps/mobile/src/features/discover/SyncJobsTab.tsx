@@ -1,8 +1,8 @@
+import { PullToRefresh } from '../../components/PullToRefresh.js';
+import { Spinner } from '../../components/Spinner.js';
 import { useEffect, useMemo, useRef } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,13 +12,13 @@ import { router } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
 import { BookOpen, ListChecks, RotateCcw, XCircle } from 'lucide-react-native';
 import type { SyncJob, SyncJobStatus } from '@folio/dto';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import { EmptyState } from '../../components/EmptyState';
-import { formatRelativeTime, formatSyncJobStatus } from '../../lib/format';
-import { DiscoverService } from '../../services/discover.service';
-import type { ThemeTokens } from '../../theme/palette';
-import { useTheme } from '../../theme/use-theme';
+import { Button } from '../../components/Button.js';
+import { Chip } from '../../components/Chip.js';
+import { EmptyState } from '../../components/EmptyState.js';
+import { formatRelativeTime, formatSyncJobStatus } from '../../lib/format.js';
+import { DiscoverService } from '../../services/discover.service.js';
+import type { ThemeTokens } from '../../theme/palette.js';
+import { useTheme } from '../../theme/use-theme.js';
 
 const filters: readonly (SyncJobStatus | undefined)[] = [
   undefined, 'running', 'pending', 'partial_completed', 'failed', 'completed', 'skipped', 'cancelled',
@@ -75,7 +75,7 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
               {discover.jobsError} · 重试
             </Button>
           ) : discover.jobsLoading ? (
-            <ActivityIndicator color={t.accent} />
+            <Spinner color={t.accent} />
           ) : (
             <Text style={styles.subtitle}>共 {discover.jobsTotal.toLocaleString()} 条任务</Text>
           )}
@@ -93,10 +93,9 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
       keyExtractor={(item) => item.id}
       contentContainerStyle={styles.listContent}
       refreshControl={
-        <RefreshControl
+        <PullToRefresh
           refreshing={discover.jobsRefreshing}
           onRefresh={() => void discover.loadJobs(true)}
-          tintColor={t.accent}
         />
       }
       renderItem={({ item }) => {
@@ -127,7 +126,7 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
                   {formatRelativeTime(item.updatedAt)}
                 </Text>
               </View>
-              <Chip label={formatSyncJobStatus(item.status)} tone={statusTone(item.status)} />
+              <Chip label={item.repairMissing && item.status === 'running' ? '补章中' : formatSyncJobStatus(item.status)} tone={statusTone(item.status)} />
             </View>
 
             {item.status === 'skipped' ? (
@@ -137,7 +136,7 @@ export const SyncJobsTab = observer(function SyncJobsTab() {
                 <View style={styles.progressRow}>
                   <Text style={styles.progressText}>
                     {item.repairMissing ? '已补' : '已抓取'} {item.fetchedChapters} / {item.totalChapters || '—'} 章
-                    {item.failedChapters > 0 ? `（失败 ${item.failedChapters}）` : ''}
+                    {item.failedChapters > 0 ? `（${item.repairMissing && item.status === 'partial_completed' ? '待补' : '失败'} ${item.failedChapters}）` : ''}
                   </Text>
                   <Text style={styles.progressPct}>{pct}%</Text>
                 </View>
@@ -243,6 +242,7 @@ const createStyles = (t: ThemeTokens) =>
       gap: 2,
     },
     title: {
+      fontFamily: 'serif',
       fontSize: t.type.body.fontSize + 1,
       fontWeight: '700',
       color: t.fgPrimary,
@@ -265,6 +265,7 @@ const createStyles = (t: ThemeTokens) =>
       color: t.fgSecondary,
     },
     progressPct: {
+      fontVariant: ['tabular-nums'],
       fontSize: t.type.caption.fontSize + 1,
       fontWeight: '600',
       color: t.fgPrimary,

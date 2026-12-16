@@ -1,6 +1,11 @@
+import { Button } from './controls.js';
 import type { Book } from '@folio/dto';
 import {
-  BookMarked,
+  LibraryBig,
+  Clock3,
+  ListChecks,
+  Cloud,
+  BookDashed,
   BookOpen,
   ChevronDown,
   Compass,
@@ -10,9 +15,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router';
-import { useAuth } from '../context/AuthContext';
-import { UploadModal } from './UploadModal';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { useAuth } from '../context/AuthContext.js';
+import { UploadModal } from './UploadModal.js';
 
 interface AppShellProps {
   children: ReactNode;
@@ -31,6 +36,50 @@ export function AppShell({
 }: AppShellProps) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  const params = new URLSearchParams(search);
+  const missing = params.has('missing');
+  const recent = params.get('sort') === 'last_read_desc';
+  const view = params.get('view');
+  const sources = pathname === '/sources';
+  const groups = [
+    {
+      label: '阅读',
+      links: [
+        {
+          to: '/',
+          title: '我的书架',
+          Icon: LibraryBig,
+          active: (pathname === '/' && !missing && !recent) || pathname.startsWith('/books/'),
+        },
+        {
+          to: '/?sort=last_read_desc',
+          title: '最近阅读',
+          Icon: Clock3,
+          active: pathname === '/' && recent && !missing,
+        },
+        { to: '/?missing=1', title: '缺章书籍', Icon: BookDashed, active: pathname === '/' && missing },
+      ],
+    },
+    {
+      label: '书源',
+      links: [
+        { to: '/sources', title: '找书与导入', Icon: Compass, active: sources && !view },
+        {
+          to: '/sources?view=jobs',
+          title: '任务队列',
+          Icon: ListChecks,
+          active: sources && view === 'jobs',
+        },
+        {
+          to: '/sources?view=catalog',
+          title: '巡航与存储',
+          Icon: Cloud,
+          active: sources && view === 'catalog',
+        },
+      ],
+    },
+  ];
   const [menuOpen, setMenuOpen] = useState(false);
   const [internalUploadOpen, setInternalUploadOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -46,7 +95,8 @@ export function AppShell({
 
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, []);
+    setMenuOpen(false);
+  }, [pathname, search]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -55,8 +105,18 @@ export function AppShell({
         setMenuOpen(false);
       }
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        menuRef.current?.querySelector('button')?.focus();
+      }
+    };
+    window.addEventListener('keydown', escape);
     window.addEventListener('mousedown', handleClick);
-    return () => window.removeEventListener('mousedown', handleClick);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('mousedown', handleClick);
+    };
   }, [menuOpen]);
 
   const displayName = user?.displayName?.trim() || user?.email?.split('@')[0] || '读者';
@@ -78,95 +138,86 @@ export function AppShell({
   };
 
   return (
-    <div>
-      <header className="topbar">
-        <div className="container topbar-inner">
-          <div className="topbar-left">
-            <Link to="/" className="brand" aria-label="Folio">
-              <span className="brand-mark">
-                <BookMarked size={16} />
-              </span>
-              <span>Folio</span>
-            </Link>
-
-            <nav className="nav-links" aria-label="主导航">
-              <NavLink aria-label="书库" title="书库" to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-                <BookOpen size={15} />
-                <span>书库</span>
-              </NavLink>
-              <NavLink aria-label="书源同步" title="书源同步" to="/sources" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-                <Compass size={15} />
-                <span>书源同步</span>
-              </NavLink>
-              <NavLink aria-label="设置" title="设置" to="/settings" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-                <Settings size={15} />
-                <span>设置</span>
-              </NavLink>
-            </nav>
-          </div>
-
-          <div className="topbar-right">
-            <button
+    <div className="workspace">
+      <aside className="sidebar">
+        <Link to="/" className="brand" aria-label="Folio">
+          <BookOpen size={31} strokeWidth={1.8} />
+          Folio
+        </Link>
+        <nav aria-label="主导航">
+          {groups.map(({ label, links }) => (
+            <section key={label}>
+              <h2>{label}</h2>
+              {links.map(({ to, title, Icon, active }) => (
+                <Link key={to} to={to} className="nav-link" aria-current={active ? 'page' : undefined}>
+                  <Icon size={18} />
+                  {title}
+                </Link>
+              ))}
+            </section>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <Button
+            type="button"
+            className="btn btn-primary side-upload"
+            onClick={() => setUploadOpen(true)}
+          >
+            <Upload size={16} />
+            上传小说
+          </Button>
+          <Link
+            className="nav-link"
+            to="/settings"
+            aria-current={pathname === '/settings' ? 'page' : undefined}
+          >
+            <Settings size={18} />
+            个人设置
+          </Link>
+          <div className="user-menu" ref={menuRef}>
+            <Button
               type="button"
-              className="btn btn-primary btn-sm"
-              aria-label="上传小说" title="上传小说"
-              onClick={() => setUploadOpen(true)}
+              className="user-trigger"
+              aria-label="账号菜单"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-expanded={menuOpen}
             >
-              <Upload size={14} />
-              <span>上传小说</span>
-            </button>
+              <span className="user-avatar">{avatarChar}</span>
+              <span className="user-name">{displayName}</span>
+              <ChevronDown size={14} color="var(--text-secondary)" />
+            </Button>
 
-            <div className="user-menu" ref={menuRef}>
-              <button
-                type="button"
-                className="user-trigger"
-                onClick={() => setMenuOpen((prev) => !prev)}
-                aria-expanded={menuOpen}
-              >
-                <span className="user-avatar">{avatarChar}</span>
-                <span className="user-name">{displayName}</span>
-                <ChevronDown size={14} color="var(--text-secondary)" />
-              </button>
-
-              {menuOpen && (
-                <div className="dropdown-menu" role="menu">
-                  <div className="dropdown-header">
-                    <div style={{ fontWeight: 500 }}>{displayName}</div>
-                    <div className="dropdown-email">{user?.email}</div>
-                  </div>
-                  <Link
-                    to="/settings"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    <Settings size={15} />
-                    <span>个人设置</span>
-                  </Link>
-                  <Link
-                    to="/settings?section=keys"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    <KeyRound size={15} />
-                    <span>APP Key</span>
-                  </Link>
-                  <button
-                    type="button"
-                    className="dropdown-item danger"
-                    role="menuitem"
-                    onClick={() => void handleLogout()}
-                  >
-                    <LogOut size={15} />
-                    <span>退出登录</span>
-                  </button>
+            {menuOpen && (
+              <div className="dropdown-menu" aria-label="账号">
+                <div className="dropdown-header">
+                  <div style={{ fontWeight: 500 }}>{displayName}</div>
+                  <div className="dropdown-email">{user?.email}</div>
                 </div>
-              )}
-            </div>
+                <Link to="/settings" className="dropdown-item" onClick={() => setMenuOpen(false)}>
+                  <Settings size={15} />
+                  <span>个人设置</span>
+                </Link>
+                <Link
+                  to="/settings?section=keys"
+                  className="dropdown-item"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <KeyRound size={15} />
+                  <span>APP Key</span>
+                </Link>
+                <Button
+                  type="button"
+                  className="dropdown-item danger"
+                  onClick={() => void handleLogout()}
+                >
+                  <LogOut size={15} />
+                  <span>退出登录</span>
+                </Button>
+              </div>
+            )}
           </div>
         </div>
-      </header>
+      </aside>
 
       <main className="page-main">
         <div className="container">{children}</div>

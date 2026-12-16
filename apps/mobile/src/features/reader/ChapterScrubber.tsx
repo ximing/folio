@@ -6,7 +6,7 @@ import {
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from 'react-native';
-import type { ReaderThemeTokens } from '../../theme/palette';
+import type { ReaderThemeTokens } from '../../theme/palette.js';
 
 export interface ChapterScrubberProps {
   currentIndex: number;
@@ -109,6 +109,15 @@ export function ChapterScrubber({
   return (
     <View
       ref={trackViewRef}
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel="章节进度"
+      accessibilityValue={{ min: 1, max: maxIndex + 1, now: displayIndex + 1 }}
+      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+        if (actionName === 'increment' && currentIndex < maxIndex) onCommit(currentIndex + 1);
+        if (actionName === 'decrement' && currentIndex > 0) onCommit(currentIndex - 1);
+      }}
       style={styles.touchArea}
       onLayout={handleLayout}
       {...panResponder.panHandlers}
@@ -150,7 +159,7 @@ export function ChapterScrubber({
 const styles = StyleSheet.create({
   touchArea: {
     flex: 1,
-    height: 36,
+    height: 44,
     justifyContent: 'center',
   },
   track: {

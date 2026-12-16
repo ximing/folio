@@ -1,24 +1,24 @@
+import { Field } from '../../components/Field.js';
+import { Spinner } from '../../components/Spinner.js';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { Search, X } from 'lucide-react-native';
 import type { InBookSearchMatch, InBookSearchResponse } from '@folio/dto';
-import { BottomSheet } from '../../components/BottomSheet';
-import { Button } from '../../components/Button';
-import { Chip } from '../../components/Chip';
-import { client } from '../../lib/api';
-import { humanError } from '../../lib/errors';
-import type { ReaderThemeId, ThemeTokens } from '../../theme/palette';
-import { useReaderTheme, useTheme } from '../../theme/use-theme';
-import { searchOfflineBook } from './chapter-cache';
-import { HighlightedText } from './HighlightedText';
+import { BottomSheet } from '../../components/BottomSheet.js';
+import { Button } from '../../components/Button.js';
+import { Chip } from '../../components/Chip.js';
+import { client } from '../../lib/api.js';
+import { humanError } from '../../lib/errors.js';
+import type { ReaderThemeId, ThemeTokens } from '../../theme/palette.js';
+import { useReaderTheme, useTheme } from '../../theme/use-theme.js';
+import { searchOfflineBook } from './chapter-cache.js';
+import { HighlightedText } from './HighlightedText.js';
 
 export interface InBookSearchSheetProps {
   visible: boolean;
@@ -115,7 +115,7 @@ export function InBookSearchSheet({
       <View style={styles.searchRow}>
         <View style={styles.inputBox}>
           <Search size={16} color={t.fgTertiary} />
-          <TextInput
+          <Field
             value={input}
             onChangeText={setInput}
             placeholder="输入人物、招式或关键词..."
@@ -156,7 +156,7 @@ export function InBookSearchSheet({
 
       {loading ? (
         <View style={styles.centerBox}>
-          <ActivityIndicator size="small" color={t.accent} />
+          <Spinner color={t.accent} />
           <Text style={styles.emptyText}>正在全文检索...</Text>
         </View>
       ) : error ? (
