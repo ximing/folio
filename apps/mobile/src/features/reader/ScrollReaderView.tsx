@@ -16,10 +16,12 @@ import { computeReadingPercent } from '../../lib/format.js';
 import type { ReaderPrefs } from '../../lib/reader-prefs.js';
 import { useReaderTheme } from '../../theme/use-theme.js';
 import { HighlightedText } from './HighlightedText.js';
-import { getChapterTitleMetrics, splitParagraphs } from './paginator.js';
+import type { ReadingParagraph } from './reading-paragraphs.js';
+import { getChapterTitleMetrics } from './paginator.js';
 
 export interface ScrollReaderViewProps {
   chapter: ChapterDetail;
+  paragraphs: readonly ReadingParagraph[];
   chaptersCount: number;
   chapterIndex: number;
   prefs: ReaderPrefs;
@@ -33,6 +35,7 @@ export interface ScrollReaderViewProps {
 
 export function ScrollReaderView({
   chapter,
+  paragraphs,
   chaptersCount,
   chapterIndex,
   prefs,
@@ -53,10 +56,6 @@ export function ScrollReaderView({
   const isDraggingRef = useRef(false);
   const pressStartRef = useRef({ x: 0, y: 0 });
 
-  const paragraphs = useMemo(
-    () => splitParagraphs(chapter.content, chapter.title),
-    [chapter.content, chapter.title],
-  );
   const titleMetrics = useMemo(
     () => getChapterTitleMetrics(prefs.fontSize, prefs.paragraphSpacing),
     [prefs.fontSize, prefs.paragraphSpacing],
@@ -146,6 +145,7 @@ export function ScrollReaderView({
   return (
     <ScrollView
       ref={scrollRef}
+      maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
       style={[styles.sheet, { backgroundColor: rt.sheetBg }]}
       contentContainerStyle={[
         styles.content,
@@ -167,7 +167,6 @@ export function ScrollReaderView({
       showsVerticalScrollIndicator={false}
     >
       <Pressable
-        style={styles.pressableFill}
         onPressIn={handlePressIn}
         onPress={handleBodyPress}
       >
@@ -184,22 +183,37 @@ export function ScrollReaderView({
         >
           {chapter.title}
         </Text>
+      </Pressable>
 
-        {paragraphs.map((para, idx) => (
+      {paragraphs.map(({ text, parallel }, idx) => (
+        <Pressable
+          key={chapter.index + '-' + idx}
+          onPressIn={handlePressIn}
+          onPress={handleBodyPress}
+          style={{ paddingBottom: prefs.paragraphSpacing }}
+        >
           <HighlightedText
-            key={`${chapter.index}-${idx}`}
-            text={`\u3000\u3000${para}`}
+            text={'\u3000\u3000' + text}
             query={highlightQuery}
             readerTheme={rt}
-            style={{
-              color: rt.text,
+            style={{ color: rt.text, fontSize: prefs.fontSize, lineHeight: lineHeightPx }}
+          />
+          {parallel ? (
+            <Text style={{
+              color: rt.accent,
               fontSize: prefs.fontSize,
               lineHeight: lineHeightPx,
-              marginBottom: prefs.paragraphSpacing,
-            }}
-          />
-        ))}
+              marginTop: 4,
+            }}>{'\u3000\u3000' + parallel}</Text>
+          ) : null}
+        </Pressable>
+      ))}
 
+      <Pressable
+        style={styles.pressableFill}
+        onPressIn={handlePressIn}
+        onPress={handleBodyPress}
+      >
         <View
           style={[
             styles.endCard,

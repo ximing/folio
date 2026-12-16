@@ -22,7 +22,7 @@ Web 和 Android 共用书封配色、山水插画与章内进度算法。开发�
 
 ### 安装与启动
 
-准备 Node.js 22.15+（22 LTS）或 23.8+、pnpm 10.22.0 和一个独立的 PostgreSQL 开发库。正文压缩依赖 Node.js 内置的 Zstandard API。
+准备 Node.js 22.19+（22 LTS）或 23.8+、pnpm 10.22.0 和一个独立的 PostgreSQL 开发库。正文压缩依赖 Node.js 内置的 Zstandard API。
 
 在仓库根目录安装依赖。首次配置可复制[环境变量模板](.env.production.example)，已有本地配置时跳过复制。
 
@@ -44,6 +44,7 @@ cp -n .env.production.example apps/server/.env
 ```bash
 pnpm --filter @folio/dto build
 pnpm --filter @folio/source-engine build
+pnpm --filter @folio/api-client build
 pnpm --filter @folio/server migrate
 pnpm dev          # server 和 web
 pnpm dev:worker   # 另开终端启动书源同步 worker
@@ -101,6 +102,16 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 在仓库根目录运行 `node apps/cli/dist/cli.js --help` 查看所有子命令。将 CLI 安装到 PATH 后，可用 `folio` 代替 `node apps/cli/dist/cli.js`。若需持久化配置，`folio config set --url "$FOLIO_URL" --key "$FOLIO_API_KEY"` 会写入 `~/.config/folio/config.json`，用 `folio config show` 查看。全局参数支持 `--url`、`--key` 和 `--json`。
 
 批量上传时加 `--on-duplicate replace` 会替换重复书籍。确认目标无误后，可用 `folio delete "$BOOK_ID" --yes` 删除指定书籍。
+
+## 按账号配置阅读翻译
+
+服务端通过 agent-foundation 的 `@soiljs/models` 调用模型。自建时用 `openssl rand -hex 32` 生成独立的 `TRANSLATION_ENCRYPTION_KEY`，只写入服务端私有环境配置。多实例需共用同一密钥，与数据库分开妥善备份。未配置时仍可阅读原文。密钥丢失后已有配置无法解密，需由读者重新填写。
+
+- `GET /api/me/translation` 返回当前用户配置或 `null`，密钥只返回是否已设置。`PUT` 保存，`DELETE` 清除。`POST /api/me/translation/test` 试译固定示例句，不保存草稿。
+- 配置包括 `providerId`、`model`、`apiKey`、`sourceLanguage`、`targetLanguage` 和可选的 `parameters`。自定义 OpenAI 兼容服务还需填写公网 HTTPS `baseUrl`。更换服务商或地址须重新提供密钥。可用参数见 [DTO](packages/dto/src/translation.ts)。
+- 服务端用 AES-256-GCM 加密整份配置，绑定用户 ID 后存入 `user_translation_settings`。请求模型时由服务器解密。请勿记录请求正文、完整配置、模型返回原文或鉴权头。
+- `POST /api/books/:id/chapters/:index/translate` 校验书籍归属、起始片段和原文。两端按 TXT 换行分段，跳过重复章名和空行，每批最多 24 个片段、1800 个 UTF-16 码元。超长段落分片翻译后拼回。译文只在进程内按用户、书章、原文和模型配置短暂复用，服务重启或缓存淘汰后重读可能再次计费。
+- 使用 `pnpm --filter @folio/server exec vitest run src/translation` 验证模拟模型和账号隔离。集成测试需要独立 PostgreSQL 测试库。
 
 ## 自行配置书源
 

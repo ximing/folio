@@ -146,6 +146,9 @@ importers:
       '@folio/source-engine':
         specifier: workspace:*
         version: link:../../packages/source-engine
+      '@soiljs/models':
+        specifier: 0.5.0
+        version: 0.5.0
       argon2:
         specifier: ^0.41.1
         version: 0.41.1
@@ -161,6 +164,9 @@ importers:
       iconv-lite:
         specifier: ^0.6.3
         version: 0.6.3
+      ipaddr.js:
+        specifier: ^2.5.0
+        version: 2.5.0
       jose:
         specifier: ^6.0.10
         version: 6.3.1
@@ -173,6 +179,9 @@ importers:
       pg:
         specifier: ^8.14.1
         version: 8.23.1
+      undici:
+        specifier: ^7.30.5
+        version: 7.30.5
       zod:
         specifier: ^3.24.2
         version: 3.25.76
@@ -201,6 +210,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@folio/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@folio/dto':
         specifier: workspace:*
         version: link:../../packages/dto
@@ -2301,6 +2313,10 @@ packages:
   '@smithy/types@4.21.0':
     resolution: {integrity: sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g==}
     engines: {node: '>=18.0.0'}
+
+  '@soiljs/models@0.5.0':
+    resolution: {integrity: sha512-slS77giAYkvfYVlVg7kNkwiPwmbK0C/vuMEfoQbKNFOc4SBvQWOBR1lArmyQ9aX898kLt4nyg8JrLWgikjMp5g==}
+    engines: {node: '>=22.19'}
 
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
@@ -7339,6 +7355,8 @@ snapshots:
   '@smithy/types@4.21.0':
     dependencies:
       tslib: 2.9.1
+
+  '@soiljs/models@0.5.0': {}
 
   '@types/babel__core@7.20.5':
     dependencies:

@@ -11,6 +11,7 @@
     "preview": "vite preview --port 5197 --strictPort"
   },
   "dependencies": {
+    "@folio/api-client": "workspace:*",
     "@folio/dto": "workspace:*",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",

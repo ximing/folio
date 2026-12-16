@@ -13,6 +13,7 @@ import { config } from './config.js';
 import { getDb, setDb, type Database } from './db/index.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
 import { registerSourceRoutes } from './sources/sources.routes.js';
+import { registerTranslationRoutes } from './translation/translation.routes.js';
 import './types.js';
 import { registerUserRoutes } from './users/users.routes.js';
 import { registerWebStatic } from './web-static.js';
@@ -61,6 +62,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   registerAppReleaseRoutes(app);
   registerUserRoutes(app);
   registerBookRoutes(app);
+  registerTranslationRoutes(app);
 
   registerSourceRoutes(app);
   if (opts.registerExtraRoutes) {

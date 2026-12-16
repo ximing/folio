@@ -1,0 +1,69 @@
+import { createElement as h } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_TRANSLATION_SETTINGS, type TranslationMode } from '@folio/dto';
+import { ReadingParagraphs } from '../../components/ReadingParagraphs.js';
+import { createApiClient } from '../api.js';
+
+describe('Reading translation', () => {
+  const view = (mode: TranslationMode, lines?: string[], failed = false) =>
+    renderToStaticMarkup(h(ReadingParagraphs, {
+      mode, lines, failed, target: 'en', paragraphs: ['雨停了。', '她翻开书。'], query: '雨',
+    }));
+
+  it('keeps original-only reading free of translations and marks the original match', () => {
+    const html = view('original', ['Rain stopped.']);
+    expect(html).toContain('<mark>雨</mark><span>停了。</span>');
+    expect(html).not.toContain('Rain');
+  });
+
+  it('pairs translations by paragraph and escapes model output', () => {
+    const html = view('bilingual', ['Rain stopped.', '<i>She opened a book.</i>']);
+    expect(html).toContain('停了。</span><span class="translated-text" lang="en">Rain stopped.</span></p>');
+    expect(html).toContain('她翻开书。<span class="translated-text" lang="en">&lt;i&gt;She opened a book.&lt;/i&gt;');
+  });
+
+  it('anchors searches to the matching source paragraph in translation-only mode', () => {
+    const html = view('translated', ['Rain stopped.', 'She opened a book.']);
+    expect(html).not.toContain('雨');
+    expect(html).not.toContain('她');
+    expect(html).toContain('<mark>Rain stopped.</mark>');
+  });
+
+  it('retains completed translations and restores missing text after interruption', () => {
+    expect(view('translated', ['Rain stopped.'])).toContain('translation-pending');
+    const html = view('translated', ['Rain stopped.'], true);
+    expect(html).toContain('Rain stopped.');
+    expect(html).toContain('她翻开书。');
+    expect(html).not.toContain('translation-pending');
+  });
+
+  it('keeps settings private to the current session and passes cancellation to batch requests', async () => {
+    const body = { ...DEFAULT_TRANSLATION_SETTINGS, model: 'example' };
+    const saved = { ...body, apiKeySet: true };
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(null))
+      .mockResolvedValueOnce(Response.json(saved))
+      .mockResolvedValueOnce(Response.json({ translation: 'Hello.' }))
+      .mockResolvedValueOnce(Response.json({ translations: ['Hello.'] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = createApiClient({ fetchImpl });
+    expect(await api.getTranslationSettings()).toBeNull();
+    expect(await api.saveTranslationSettings(body)).toEqual(saved);
+    expect(await api.testTranslationSettings(body)).toEqual({ translation: 'Hello.' });
+    const { signal } = new AbortController();
+    const input = { start: 0, paragraphs: ['你好。'], sourceLanguage: 'zh', targetLanguage: 'en' };
+    expect(await api.translateBatch('book/id', 1, input, signal)).toEqual({ translations: ['Hello.'] });
+    await api.deleteTranslationSettings();
+    expect(fetchImpl.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/me/translation', 'GET'],
+      ['/api/me/translation', 'PUT'],
+      ['/api/me/translation/test', 'POST'],
+      ['/api/books/book%2Fid/chapters/1/translate', 'POST'],
+      ['/api/me/translation', 'DELETE'],
+    ]);
+    expect(fetchImpl.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(body));
+    expect(fetchImpl.mock.calls[3]?.[1]).toMatchObject({ signal, body: JSON.stringify(input) });
+    expect(fetchImpl.mock.calls.every(([, init]) => init?.credentials === 'include')).toBe(true);
+  });
+});

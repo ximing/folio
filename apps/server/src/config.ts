@@ -39,6 +39,7 @@ export const envSchema = z.object({
   PG_DATABASE: z.string().min(1),
   PG_SSL: boolEnum.default('false'),
 
+  TRANSLATION_ENCRYPTION_KEY: z.preprocess(blankToUndef, z.string().min(32).optional()),
   JWT_SECRET: z.string().min(32),
   COOKIE_SECRET: z.string().min(32),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),

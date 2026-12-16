@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Languages,
   List,
   ScrollText,
   Search,
@@ -54,6 +55,8 @@ import {
 } from './progress-sync.js';
 import { ReaderSettingsSheet } from './ReaderSettingsSheet.js';
 import { ScrollReaderView } from './ScrollReaderView.js';
+import { TranslationSheet } from '../settings/TranslationSheet.js';
+import { useChapterTranslation } from './use-chapter-translation.js';
 import { TocSheet } from './TocSheet.js';
 
 const KEEP_AWAKE_TAG = 'folio-reader';
@@ -84,6 +87,8 @@ export const ReaderScreen = observer(function ReaderScreen({
   const [chromeVisible, setChromeVisible] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const translation = useChapterTranslation(chapter);
+  const [translationOpen, setTranslationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [highlightQuery, setHighlightQuery] = useState(initialQuery?.trim() ?? '');
   const [scrubPreviewIndex, setScrubPreviewIndex] = useState<number | null>(null);
@@ -97,6 +102,10 @@ export const ReaderScreen = observer(function ReaderScreen({
   const loadSeqRef = useRef(0);
 
   const rt = useReaderTheme(prefs.theme);
+
+  useEffect(() => {
+    if (translation.mode === 'translated') setHighlightQuery('');
+  }, [translation.mode]);
 
   useEffect(() => {
     setHighlightQuery(initialQuery?.trim() ?? '');
@@ -354,7 +363,7 @@ export const ReaderScreen = observer(function ReaderScreen({
   }, [bookId, bookTitle, downloadStage, offline, offlineMeta]);
 
   const showTopChrome = chromeVisible || loading || Boolean(error && !chapter);
-  const statusBarHidden = !showTopChrome && !tocOpen && !searchOpen && !settingsOpen;
+  const statusBarHidden = !showTopChrome && !tocOpen && !searchOpen && !settingsOpen && !translationOpen;
 
   const previewChapter = useMemo(() => {
     if (scrubPreviewIndex === null) return null;
@@ -379,6 +388,25 @@ export const ReaderScreen = observer(function ReaderScreen({
     >
       <StatusBar hidden={statusBarHidden} style={rt.isDark ? 'light' : 'dark'} />
 
+      {translation.pending && (
+        <View style={[styles.translationBar, { borderColor: rt.border }]}>
+          <Pressable style={styles.translationLabel} onPress={() => setTranslationOpen(true)}
+            accessibilityRole="button" accessibilityLabel="查看翻译选项">
+            <Languages size={14} color={rt.accent} />
+            <Text style={[styles.loadingToastText, { color: rt.muted, flexShrink: 1 }]} numberOfLines={1}>
+              {translation.error
+                ? `未译段落显示原文 · ${translation.error}`
+                : `正在翻译 ${translation.completed} / ${translation.total} 段 · 未译段落显示原文`}
+            </Text>
+          </Pressable>
+          {translation.error && (
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={translation.retry}>
+              <Text style={{ color: rt.accent, fontWeight: '600' }}>重试</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
       {loading && !chapter ? (
         <View style={[styles.center, { backgroundColor: rt.sheetBg }]}>
           <Spinner color={rt.accent} />
@@ -393,13 +421,14 @@ export const ReaderScreen = observer(function ReaderScreen({
         prefs.mode === 'page' ? (
           <PagedReaderView
             chapter={chapter}
+            paragraphs={translation.paragraphs}
             chaptersCount={chapters.length}
             chapterIndex={chapterIndex}
             prefs={prefs}
             initialScrollRatio={restoreScrollRatio}
             enterAtEnd={enterAtEnd}
             highlightQuery={highlightQuery}
-            onPageRatioChange={(ratio) => handleProgressChange(ratio)}
+            onPageRatioChange={handleProgressChange}
             onToggleChrome={handleToggleChrome}
             onRequestPrevChapter={() => handlePrevChapter(true)}
             onRequestNextChapter={handleNextChapter}
@@ -407,6 +436,7 @@ export const ReaderScreen = observer(function ReaderScreen({
         ) : (
           <ScrollReaderView
             chapter={chapter}
+            paragraphs={translation.paragraphs}
             chaptersCount={chapters.length}
             chapterIndex={chapterIndex}
             prefs={prefs}
@@ -487,6 +517,19 @@ export const ReaderScreen = observer(function ReaderScreen({
                 : chapter?.title ?? ''}
             </Text>
           </View>
+
+          <Pressable
+            onPress={() => {
+              setChromeVisible(false);
+              setTranslationOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="段落翻译"
+            hitSlop={6}
+            style={styles.iconBtn}
+          >
+            <Languages size={19} color={translation.mode === 'original' ? rt.text : rt.accent} />
+          </Pressable>
 
           <Pressable
             onPress={handleOfflineAction}
@@ -649,6 +692,9 @@ export const ReaderScreen = observer(function ReaderScreen({
       ) : null}
 
       <ReadingSurface.Provider value={prefs.theme}>
+        {translationOpen && (
+          <TranslationSheet reader={translation} onClose={() => setTranslationOpen(false)} />
+        )}
         <TocSheet
           visible={tocOpen}
           chapters={chapters}
@@ -665,6 +711,7 @@ export const ReaderScreen = observer(function ReaderScreen({
           readerThemeId={prefs.theme}
           initialQuery={highlightQuery}
           onSelectMatch={(targetChapterIndex, query) => {
+            if (translation.mode === 'translated') translation.apply('bilingual');
             setHighlightQuery(query);
             void loadChapter(targetChapterIndex, { scrollRatio: 0, enterAtEnd: false });
           }}
@@ -726,6 +773,21 @@ const styles = StyleSheet.create({
   },
   topSub: {
     fontSize: 12,
+  },
+  translationBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    gap: 8,
+    minHeight: 36,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  translationLabel: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
   },
   loadingToast: {
     position: 'absolute',

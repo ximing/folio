@@ -40,8 +40,10 @@ COPY apps/mobile/modules/apk-updater/package.json apps/mobile/modules/apk-update
 RUN pnpm install --frozen-lockfile --filter=@folio/web...
 COPY tsconfig.base.json ./
 COPY packages/dto packages/dto
+COPY packages/api-client packages/api-client
 COPY apps/web apps/web
 RUN pnpm --filter @folio/dto build \
+  && pnpm --filter @folio/api-client build \
   && pnpm --filter @folio/web build
 
 FROM base AS prod-deps

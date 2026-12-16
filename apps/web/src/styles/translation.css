@@ -1,0 +1,134 @@
+.translation-settings .section-title,
+.translation-form-actions,
+.translation-sample,
+.translation-menu-title,
+.translation-config-link,
+.translation-problem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.translation-settings .section-title {
+  margin-bottom: 8px;
+}
+.translation-note {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  margin: 0;
+  font-size: 13px;
+}
+.translation-settings fieldset {
+  display: grid;
+  gap: 16px;
+  padding: 0;
+  min-width: 0;
+  margin: 24px 0 0;
+  border: 0;
+}
+.translation-settings .field-grid,
+.translation-languages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.translation-languages {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 6px;
+}
+.translation-languages .btn {
+  padding-inline: 7px;
+  align-self: end;
+  color: var(--accent);
+}
+.translation-settings .translation-languages .btn {
+  align-self: end;
+}
+.translation-settings .textarea {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+}
+.translation-sample {
+  padding: 16px 18px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border-radius: var(--radius-md);
+  justify-content: space-between;
+  font: 16px/1.8 var(--font-serif);
+  overflow-wrap: anywhere;
+}
+.translation-sample p {
+  margin: 6px 0 0;
+  color: var(--accent);
+}
+.translation-settings .translation-sample .btn {
+  align-self: center;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+}
+.translation-form-actions {
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  margin-top: 4px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.translation-form-actions .btn-primary {
+  margin-right: auto;
+}
+/* Opening the language menu should not reflow a long chapter underneath it. */
+.reader-shell .translation-menu + .reader-stage {
+  padding-inline: 86px;
+}
+.translation-menu {
+  display: grid;
+  gap: 16px;
+  font-size: 14px;
+}
+.translation-menu-title {
+  justify-content: space-between;
+}
+.reader-shell .translation-menu .reader-btn {
+  padding: 0 5px;
+  min-height: 26px;
+  height: auto;
+}
+.translation-config-link {
+  border-top: 1px solid var(--reader-border);
+  padding-top: 14px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.translation-config-link:hover {
+  text-decoration: underline;
+}
+.translation-problem {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 0 0 24px;
+  font-size: 13px;
+  color: var(--reader-muted);
+}
+.reader-article .translated-text {
+  display: block;
+  letter-spacing: normal;
+  text-align: start;
+  line-break: auto;
+  text-indent: 0;
+  line-height: 1.7;
+}
+.reader-article[data-typeface='serif'] .translated-text:lang(en) {
+  font-family: Georgia, var(--font-serif);
+}
+.reading-paragraphs[data-mode='bilingual'] .translated-text {
+  margin: .24em 0 1.24em;
+  color: color-mix(in srgb, var(--reader-text) 65%, var(--accent));
+  font-size: .96em;
+}
+.translation-pending {
+  color: transparent;
+  user-select: none;
+  border-radius: 4px;
+  background: var(--reader-surface);
+}

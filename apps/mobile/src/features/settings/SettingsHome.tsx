@@ -12,6 +12,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
 import {
   BookType,
+  Languages,
   ChevronRight,
   Download,
   HardDrive,
@@ -31,6 +32,7 @@ import type { ThemeTokens } from '../../theme/palette.js';
 import { themeService, useThemeChoice, type ThemeChoice } from '../../theme/theme.service.js';
 import { useTheme } from '../../theme/use-theme.js';
 import { formatProgress, progressRatio } from './app-update.js';
+import { TranslationSheet } from './TranslationSheet.js';
 import { ReaderPrefsSheet } from './ReaderPrefsSheet.js';
 
 const THEME_OPTIONS: readonly { value: ThemeChoice; label: string }[] = [
@@ -48,6 +50,7 @@ export const SettingsHome = observer(function SettingsHome() {
   const offline = useService(OfflineService);
   const update = useService(AppUpdateService);
 
+  const [translationOpen, setTranslationOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
 
   useFocusEffect(
@@ -130,6 +133,21 @@ export const SettingsHome = observer(function SettingsHome() {
             <View style={styles.rowText}>
               <Text style={styles.cardTitle}>阅读偏好</Text>
               <Text style={styles.cardSub}>翻页方式、主题、字号与行高</Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color={t.fgSecondary} />
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setTranslationOpen(true)}
+          style={({ pressed }) => [styles.rowBetween, styles.divider, pressed && styles.pressed]}
+        >
+          <View style={styles.cardHeader}>
+            <Languages size={18} color={t.accent} />
+            <View style={styles.rowText}>
+              <Text style={styles.cardTitle}>翻译模型</Text>
+              <Text style={styles.cardSub}>模型、密钥与默认翻译方向</Text>
             </View>
           </View>
           <ChevronRight size={18} color={t.fgSecondary} />
@@ -240,6 +258,7 @@ export const SettingsHome = observer(function SettingsHome() {
         退出登录
       </Button>
 
+      {translationOpen && <TranslationSheet onClose={() => setTranslationOpen(false)} />}
       <ReaderPrefsSheet visible={prefsOpen} onClose={() => setPrefsOpen(false)} />
       {dialog}
     </Screen>

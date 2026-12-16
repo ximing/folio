@@ -13,3 +13,4 @@ export {
   type RequestOptions,
 } from './http.js';
 export { createFolioClient, type FolioClient } from './client.js';
+export { translateChapterParagraphs } from './translation.js';

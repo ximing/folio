@@ -27,6 +27,10 @@ import type {
   SyncJobListQuery,
   SyncJobListResponse,
   TagCount,
+  TranslationSettings,
+  TranslationSettingsInput,
+  TranslationBatchInput,
+  TranslationBatchResult,
   UpdateBookInput,
   UpdateProfileInput,
   UpdateReadingProgressInput,
@@ -51,6 +55,12 @@ export interface FolioClient {
   getOidcMobileStartUrl(): string;
   updateProfile(input: UpdateProfileInput): Promise<User>;
   changePassword(input: ChangePasswordInput): Promise<AuthResponse>;
+
+  getTranslationSettings(): Promise<TranslationSettings | null>;
+  saveTranslationSettings(input: TranslationSettingsInput): Promise<TranslationSettings>;
+  testTranslationSettings(input: TranslationSettingsInput): Promise<{ translation: string }>;
+  deleteTranslationSettings(): Promise<void>;
+  translateBatch(id: string, index: number, input: TranslationBatchInput, signal?: AbortSignal): Promise<TranslationBatchResult>;
 
   // --- Books ---
   listBooks(query?: Partial<BookListQuery>): Promise<BookListResponse>;
@@ -202,6 +212,29 @@ export function createFolioClient(options: FolioClientOptions): FolioClient {
     },
 
     // --- Books ---
+    getTranslationSettings() {
+      return http.request<TranslationSettings | null>('/api/me/translation');
+    },
+
+    saveTranslationSettings(body: TranslationSettingsInput) {
+      return http.request<TranslationSettings>('/api/me/translation', { method: 'PUT', body });
+    },
+
+    testTranslationSettings(body: TranslationSettingsInput) {
+      return http.request<{ translation: string }>('/api/me/translation/test', { method: 'POST', body });
+    },
+
+    deleteTranslationSettings() {
+      return http.request<void>('/api/me/translation', { method: 'DELETE' });
+    },
+
+    translateBatch(id: string, index: number, body: TranslationBatchInput, signal?: AbortSignal) {
+      return http.request<TranslationBatchResult>(
+        `/api/books/${encodeURIComponent(id)}/chapters/${index}/translate`,
+        { method: 'POST', body, signal },
+      );
+    },
+
     listBooks(query?: Partial<BookListQuery>): Promise<BookListResponse> {
       return http.request<BookListResponse>('/api/books', {
         query: buildBookListQuery(query),

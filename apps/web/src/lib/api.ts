@@ -39,6 +39,10 @@ import type {
   SyncJobListQuery,
   SyncJobListResponse,
   TagCount,
+  TranslationBatchInput,
+  TranslationBatchResult,
+  TranslationSettings,
+  TranslationSettingsInput,
   UpdateBookInput,
   UpdateCatalogCrawlInput,
   UpdateProfileInput,
@@ -171,6 +175,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       body?: BodyInit;
       json?: unknown;
       skipAuthRefresh?: boolean;
+      signal?: AbortSignal;
     },
   ): Promise<T> {
     const headers: Record<string, string> = {};
@@ -185,6 +190,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         method,
         credentials: 'include',
         headers: Object.keys(headers).length > 0 ? headers : undefined,
+        signal: opts?.signal,
         body,
       });
 
@@ -252,6 +258,31 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     async getOidcAccount(): Promise<OidcAccount> {
       return request<OidcAccount>('GET', '/api/me/oidc');
+    },
+
+    // --- Reading translation ---
+    async getTranslationSettings() {
+      return (await request<TranslationSettings | null>('GET', '/api/me/translation')) ?? null;
+    },
+
+    saveTranslationSettings(input: TranslationSettingsInput) {
+      return request<TranslationSettings>('PUT', '/api/me/translation', { json: input });
+    },
+
+    testTranslationSettings(input: TranslationSettingsInput) {
+      return request<{ translation: string }>('POST', '/api/me/translation/test', { json: input });
+    },
+
+    deleteTranslationSettings() {
+      return request<void>('DELETE', '/api/me/translation');
+    },
+
+    translateBatch(bookId: string, index: number, input: TranslationBatchInput, signal?: AbortSignal) {
+      return request<TranslationBatchResult>(
+        'POST',
+        `/api/books/${encodeURIComponent(bookId)}/chapters/${index}/translate`,
+        { json: input, signal },
+      );
     },
 
     // --- Profile & APP Keys ---

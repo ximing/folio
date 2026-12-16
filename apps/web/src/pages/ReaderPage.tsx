@@ -1,3 +1,6 @@
+import { splitTranslationParagraphs } from '@folio/dto';
+import { TranslationMenu, useReaderTranslation } from '../components/TranslationMenu.js';
+import { ReadingParagraphs } from '../components/ReadingParagraphs.js';
 import { Button, Input, Slider } from '../components/controls.js';
 import type { Book, ChapterDetail, ChapterSummary, InBookSearchResponse } from '@folio/dto';
 import {
@@ -6,6 +9,7 @@ import {
   ArrowUp,
   BookOpen,
   Focus,
+  Languages,
   ListRestart,
   XCircle,
   ChevronLeft,
@@ -36,13 +40,6 @@ import {
   type ReaderPrefs,
   type ReaderTheme,
 } from '../lib/reader-prefs.js';
-
-function splitParagraphs(content: string): string[] {
-  return content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-}
 
 const THEME_OPTIONS: Array<{ value: ReaderTheme; label: string; bg: string; fg: string }> = [
   { value: 'paper', label: '纸白', bg: '#ffffff', fg: '#203630' },
@@ -111,6 +108,7 @@ export function ReaderPage() {
   const [tocFilter, setTocFilter] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [translationOpen, setTranslationOpen] = useState(false);
 
   // In-book search drawer
   const [searchInput, setSearchInput] = useState(highlightQuery);
@@ -282,7 +280,7 @@ export function ReaderPage() {
   useEffect(() => {
     if (!chapter || chapter.index !== activeIndex || !highlightQuery || loadingChapter) return;
     const frame = requestAnimationFrame(() => {
-      article.current?.querySelector('mark')?.scrollIntoView({ block: 'center' });
+      article.current?.querySelector('.matched-paragraph')?.scrollIntoView({ block: 'center' });
     });
     return () => cancelAnimationFrame(frame);
   }, [activeIndex, chapter, highlightQuery, loadingChapter]);
@@ -320,11 +318,12 @@ export function ReaderPage() {
       if (e.key === 'Escape') {
         if (tocOpen) setTocOpen(false);
         else if (searchOpen) setSearchOpen(false);
+        else if (translationOpen) setTranslationOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else setFocused(false);
         return;
       }
-      if (tocOpen || searchOpen || settingsOpen || loadingChapter) return;
+      if (tocOpen || searchOpen || settingsOpen || translationOpen || loadingChapter) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -349,7 +348,7 @@ export function ReaderPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [chapter, tocOpen, searchOpen, settingsOpen, loadingChapter, goToChapter]);
+  }, [chapter, tocOpen, searchOpen, settingsOpen, translationOpen, loadingChapter, goToChapter]);
 
   // Prevent wheel / keyboard scrolling behind the modal panels.
   const drawerOpen = tocOpen || searchOpen;
@@ -395,15 +394,20 @@ export function ReaderPage() {
     return chapters.filter((c) => c.title.toLowerCase().includes(q) || String(c.index + 1) === q);
   }, [chapters, tocFilter]);
 
-  const paragraphs = useMemo(() => {
-    if (!chapter) return [];
-    const lines = splitParagraphs(chapter.content);
-    // Avoid duplicating the chapter title if the first line is identical to chapter.title
-    if (lines.length > 1 && lines[0] === chapter.title.trim()) {
-      return lines.slice(1);
-    }
-    return lines;
-  }, [chapter]);
+  const paragraphs = useMemo(
+    () => chapter ? splitTranslationParagraphs(chapter.content, chapter.title) : [],
+    [chapter],
+  );
+  const translation = useReaderTranslation(
+    !loadingInit && !loadingChapter && !error && chapter && chapter.bookId === id && chapter.index === activeIndex
+      ? chapter
+      : null,
+    translationOpen,
+  );
+
+  // Only continue an active translation when turning pages within the same book.
+  const { setMode } = translation;
+  useEffect(() => { setMode('original'); }, [id, setMode]);
 
   return (
     <div className="reader-shell" data-theme={prefs.theme} data-focus={focused}>
@@ -447,6 +451,7 @@ export function ReaderPage() {
             onClick={(event) => {
               drawerTrigger.current = event.currentTarget;
               setSettingsOpen(false);
+              setTranslationOpen(false);
               setSearchOpen(false);
               setTocOpen((v) => !v);
             }}
@@ -461,6 +466,7 @@ export function ReaderPage() {
             onClick={(event) => {
               drawerTrigger.current = event.currentTarget;
               setSettingsOpen(false);
+              setTranslationOpen(false);
               setTocOpen(false);
               setSearchOpen((v) => !v);
             }}
@@ -470,11 +476,29 @@ export function ReaderPage() {
           </Button>
           <Button
             type="button"
+            aria-expanded={translationOpen}
+            aria-label="阅读翻译"
+            className={`reader-btn ${translationOpen || translation.mode !== 'original' ? 'active' : ''}`}
+            onClick={() => {
+              setTocOpen(false);
+              setSearchOpen(false);
+              setSettingsOpen(false);
+              setTranslationOpen((v) => !v);
+            }}
+          >
+            <Languages size={16} />
+            <span>{translation.mode === 'original' ? '翻译' : translation.mode === 'bilingual' ? '双语' : '译文'}</span>
+            {translation.working && <span role="status">翻译中 {translation.lines?.length ?? 0}/{paragraphs.length}</span>}
+            {translation.error && <AlertCircle size={15} />}
+          </Button>
+          <Button
+            type="button"
             aria-expanded={settingsOpen}
             className={`reader-btn ${settingsOpen ? 'active' : ''}`}
             onClick={() => {
               setTocOpen(false);
               setSearchOpen(false);
+              setTranslationOpen(false);
               setSettingsOpen((v) => !v);
             }}
           >
@@ -483,6 +507,7 @@ export function ReaderPage() {
           </Button>
           <Button type="button" className="reader-btn" onClick={() => {
             setSettingsOpen(false);
+            setTranslationOpen(false);
             setFocused(true);
           }}>
             <Focus size={16} /> 专注阅读
@@ -635,7 +660,16 @@ export function ReaderPage() {
         </div>
       )}
 
-      <main className="reader-stage" inert={drawerOpen} onClick={() => settingsOpen && setSettingsOpen(false)}>
+      {translationOpen && (
+        <TranslationMenu
+          reader={translation}
+          close={() => setTranslationOpen(false)}
+        />
+      )}
+      <main className="reader-stage" inert={drawerOpen} onClick={() => {
+        setSettingsOpen(false);
+        setTranslationOpen(false);
+      }}>
         {loadingInit || loadingChapter ? (
           <div className="empty-state" style={{ color: 'var(--reader-muted)' }}>
             <Loader2 size={24} className="spinner" />
@@ -662,23 +696,27 @@ export function ReaderPage() {
               </div>
             </header>
 
+            {translation.error && (
+              <div className="translation-problem" role="alert">
+                <AlertCircle size={16} />
+                {translation.error}
+                <Button className="reader-btn" onClick={translation.retry}>重试翻译</Button>
+                <Button className="reader-btn" onClick={() => translation.setMode('original')}>查看原文</Button>
+                <Link to="/settings?section=translation">模型设置</Link>
+              </div>
+            )}
             <div
               className="reader-article" ref={article} data-typeface={typeface}
               style={{ fontSize: `${prefs.fontSize}px`, lineHeight: prefs.lineHeight }}
             >
-              {paragraphs.map((para, idx) => (
-                <p key={idx}>
-                  {highlightQuery
-                    ? splitHighlightSegments(para, highlightQuery).map((seg, sIdx) =>
-                        seg.matched ? (
-                          <mark key={sIdx}>{seg.text}</mark>
-                        ) : (
-                          <span key={sIdx}>{seg.text}</span>
-                        ),
-                      )
-                    : para}
-                </p>
-              ))}
+              <ReadingParagraphs
+                paragraphs={paragraphs}
+                mode={translation.mode}
+                lines={translation.lines}
+                query={highlightQuery}
+                target={translation.pair.targetLanguage}
+                failed={Boolean(translation.error)}
+              />
             </div>
 
             <nav className="reader-footer-nav" aria-label="章节切换">
@@ -698,6 +736,7 @@ export function ReaderPage() {
                 onClick={(event) => {
                   drawerTrigger.current = event.currentTarget;
                   setSettingsOpen(false);
+                  setTranslationOpen(false);
                   setTocOpen(true);
                 }}
               >

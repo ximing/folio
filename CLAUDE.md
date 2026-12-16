@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22.15+ LTS，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
+Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22.19+ LTS，全 ESM（相对导入必须带 `.js` 后缀，tsconfig NodeNext 风格，新文件保持一致）。
 
 ### 子系统与包结构
 
@@ -37,6 +37,7 @@ pnpm install
 
 pnpm --filter @folio/dto build
 pnpm --filter @folio/source-engine build
+pnpm --filter @folio/api-client build
 pnpm dev                                         # server :3026 + web :5197
 pnpm dev:worker                                  # 书源同步 worker
 pnpm typecheck                                   # 全仓库 tsc

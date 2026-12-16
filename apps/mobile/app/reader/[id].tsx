@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from 'expo-router';
-import { RequireAuth } from '../../src/components/RequireAuth';
-import { ReaderScreen } from '../../src/features/reader/ReaderScreen';
+import { RequireAuth } from '../../src/components/RequireAuth.js';
+import { ReaderScreen } from '../../src/features/reader/ReaderScreen.js';
 
 function pickSingleParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -25,6 +25,7 @@ export default function ReaderRoute() {
   return (
     <RequireAuth>
       <ReaderScreen
+        key={bookId}
         bookId={bookId}
         initialChapterIndex={initialChapterIndex}
         initialQuery={initialQuery}

@@ -30,6 +30,13 @@ export const users = pgTable('users', {
 export type UserRow = typeof users.$inferSelect;
 export type NewUserRow = typeof users.$inferInsert;
 
+// Encrypted per-account model configuration. Never include it in user/profile responses.
+export const translationSettings = pgTable('user_translation_settings', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  sealed: text('sealed').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const oidcIdentities = pgTable(
   'oidc_identities',
   {

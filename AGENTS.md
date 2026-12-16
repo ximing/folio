@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-Folio 是多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22.15+ LTS，全 ESM（TypeScript 相对导入必须带 `.js` 后缀）。
+Folio 是多用户私有小说书库、在线阅读器、CLI 上传与书源同步平台。pnpm monorepo，Node 22.19+ LTS，全 ESM（TypeScript 相对导入必须带 `.js` 后缀）。
 
 - `apps/server` — Fastify 5、Drizzle ORM、PostgreSQL（端口 `3026`），含独立异步 `worker` 进程（`src/worker.ts`），生产环境同时托管 `apps/web/dist`。
 - `apps/web` — Vite、React 19、React Router 7（开发端口 `5197`，代理 `/api` 与 `/health` 到 `:3026`）。

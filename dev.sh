@@ -134,9 +134,10 @@ fi
 
 kill_existing
 
-echo "构建 @folio/dto 与 @folio/source-engine…"
+echo "构建共享包…"
 pnpm --filter @folio/dto build
 pnpm --filter @folio/source-engine build
+pnpm --filter @folio/api-client build
 
 echo "执行数据库迁移检查…"
 pnpm --filter @folio/server migrate

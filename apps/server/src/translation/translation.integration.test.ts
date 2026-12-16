@@ -1,0 +1,149 @@
+import { DEFAULT_TRANSLATION_SETTINGS, TRANSLATION_SAMPLES } from '@folio/dto';
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
+import { buildApp } from '../app.js';
+import { ingestNormalizedBook } from '../books/books.service.js';
+import { config } from '../config.js';
+import { setDb } from '../db/index.js';
+import { translationSettings } from '../db/schema.js';
+import { closeIsolatedDb, createIsolatedDb, dropIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
+
+const { dispatch } = vi.hoisted(() => ({ dispatch: vi.fn() }));
+vi.mock('undici', async (actual) => ({ ...(await actual<typeof import('undici')>()), fetch: dispatch }));
+
+const endpoint = '/api/me/translation';
+const apiKey = randomBytes(30).toString('hex');
+const options = {
+  ...DEFAULT_TRANSLATION_SETTINGS, model: 'demo', apiKey,
+  providerId: 'custom', baseUrl: 'https://reader.example.org/v1',
+};
+const withoutKey = { ...options, apiKey: undefined };
+const source = ['窗外的雨停了。', '她翻开书的下一页。'];
+const batch = { start: 0, paragraphs: source, sourceLanguage: 'zh', targetLanguage: 'en' };
+
+describe.runIf(inject('isolatedDb').available)('private chapter translations', () => {
+  const original = { ...config };
+  let db: IsolatedDb;
+  let app: FastifyInstance;
+  let first: { headers: { authorization: string }; id: string };
+  let second: typeof first;
+  let url: string;
+  let bookId: string;
+
+  async function account() {
+    const reply = await app.inject({
+      url: '/api/auth/register', method: 'POST',
+      payload: { email: randomUUID() + '@example.org', password: randomUUID() },
+    });
+    expect(reply.statusCode).toBe(201);
+    const { accessToken, user } = reply.json();
+    return { headers: { authorization: 'Bearer ' + accessToken }, id: user.id as string };
+  }
+
+  beforeAll(async () => {
+    db = await createIsolatedDb('folio_translation');
+    config.DATA_DIR = await mkdtemp(join(tmpdir(), 'folio-translation-'));
+    config.BOOK_STORAGE_DRIVER = 'local';
+    config.TRANSLATION_ENCRYPTION_KEY = randomBytes(32).toString('hex');
+    app = await buildApp({ db: db.db });
+    first = await account();
+    second = await account();
+    const book = await ingestNormalizedBook({
+      userId: first.id, title: '春雨', utf8Content: ['第一章 初见', ...source].join('\n\n'),
+    });
+    bookId = book.id;
+    url = '/api/books/' + bookId + '/chapters/0/translate';
+    dispatch.mockImplementation(async (_url: URL, init: RequestInit) => {
+      const messages = JSON.parse(String(init.body)).messages;
+      const lines: {id: number; text: string}[] = JSON.parse(messages[1].content);
+      const translations = lines.reverse().map(({id, text}) => ({id, text: 'translated ' + text}));
+      return Response.json({ choices: [{ finish_reason: 'stop', message: {
+        role: 'assistant', content: JSON.stringify({ translations }),
+      } }] });
+    });
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    setDb(null);
+    if (config.DATA_DIR !== original.DATA_DIR) await rm(config.DATA_DIR, { recursive: true, force: true });
+    Object.assign(config, original);
+    config.TRANSLATION_ENCRYPTION_KEY = original.TRANSLATION_ENCRYPTION_KEY;
+    await closeIsolatedDb(db);
+    await dropIsolatedDb(db.schemaName);
+  });
+
+  const save = (user: typeof first, payload = options) =>
+    app.inject({ url: endpoint, method: 'PUT', headers: user.headers, payload });
+  const post = (user: typeof first, payload = batch) =>
+    app.inject({ url, method: 'POST', headers: user.headers, payload });
+
+  it('requires authentication and keeps test calls separate from saved credentials', async () => {
+    expect((await app.inject({ url: endpoint })).statusCode).toBe(401);
+    expect((await post(first)).statusCode).toBe(409);
+    const test = await app.inject({ url: endpoint + '/test', method: 'POST', headers: first.headers, payload: options });
+    expect(test.json()).toEqual({ translation: 'translated ' + TRANSLATION_SAMPLES.zh });
+    expect((await app.inject({url: endpoint, headers: first.headers})).json()).toBeNull();
+  });
+
+  it('encrypts configuration, never returns the key, and requires a new key on provider changes', async () => {
+    const saved = await save(first);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({ apiKeySet: true, model: 'demo' });
+    expect(saved.body).not.toContain(apiKey);
+    const [row] = await db.db.select().from(translationSettings).where(eq(translationSettings.userId, first.id));
+    expect(row!.sealed).not.toContain(apiKey);
+    expect(row!.sealed).not.toContain(options.baseUrl);
+    const get = await app.inject({url: endpoint, headers: first.headers});
+    expect(get.json()).toEqual(saved.json());
+    expect((await app.inject({url: endpoint, headers: second.headers})).json()).toBeNull();
+    const write = (payload: object) => app.inject({ url: endpoint, method: 'PUT', headers: first.headers, payload });
+    expect((await write({ ...withoutKey, model: 'other' })).statusCode).toBe(200);
+    expect((await write({ ...withoutKey, baseUrl: 'https://other.example.org' })).statusCode).toBe(400);
+    expect((await write({ ...options, parameters: { apiKey } })).body).not.toContain(apiKey);
+    expect((await write({ ...options, parameters: { fetch: 'anything' } })).statusCode).toBe(400);
+    expect((await write({ ...options, targetLanguage: 'zh' })).statusCode).toBe(400);
+    expect((await write({ ...options, baseUrl: 'https://127.0.0.1' })).statusCode).toBe(400);
+  });
+
+  it('matches the owned revision, orders paragraphs, caches successful calls and separates languages', async () => {
+    await save(first);
+    await save(second);
+    dispatch.mockClear();
+    expect((await post(second)).statusCode).toBe(404);
+    expect((await post(first, { ...batch, paragraphs: ['无关内容'] })).statusCode).toBe(409);
+    expect((await post(first, { ...batch, targetLanguage: 'zh' })).statusCode).toBe(400);
+    expect(dispatch).not.toHaveBeenCalled();
+    const replies = await Promise.all([post(first), post(first)]);
+    for (const reply of replies) {
+      expect(reply.statusCode).toBe(200);
+      expect(reply.json()).toEqual({ translations: source.map(line => 'translated ' + line) });
+    }
+    await post(first);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await post(first, { ...batch, targetLanguage: 'fr' });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await save(first, { ...options, model: 'new-model' });
+    await post(first);
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    await ingestNormalizedBook({ userId: first.id, existingBookId: bookId,
+      utf8Content: '第一章 初见\n\n这次是新的内容。' });
+    expect((await post(first)).statusCode).toBe(409);
+    expect(dispatch).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a ciphertext moved to another account, and lets users remove configuration', async () => {
+    await save(first);
+    await save(second);
+    const [row] = await db.db.select().from(translationSettings).where(eq(translationSettings.userId, first.id));
+    await db.db.update(translationSettings).set({ sealed: row!.sealed }).where(eq(translationSettings.userId, second.id));
+    expect((await app.inject({url: endpoint, headers: second.headers})).statusCode).toBe(503);
+    expect((await app.inject({url: endpoint, method: 'DELETE', headers: first.headers})).statusCode).toBe(204);
+    expect((await app.inject({url: endpoint, headers: first.headers})).json()).toBeNull();
+  });
+});

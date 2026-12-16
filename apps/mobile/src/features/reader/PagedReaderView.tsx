@@ -14,6 +14,7 @@ import type { ChapterDetail } from '@folio/dto';
 import { computeReadingPercent } from '../../lib/format.js';
 import type { ReaderPrefs } from '../../lib/reader-prefs.js';
 import { useReaderTheme } from '../../theme/use-theme.js';
+import type { ReadingParagraph } from './reading-paragraphs.js';
 import { HighlightedText } from './HighlightedText.js';
 import {
   getChapterTitleMetrics,
@@ -22,6 +23,7 @@ import {
   PAGE_VERTICAL_PADDING,
   pageIndexToScrollRatio,
   paginateChapter,
+  reflowPageIndex,
   scrollRatioToPageIndex,
   type ReaderPageData,
 } from './paginator.js';
@@ -34,6 +36,7 @@ function formatClock(date = new Date()): string {
 
 export interface PagedReaderViewProps {
   chapter: ChapterDetail;
+  paragraphs: readonly ReadingParagraph[];
   chaptersCount: number;
   chapterIndex: number;
   prefs: ReaderPrefs;
@@ -48,6 +51,7 @@ export interface PagedReaderViewProps {
 
 export function PagedReaderView({
   chapter,
+  paragraphs,
   chaptersCount,
   chapterIndex,
   prefs,
@@ -67,7 +71,7 @@ export function PagedReaderView({
   const [clock, setClock] = useState(() => formatClock());
 
   const pageIndexRef = useRef(0);
-  const currentRatioRef = useRef(enterAtEnd ? 1 : initialScrollRatio);
+  const previousPages = useRef<ReaderPageData[]>([]);
   const lastChapterIndexRef = useRef<number | null>(null);
   const pressStartRef = useRef({ x: 0, y: 0 });
   const touchStartXRef = useRef(0);
@@ -86,6 +90,7 @@ export function PagedReaderView({
     return paginateChapter({
       chapterTitle: chapter.title,
       content: chapter.content,
+      paragraphs,
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
       fontSize: prefs.fontSize,
@@ -97,6 +102,7 @@ export function PagedReaderView({
   }, [
     chapter.title,
     chapter.content,
+    paragraphs,
     viewport.width,
     viewport.height,
     prefs.fontSize,
@@ -118,19 +124,11 @@ export function PagedReaderView({
     const chapterChanged = lastChapterIndexRef.current !== chapter.index;
     lastChapterIndexRef.current = chapter.index;
 
-    let targetIndex: number;
-    if (chapterChanged) {
-      if (enterAtEnd) {
-        targetIndex = pages.length - 1;
-        currentRatioRef.current = pageIndexToScrollRatio(targetIndex, pages.length);
-      } else {
-        targetIndex = scrollRatioToPageIndex(initialScrollRatio, pages.length);
-        currentRatioRef.current = pageIndexToScrollRatio(targetIndex, pages.length);
-      }
-    } else {
-      targetIndex = scrollRatioToPageIndex(currentRatioRef.current, pages.length);
-    }
+    const targetIndex = chapterChanged
+      ? scrollRatioToPageIndex(enterAtEnd ? 1 : initialScrollRatio, pages.length)
+      : reflowPageIndex(previousPages.current, pageIndexRef.current, pages);
 
+    previousPages.current = pages;
     pageIndexRef.current = targetIndex;
     setPageIndex(targetIndex);
 
@@ -142,7 +140,7 @@ export function PagedReaderView({
     });
 
     if (chapterChanged && enterAtEnd) {
-      onPageRatioChange(currentRatioRef.current, targetIndex, pages.length);
+      onPageRatioChange(pageIndexToScrollRatio(targetIndex, pages.length), targetIndex, pages.length);
     }
 
     return () => cancelAnimationFrame(frame);
@@ -151,7 +149,7 @@ export function PagedReaderView({
     enterAtEnd,
     initialScrollRatio,
     onPageRatioChange,
-    pages.length,
+    pages,
     viewport.width,
   ]);
 
@@ -170,7 +168,6 @@ export function PagedReaderView({
         pageIndexRef.current = clamped;
         setPageIndex(clamped);
         const ratio = pageIndexToScrollRatio(clamped, pages.length);
-        currentRatioRef.current = ratio;
         onPageRatioChange(ratio, clamped, pages.length);
       }
     },
@@ -334,10 +331,10 @@ export function PagedReaderView({
               <HighlightedText
                 key={`${chapter.index}-${item.pageIndex}-${block.paragraphIndex}-${idx}`}
                 text={block.text}
-                query={highlightQuery}
+                query={block.parallel ? '' : highlightQuery}
                 readerTheme={rt}
                 style={{
-                  color: rt.text,
+                  color: block.parallel ? rt.accent : rt.text,
                   fontSize: prefs.fontSize,
                   lineHeight: lineHeightPx,
                   marginBottom: idx < item.paragraphs.length - 1 ? prefs.paragraphSpacing : 0,

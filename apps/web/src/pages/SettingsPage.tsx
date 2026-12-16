@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   KeyRound,
+  Languages,
   Link as LinkIcon,
   Loader2,
   Lock,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { TranslationSettingsPanel } from '../components/TranslationSettingsPanel.js';
 import { AppShell } from '../components/AppShell.js';
 import { useToast } from '../components/Toast.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -31,7 +33,7 @@ export function SettingsPage() {
   const oidcErrorMessage = getOidcErrorMessage(searchParams.get('oidc_error'));
 
   const requested = searchParams.get('section');
-  const section = requested === 'keys' || requested === 'security'
+  const section = requested === 'keys' || requested === 'security' || requested === 'translation'
     ? requested : oidcErrorMessage ? 'security' : 'profile';
 
   // Profile form
@@ -193,6 +195,9 @@ export function SettingsPage() {
           <Link to="/settings" aria-current={section === 'profile' ? 'page' : undefined}>
             <UserIcon size={17} />个人资料
           </Link>
+          <Link to="?section=translation" aria-current={section === 'translation' ? 'page' : undefined}>
+            <Languages size={17} />阅读翻译
+          </Link>
           <Link to="?section=security" aria-current={section === 'security' ? 'page' : undefined}>
             <ShieldCheck size={17} />登录与安全
           </Link>
@@ -201,6 +206,7 @@ export function SettingsPage() {
           </Link>
         </nav>
         <div className="settings-grid">
+          {section === 'translation' && <TranslationSettingsPanel />}
           {oidcErrorMessage && (
             <div className="alert alert-error">
               <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />

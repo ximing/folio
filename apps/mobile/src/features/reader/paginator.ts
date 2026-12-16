@@ -1,3 +1,6 @@
+import { splitTranslationParagraphs } from '@folio/dto';
+import type { ReadingParagraph } from './reading-paragraphs.js';
+
 export const PAGE_HEADER_HEIGHT = 32;
 export const PAGE_FOOTER_HEIGHT = 32;
 export const PAGE_VERTICAL_PADDING = 12;
@@ -5,6 +8,7 @@ export const PAGE_VERTICAL_PADDING = 12;
 export interface PaginateInput {
   chapterTitle: string;
   content: string;
+  paragraphs?: readonly ReadingParagraph[];
   viewportWidth: number;
   viewportHeight: number;
   fontSize: number;
@@ -16,6 +20,7 @@ export interface PaginateInput {
 
 export interface ReaderPageParagraph {
   paragraphIndex: number;
+  parallel: boolean;
   lines: string[];
   text: string;
   isParagraphStart: boolean;
@@ -55,21 +60,7 @@ export function getChapterTitleMetrics(
   };
 }
 
-export function splitParagraphs(content: string, chapterTitle?: string): string[] {
-  if (!content) return [];
-  const paragraphs = content
-    .split(/\r?\n+/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (chapterTitle && paragraphs.length > 0) {
-    const normTitle = chapterTitle.replace(/\s+/g, '');
-    const normFirst = paragraphs[0].replace(/\s+/g, '');
-    if (normTitle.length > 0 && normFirst === normTitle) {
-      return paragraphs.slice(1);
-    }
-  }
-  return paragraphs;
-}
+export const splitParagraphs = splitTranslationParagraphs;
 
 function isFullWidthCodePoint(cp: number): boolean {
   if (cp === 0x3000) return true; // Ideographic space
@@ -197,7 +188,8 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
       ? titleLines.length * titleMetrics.lineHeight + titleMetrics.marginBottom
       : 0;
 
-  const paragraphs = splitParagraphs(input.content, cleanTitle);
+  const paragraphs: readonly ReadingParagraph[] = input.paragraphs ??
+    splitParagraphs(input.content, cleanTitle).map((text) => ({ text }));
   const pages: ReaderPageData[] = [];
 
   let currentBlocks: ReaderPageParagraph[] = [];
@@ -217,11 +209,10 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
     usedHeight = 0;
   };
 
-  for (let pIdx = 0; pIdx < paragraphs.length; pIdx += 1) {
-    const rawPara = paragraphs[pIdx]!;
+  function appendBlock(rawPara: string, pIdx: number, parallel: boolean) {
     const decorated = indentFirstLine ? `\u3000\u3000${rawPara}` : rawPara;
     const lines = wrapTextToLines(decorated, contentWidth, fontSize);
-    if (lines.length === 0) continue;
+    if (lines.length === 0) return;
 
     let lineCursor = 0;
     while (lineCursor < lines.length) {
@@ -240,7 +231,7 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
         const isStart = lineCursor === 0;
         const isEnd = lineCursor + 1 >= lines.length;
         currentBlocks.push({
-          paragraphIndex: pIdx,
+          paragraphIndex: pIdx, parallel,
           lines: single,
           text: single.join(''),
           isParagraphStart: isStart,
@@ -257,7 +248,7 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
       const isEnd = lineCursor + take >= lines.length;
 
       currentBlocks.push({
-        paragraphIndex: pIdx,
+        paragraphIndex: pIdx, parallel,
         lines: slice,
         text: slice.join(''),
         isParagraphStart: isStart,
@@ -273,6 +264,11 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
     }
   }
 
+  paragraphs.forEach(({ text, parallel }, index) => {
+    appendBlock(text, index, false);
+    if (parallel) appendBlock(parallel, index, true);
+  });
+
   if (pages.length === 0 || currentBlocks.length > 0) {
     flushPage();
   }
@@ -284,6 +280,31 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
   }
 
   return pages;
+}
+
+// Anchor a reflow to the first visible passage, including continuations of long paragraphs.
+export function reflowPageIndex(previous: ReaderPageData[], index: number, next: ReaderPageData[]): number {
+  const start = previous[index]?.paragraphs[0];
+  if (!start || index === 0) return 0;
+  const matches = (block: ReaderPageParagraph) =>
+    block.paragraphIndex === start.paragraphIndex && block.parallel === start.parallel;
+  let before = 0;
+  for (let i = index - 1; i >= 0 && !start.isParagraphStart; i--) {
+    const block = previous[i]?.paragraphs.find(matches);
+    if (!block) break;
+    before += block.text.length;
+  }
+  let fallback = 0;
+  for (const page of next) {
+    for (const block of page.paragraphs) {
+      if (block.paragraphIndex !== start.paragraphIndex) continue;
+      fallback = page.pageIndex;
+      if (!matches(block)) continue;
+      if (block.text.length > before) return page.pageIndex;
+      before -= block.text.length;
+    }
+  }
+  return fallback;
 }
 
 export function pageIndexToScrollRatio(pageIndex: number, totalPages: number): number {
