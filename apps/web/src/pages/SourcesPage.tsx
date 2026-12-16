@@ -197,6 +197,7 @@ export function SourcesPage() {
   const [catalogPausingAll, setCatalogPausingAll] = useState(false);
   const [togglingFeedId, setTogglingFeedId] = useState<string | null>(null);
 
+  const hasEnabledSources = sources.some((source) => source.enabled);
   const searchableEnabledSources = useMemo(
     () => sources.filter((s) => s.enabled && s.searchable),
     [sources],
@@ -576,13 +577,18 @@ export function SourcesPage() {
       {(creating || showCatalog) && (
         <Disclosure
           className="source-notice"
-          summary="书源与免责声明 · 请自行获取合法书源，仅同步有权保存的作品"
+          summary="书源与免责声明 · 本项目不提供书源，请自行获取并配置合法书源"
         >
           <p>
-            Folio 不提供小说资源或第三方站点的访问授权。站点解析规则仅用于识别目录和章节。
+            Folio 不提供小说资源或第三方站点的访问授权。书源由所连接的服务器管理，请仅同步有权保存的作品。
             请遵守来源站点的使用条款，未经授权请勿抓取或传播作品。第三方内容的完整性和可用性可能发生变化。
           </p>
         </Disclosure>
+      )}
+      {(creating || showCatalog) && !sourcesLoading && !sourcesError && !hasEnabledSources && (
+        <div className="alert alert-info" role="status">
+          当前服务器没有启用书源。请联系管理员配置书源，或通过「上传小说」导入自己的 TXT 文件。
+        </div>
       )}
       {showCatalog && (
         <section className="card catalog-card">
@@ -715,7 +721,7 @@ export function SourcesPage() {
                         <Button
                           type="button"
                           className="btn btn-primary btn-sm"
-                          disabled={catalogStarting}
+                          disabled={catalogStarting || !hasEnabledSources}
                           onClick={() => void handleStartCatalogCrawl()}
                         >
                           {catalogStarting ? (
@@ -764,7 +770,9 @@ export function SourcesPage() {
                                 padding: '8px 4px',
                               }}
                             >
-                              尚未启动任何巡航通道，选择巡航层级后点击「开启全站巡航同步」即可开始自动发现与去重入库。
+                              {hasEnabledSources
+                                ? '选择巡航层级，点击「开启全站巡航同步」即可自动发现与去重入库。'
+                                : '配置并启用带巡航通道的书源后，即可开始巡航。'}
                             </div>
                           ) : (
                             catalogSummary.feeds.map((feed) => {
@@ -916,7 +924,7 @@ export function SourcesPage() {
                       <Button
                         type="submit"
                         className="btn btn-primary"
-                        disabled={batchSubmitting || parsedBatchCount === 0}
+                        disabled={!hasEnabledSources || batchSubmitting || parsedBatchCount === 0}
                       >
                         {batchSubmitting ? (
                           <Loader2 size={15} className="spinner" />
@@ -1085,7 +1093,7 @@ export function SourcesPage() {
                       <Button
                         type="submit"
                         className="btn btn-primary"
-                        disabled={directSubmitting || !directUrl.trim()}
+                        disabled={!hasEnabledSources || directSubmitting || !directUrl.trim()}
                       >
                         {directSubmitting ? (
                           <Loader2 size={15} className="spinner" />
@@ -1190,7 +1198,7 @@ export function SourcesPage() {
                               </Button>
                             );
                           })}
-                          {searchableEnabledSources.length === 0 && (
+                          {hasEnabledSources && searchableEnabledSources.length === 0 && (
                             <span style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
                               当前暂无支持在线搜索的已启用书源，可使用「网址导入」。
                             </span>

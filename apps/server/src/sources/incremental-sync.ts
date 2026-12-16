@@ -16,25 +16,26 @@ function titleKey(title: string, source: SourceRule): string {
   return [...normalized.trim()].slice(0, 255).join('').normalize('NFKC').replace(/\s+/g, '');
 }
 
-// Only biquge365 abbreviates TOC titles at exactly 18 characters. Build
-// prefix counts once per immutable TOC so ambiguous abbreviations fail closed.
-const prefixes = new WeakMap<BookTocResult, Map<string, number>>();
+// Count ambiguous prefixes once per immutable TOC and configured prefix length.
+const prefixes = new WeakMap<BookTocResult, { length: number; counts: Map<string, number> }>();
 
 function matchesTitle(toc: BookTocResult, index: number, title: string, source: SourceRule) {
   const key = titleKey(toc.chapters[index]!.title, source);
   const full = titleKey(title, source);
   if (full === key) return true;
-  if (source.id !== 'biquge365' || [...key].length !== 18 || !full.startsWith(key)) return false;
-  let counts = prefixes.get(toc);
-  if (!counts) {
-    counts = new Map();
+  const length = source.toc.titlePrefixLength;
+  if (!length || [...key].length !== length || !full.startsWith(key)) return false;
+  let cached = prefixes.get(toc);
+  if (cached?.length !== length) {
+    const counts = new Map<string, number>();
     for (const ch of toc.chapters) {
-      const prefix = [...titleKey(ch.title, source)].slice(0, 18).join('');
+      const prefix = [...titleKey(ch.title, source)].slice(0, length).join('');
       counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
     }
-    prefixes.set(toc, counts);
+    cached = { length, counts };
+    prefixes.set(toc, cached);
   }
-  return counts.get(key) === 1;
+  return cached.counts.get(key) === 1;
 }
 
 export function matchesCheckpoint(

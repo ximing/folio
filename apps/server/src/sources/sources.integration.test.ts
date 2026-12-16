@@ -1,3 +1,4 @@
+import { fixtureDir, installTestSources } from '../testkit/sources.js';
 import type {
   Book,
   BookDetail,
@@ -56,11 +57,11 @@ const runDb = isoCtx.available ? describe : describe.skip;
 
 describe('sources service helpers (unit)', () => {
   it('parses comma-separated and array source filters and forwards options to searchSourcesFn', async () => {
-    expect(parseSourceIdsFilter('bqg-info, d8zw , bqg-info')).toEqual(['bqg-info', 'd8zw']);
-    expect(parseSourceIdsFilter(['bqg-info', 'd8zw,biquge365'])).toEqual([
-      'bqg-info',
-      'd8zw',
-      'biquge365',
+    expect(parseSourceIdsFilter('alpha, gamma , alpha')).toEqual(['alpha', 'gamma']);
+    expect(parseSourceIdsFilter(['alpha', 'gamma,beta'])).toEqual([
+      'alpha',
+      'gamma',
+      'beta',
     ]);
     expect(parseSourceIdsFilter('   ')).toBeUndefined();
 
@@ -69,12 +70,13 @@ describe('sources service helpers (unit)', () => {
     const res = await searchAcrossSources(
       {
         keyword: '诡秘之主',
-        sources: 'bqg-info,d8zw',
+        sources: 'alpha,gamma',
         timeout: 5,
         retries: 1,
         budget: 10,
       },
       {
+        customSourcesDir: fixtureDir,
         searchSourcesFn: async (_rules, keyword, opts) => {
           capturedKeyword = keyword;
           capturedSourceIds = opts?.sourceIds;
@@ -82,11 +84,11 @@ describe('sources service helpers (unit)', () => {
             keyword,
             results: [
               {
-                sourceId: 'bqg-info',
-                sourceName: '笔趣阁info',
+                sourceId: 'alpha',
+                sourceName: '甲站',
                 title: '诡秘之主',
                 author: '爱潜水的乌贼',
-                url: 'https://www.bqg.info/book/123/',
+                url: 'https://www.alpha.test/book/123/',
               },
             ],
             errors: [],
@@ -96,12 +98,12 @@ describe('sources service helpers (unit)', () => {
     );
 
     expect(capturedKeyword).toBe('诡秘之主');
-    expect(capturedSourceIds).toEqual(['bqg-info', 'd8zw']);
+    expect(capturedSourceIds).toEqual(['alpha', 'gamma']);
     expect(res.results).toHaveLength(1);
     expect(res.results[0]?.title).toBe('诡秘之主');
 
     await expect(
-      searchAcrossSources({ keyword: '诡秘之主', sources: 'shuhaige' }),
+      searchAcrossSources({ keyword: '诡秘之主', sources: 'eta' }, { customSourcesDir: fixtureDir }),
     ).rejects.toMatchObject({ code: 'SOURCE_NOT_SEARCHABLE' });
   });
 });
@@ -121,6 +123,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     tempDataDir = await mkdtemp(path.join(os.tmpdir(), 'folio-sources-test-'));
     prevDataDir = config.DATA_DIR;
     (config as { DATA_DIR: string }).DATA_DIR = tempDataDir;
+    await installTestSources(tempDataDir);
 
     app = await buildApp({ db: iso.db });
 
@@ -149,7 +152,23 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     await closeIsolatedDb(iso);
   });
 
-  it('lists 12 builtin sources (7 enabled) and loads custom rules from DATA_DIR/sources', async () => {
+  it('returns an empty source list on a fresh installation', async () => {
+    const original = config.DATA_DIR;
+    config.DATA_DIR = path.join(tempDataDir, 'unconfigured');
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/sources',
+        headers: { authorization: `Bearer ${tokenA}` },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ items: [] });
+    } finally {
+      config.DATA_DIR = original;
+    }
+  });
+
+  it('lists only configured sources and discovers additional rules from DATA_DIR/sources', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/sources',
@@ -157,11 +176,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     });
     expect(res.statusCode).toBe(200);
     const body = res.json<{ items: SourceInfo[] }>();
-    expect(body.items).toHaveLength(12);
+    expect(body.items).toHaveLength(7);
     expect(body.items.filter((s) => s.enabled)).toHaveLength(7);
-    expect(body.items.every((s) => s.builtin)).toBe(true);
-    expect(body.items.some((s) => s.id === 'bqg-info')).toBe(true);
-    expect(body.items.find((s) => s.id === 'shuhaige')?.searchable).toBe(false);
+    expect(body.items.every((s) => !s.builtin)).toBe(true);
+    expect(body.items.some((s) => s.id === 'alpha')).toBe(true);
+    expect(body.items.find((s) => s.id === 'eta')?.searchable).toBe(false);
 
     // Adding a custom JSON rule under DATA_DIR/sources/*.json should be discovered automatically
     const customDir = path.join(tempDataDir, 'sources');
@@ -194,7 +213,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     });
     expect(resWithCustom.statusCode).toBe(200);
     const itemsWithCustom = resWithCustom.json<{ items: SourceInfo[] }>().items;
-    expect(itemsWithCustom).toHaveLength(13);
+    expect(itemsWithCustom).toHaveLength(8);
     const custom = itemsWithCustom.find((s) => s.id === 'custom-demo');
     expect(custom).toBeDefined();
     expect(custom?.builtin).toBe(false);
@@ -224,27 +243,27 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
         sourceId: 'non-existent-source',
-        url: 'https://www.bqg.info/book/999/',
+        url: 'https://www.alpha.test/book/999/',
       },
     });
     expect(badSourceIdRes.statusCode).toBe(400);
     expect(badSourceIdRes.json<{ error: { code: string } }>().error.code).toBe('SOURCE_NOT_FOUND');
 
-    // 2. Create valid pending sync job (auto-matched to bqg-info)
+    // 2. Create valid pending sync job (auto-matched to alpha)
     const createRes = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/1001/',
+        url: 'https://www.alpha.test/book/1001/',
         tags: ['玄幻', '追更'],
       },
     });
     expect(createRes.statusCode).toBe(201);
     const job1 = createRes.json<SyncJob>();
     expect(job1.status).toBe('pending');
-    expect(job1.sourceId).toBe('bqg-info');
-    expect(job1.sourceName).toBe('笔趣阁info');
+    expect(job1.sourceId).toBe('alpha');
+    expect(job1.sourceName).toBe('甲站');
     expect(job1.userId).toBe(userAId);
     expect(job1.bookId).toBeNull();
     expect(job1.tags).toEqual(['玄幻', '追更']);
@@ -256,7 +275,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/1001/',
+        url: 'https://www.alpha.test/book/1001/',
       },
     });
     expect(dupCreateRes.statusCode).toBe(201);
@@ -293,8 +312,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       bookUrl: string,
       options?: DownloadBookOptions,
     ): Promise<DownloadBookResult> => {
-      expect(source.id).toBe('bqg-info');
-      expect(bookUrl).toBe('https://www.bqg.info/book/1001/');
+      expect(source.id).toBe('alpha');
+      expect(bookUrl).toBe('https://www.alpha.test/book/1001/');
 
       await options?.onProgress?.({
         totalChapters: 0,
@@ -406,10 +425,10 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(syncedBook.serialStatus).toBe('ongoing');
     expect(syncedBook.missingChapterCount).toBe(0);
     expect(syncedBook.tags.sort()).toEqual(['玄幻', '追更'].sort());
-    expect(syncedBook.sourceId).toBe('bqg-info');
-    expect(syncedBook.sourceUrl).toBe('https://www.bqg.info/book/1001/');
+    expect(syncedBook.sourceId).toBe('alpha');
+    expect(syncedBook.sourceUrl).toBe('https://www.alpha.test/book/1001/');
     expect(syncedBook.sources).toHaveLength(1);
-    expect(syncedBook.sources[0]?.sourceUrl).toBe('https://www.bqg.info/book/1001/');
+    expect(syncedBook.sources[0]?.sourceUrl).toBe('https://www.alpha.test/book/1001/');
     expect(syncedBook.sources[0]?.isPrimary).toBe(true);
     expect(syncedBook.lastSyncedAt).toBeTruthy();
 
@@ -445,7 +464,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenB}` },
       payload: {
-        url: 'https://www.bqg.info/book/1001/',
+        url: 'https://www.alpha.test/book/1001/',
         bookId: syncedBookId,
       },
     });
@@ -457,7 +476,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/1001/',
+        url: 'https://www.alpha.test/book/1001/',
         bookId: syncedBookId,
       },
     });
@@ -529,7 +548,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/2002/',
+        url: 'https://www.alpha.test/book/2002/',
       },
     });
     expect(pendingCancelCreate.statusCode).toBe(201);
@@ -554,7 +573,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/3003/',
+        url: 'https://www.alpha.test/book/3003/',
       },
     });
     const runningJob = runningCancelCreate.json<SyncJob>();
@@ -609,7 +628,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/4004/',
+        url: 'https://www.alpha.test/book/4004/',
         maxRetries: 1,
       },
     });
@@ -657,7 +676,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/5005/',
+        url: 'https://www.alpha.test/book/5005/',
         maxRetries: 1,
       },
     });
@@ -741,12 +760,12 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       '',
     ].join('\n');
 
-    // Seed original book from bqg-info (2 chapters)
+    // Seed original book from alpha (2 chapters)
     const j1Res = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/dedup-1/' },
+      payload: { url: 'https://www.alpha.test/book/dedup-1/' },
     });
     expect(j1Res.statusCode).toBe(201);
 
@@ -769,13 +788,13 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(p1?.status).toBe('completed');
     const origBookId = p1!.bookId!;
 
-    // 1) skip_existing from alternate source d8zw skips BEFORE download and records book_sources link
+    // 1) skip_existing from alternate source gamma skips BEFORE download and records book_sources link
     const skipRes = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.d8zw.com/1/1001/',
+        url: 'https://www.gamma.test/1/1001/',
         duplicatePolicy: 'skip_existing',
       },
     });
@@ -791,11 +810,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         rawCategory: '玄幻',
         serialStatus: 'ongoing',
         coverUrl: null,
-        tocUrl: 'https://www.d8zw.com/1/1001/index_1.html',
+        tocUrl: 'https://www.gamma.test/1/1001/index_1.html',
         chapters: [
-          { title: '第一章 觉醒', url: 'https://www.d8zw.com/1/1001/1.html' },
-          { title: '第二章 试炼', url: 'https://www.d8zw.com/1/1001/2.html' },
-          { title: '第三章 进阶', url: 'https://www.d8zw.com/1/1001/3.html' },
+          { title: '第一章 觉醒', url: 'https://www.gamma.test/1/1001/1.html' },
+          { title: '第二章 试炼', url: 'https://www.gamma.test/1/1001/2.html' },
+          { title: '第三章 进阶', url: 'https://www.gamma.test/1/1001/3.html' },
         ],
       }),
       downloadBookFn: async () => {
@@ -808,7 +827,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(pSkip?.bookId).toBe(origBookId);
     expect(pSkip?.skippedReason).toContain('跨源去重跳过');
 
-    // Verify book_sources now has BOTH bqg-info (primary) and d8zw (alternate)
+    // Verify book_sources now has BOTH alpha (primary) and gamma (alternate)
     const detailAfterSkip = (
       await app.inject({
         method: 'GET',
@@ -817,8 +836,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       })
     ).json<BookDetail>();
     expect(detailAfterSkip.sources).toHaveLength(2);
-    expect(detailAfterSkip.sources.find((s) => s.sourceId === 'bqg-info')?.isPrimary).toBe(true);
-    expect(detailAfterSkip.sources.find((s) => s.sourceId === 'd8zw')?.isPrimary).toBe(false);
+    expect(detailAfterSkip.sources.find((s) => s.sourceId === 'alpha')?.isPrimary).toBe(true);
+    expect(detailAfterSkip.sources.find((s) => s.sourceId === 'gamma')?.isPrimary).toBe(false);
 
     // 2) upgrade_if_better with fewer/equal chapters (2 <= 2) skips
     await app.inject({
@@ -826,7 +845,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.xbiquge.info/2/2002/',
+        url: 'https://www.delta.test/2/2002/',
         duplicatePolicy: 'upgrade_if_better',
       },
     });
@@ -839,10 +858,10 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         rawCategory: null,
         serialStatus: 'ongoing',
         coverUrl: null,
-        tocUrl: 'https://www.xbiquge.info/2/2002/index_1.html',
+        tocUrl: 'https://www.delta.test/2/2002/index_1.html',
         chapters: [
-          { title: '第一章 觉醒', url: 'https://www.xbiquge.info/2/2002/1.html' },
-          { title: '第二章 试炼', url: 'https://www.xbiquge.info/2/2002/2.html' },
+          { title: '第一章 觉醒', url: 'https://www.delta.test/2/2002/1.html' },
+          { title: '第二章 试炼', url: 'https://www.delta.test/2/2002/2.html' },
         ],
       }),
       downloadBookFn: async () => {
@@ -858,7 +877,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.d8zw.com/1/1001/',
+        url: 'https://www.gamma.test/1/1001/',
         duplicatePolicy: 'upgrade_if_better',
       },
     });
@@ -872,11 +891,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         rawCategory: '玄幻',
         serialStatus: 'completed',
         coverUrl: null,
-        tocUrl: 'https://www.d8zw.com/1/1001/index_1.html',
+        tocUrl: 'https://www.gamma.test/1/1001/index_1.html',
         chapters: [
-          { title: '第一章 觉醒', url: 'https://www.d8zw.com/1/1001/1.html' },
-          { title: '第二章 试炼', url: 'https://www.d8zw.com/1/1001/2.html' },
-          { title: '第三章 进阶', url: 'https://www.d8zw.com/1/1001/3.html' },
+          { title: '第一章 觉醒', url: 'https://www.gamma.test/1/1001/1.html' },
+          { title: '第二章 试炼', url: 'https://www.gamma.test/1/1001/2.html' },
+          { title: '第三章 进阶', url: 'https://www.gamma.test/1/1001/3.html' },
         ],
       }),
       downloadBookFn: async () => ({
@@ -905,8 +924,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       })
     ).json<BookDetail>();
     expect(detailAfterUpgrade.chapterCount).toBe(3);
-    expect(detailAfterUpgrade.sources.find((s) => s.sourceId === 'd8zw')?.isPrimary).toBe(true);
-    expect(detailAfterUpgrade.sources.find((s) => s.sourceId === 'bqg-info')?.isPrimary).toBe(false);
+    expect(detailAfterUpgrade.sources.find((s) => s.sourceId === 'gamma')?.isPrimary).toBe(true);
+    expect(detailAfterUpgrade.sources.find((s) => s.sourceId === 'alpha')?.isPrimary).toBe(false);
 
     // 4) keep_both creates a brand-new book copy even with identical content
     await app.inject({
@@ -914,7 +933,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.fsshu.com/biquge/9_9001/',
+        url: 'https://www.epsilon.test/alpha/9_9001/',
         duplicatePolicy: 'keep_both',
       },
     });
@@ -939,37 +958,37 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(pKeep?.bookId).not.toBe(origBookId);
   });
 
-  it('enforces capacity-aware per-group concurrency (maxConcurrentJobs=2 for bqg-info, 1 for d8zw-mirror)', async () => {
-    // Queue 3 jobs on bqg-info (maxConcurrentJobs=2) and 2 jobs on d8zw (d8zw-mirror maxConcurrentJobs=1)
+  it('enforces capacity-aware per-group concurrency (maxConcurrentJobs=2 for alpha, 1 for gamma-mirror)', async () => {
+    // Queue 3 jobs on alpha (maxConcurrentJobs=2) and 2 jobs on gamma (gamma-mirror maxConcurrentJobs=1)
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/conc-1/' },
+      payload: { url: 'https://www.alpha.test/book/conc-1/' },
     });
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/conc-2/' },
+      payload: { url: 'https://www.alpha.test/book/conc-2/' },
     });
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/conc-3/' },
+      payload: { url: 'https://www.alpha.test/book/conc-3/' },
     });
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.d8zw.com/5/5001/' },
+      payload: { url: 'https://www.gamma.test/5/5001/' },
     });
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.d8zw.com/5/5002/' },
+      payload: { url: 'https://www.gamma.test/5/5002/' },
     });
 
     const activeBySource = new Map<string, number>();
@@ -1014,8 +1033,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     };
 
     // Launch 4 concurrent slots:
-    // - bqg-info allows 2 simultaneous jobs (blocks the 3rd)
-    // - d8zw (d8zw-mirror) allows 1 simultaneous job (blocks the 2nd)
+    // - alpha allows 2 simultaneous jobs (blocks the 3rd)
+    // - gamma (gamma-mirror) allows 1 simultaneous job (blocks the 2nd)
     // - 4th slot gets null because both groups are at capacity!
     const slots = await Promise.all(Array.from({ length: 4 }, async () => {
       const result = await processOneSyncJob({ downloadBookFn: slowDownload });
@@ -1026,21 +1045,21 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     const finishedBatch = slots.filter(Boolean);
     expect(finishedBatch).toHaveLength(3);
     expect(maxTotal).toBe(3);
-    expect(maxBySource.get('bqg-info')).toBe(2);
-    expect(maxBySource.get('d8zw')).toBe(1);
+    expect(maxBySource.get('alpha')).toBe(2);
+    expect(maxBySource.get('gamma')).toBe(1);
 
-    // Remaining bqg-info#3 and d8zw#2 can now run concurrently
+    // Remaining alpha#3 and gamma#2 can now run concurrently
     const [r5, r6] = await Promise.all([
       processOneSyncJob({ downloadBookFn: slowDownload }),
       processOneSyncJob({ downloadBookFn: slowDownload }),
     ]);
-    expect([r5?.sourceId, r6?.sourceId].sort()).toEqual(['bqg-info', 'd8zw']);
+    expect([r5?.sourceId, r6?.sourceId].sort()).toEqual(['alpha', 'gamma']);
     expect(r5?.status).toBe('completed');
     expect(r6?.status).toBe('completed');
   });
 
   it('compares the whole TOC, fetches only appended chapters and preserves old bytes on failure', async () => {
-    const url = 'https://www.bqg.info/book/refresh-1234/';
+    const url = 'https://www.alpha.test/book/refresh-1234/';
     const title = '增量追更测试';
     const meta = { title, author: '张三', description: '', category: null, rawCategory: null,
       serialStatus: 'ongoing' as const, coverUrl: null };
@@ -1134,7 +1153,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/checkpoint-1/' },
+      payload: { url: 'https://www.alpha.test/book/checkpoint-1/' },
     });
     const job = createRes.json<SyncJob>();
 
@@ -1145,7 +1164,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         await options?.onChapterResult?.({
           index: 0,
           title: '第一章 断点',
-          url: 'https://www.bqg.info/book/checkpoint-1/1.html',
+          url: 'https://www.alpha.test/book/checkpoint-1/1.html',
           content: '第一章正文已经落盘缓存。',
           status: 'fetched',
         });
@@ -1170,7 +1189,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         const ch1: DownloadedChapter = {
           index: 1,
           title: '第二章 续传',
-          url: 'https://www.bqg.info/book/checkpoint-1/2.html',
+          url: 'https://www.alpha.test/book/checkpoint-1/2.html',
           content: '第二章正文在重启后继续完成。',
           status: 'fetched',
         };
@@ -1204,7 +1223,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/partial-1/' },
+      payload: { url: 'https://www.alpha.test/book/partial-1/' },
     });
     const job = createRes.json<SyncJob>();
 
@@ -1221,14 +1240,14 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     const ch0: DownloadedChapter = {
       index: 0,
       title: '第一章 正常',
-      url: 'https://www.bqg.info/book/partial-1/0.html',
+      url: 'https://www.alpha.test/book/partial-1/0.html',
       content: '秋风吹过长街，少年收起折扇步入茶楼，静听众人议论江湖旧事。',
       status: 'fetched',
     };
     const ch1Failed: DownloadedChapter = {
       index: 1,
       title: '第二章 缺章',
-      url: 'https://www.bqg.info/book/partial-1/1.html',
+      url: 'https://www.alpha.test/book/partial-1/1.html',
       content: '',
       status: 'failed',
       error: 'HTTP 502 Bad Gateway',
@@ -1236,7 +1255,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     const ch2: DownloadedChapter = {
       index: 2,
       title: '第三章 正常',
-      url: 'https://www.bqg.info/book/partial-1/2.html',
+      url: 'https://www.alpha.test/book/partial-1/2.html',
       content: '夜色渐深，城外竹林中剑光一闪，黑衣来客终于显露身形。',
       status: 'fetched',
     };
@@ -1321,7 +1340,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         const ch1Fixed: DownloadedChapter = {
           index: 1,
           title: '第二章 缺章',
-          url: 'https://www.bqg.info/book/partial-1/1.html',
+          url: 'https://www.alpha.test/book/partial-1/1.html',
           content: '茶楼掌柜取出泛黄的密信，上面赫然记着三十年前的秘辛。',
           status: 'fetched',
         };
@@ -1384,7 +1403,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         duplicatePolicy: 'upgrade_if_better',
         tags: ['书单'],
         items: [
-          { url: 'https://www.shuhaige.net/12345/', title: '书海阁直链' },
+          { url: 'https://www.eta.test/12345/', title: '庚站直链' },
           { title: '凡人修仙传', author: '忘语' },
           { title: '完全不存在的神秘孤本', author: '无名氏' },
         ],
@@ -1396,11 +1415,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
               keyword,
               results: [
                 {
-                  sourceId: 'bqg-info',
-                  sourceName: '笔趣阁info',
+                  sourceId: 'alpha',
+                  sourceName: '甲站',
                   title: '凡人修仙传',
                   author: '忘语',
-                  url: 'https://www.bqg.info/book/fanren-1/',
+                  url: 'https://www.alpha.test/book/fanren-1/',
                 },
               ],
               errors: [],
@@ -1416,8 +1435,8 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(batch.queuedCount).toBe(2);
     expect(batch.pendingCount).toBe(2);
     expect(batch.jobs).toHaveLength(2);
-    expect(batch.jobs[0]?.sourceId).toBe('shuhaige');
-    expect(batch.jobs[1]?.sourceId).toBe('bqg-info');
+    expect(batch.jobs[0]?.sourceId).toBe('eta');
+    expect(batch.jobs[1]?.sourceId).toBe('alpha');
     expect(batch.unresolvedItems).toHaveLength(1);
     expect(batch.unresolvedItems[0]?.title).toBe('完全不存在的神秘孤本');
 
@@ -1453,7 +1472,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       payload: {
         name: '直链批次',
         items: [
-          { url: 'https://www.suduguu.com/book/8888/' },
+          { url: 'https://www.zeta.test/book/8888/' },
           { url: 'https://unsupported.example.net/book/9/', title: '未知站点书' },
         ],
       },
@@ -1480,7 +1499,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/cat-lock-1/' },
+      payload: { url: 'https://www.alpha.test/book/cat-lock-1/' },
     });
 
     const p1 = await processOneSyncJob({
@@ -1519,7 +1538,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/cat-lock-1/', bookId },
+      payload: { url: 'https://www.alpha.test/book/cat-lock-1/', bookId },
     });
     await processOneSyncJob({
       downloadBookFn: async () => ({
@@ -1553,7 +1572,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.shuhaige.net/99999/' },
+      payload: { url: 'https://www.eta.test/99999/' },
     });
     const pUncat = await processOneSyncJob({
       downloadBookFn: async () => ({
@@ -1613,7 +1632,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.d8zw.com/77/7701/',
+        url: 'https://www.gamma.test/77/7701/',
         maxRetries: 2,
       },
     });
@@ -1629,7 +1648,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     const beforeMs = Date.now();
     const deferred = await processOneSyncJob({
       fetchBookTocFn: async () => {
-        throw new SourceCircuitOpenError('d8zw-mirror', 120_000);
+        throw new SourceCircuitOpenError('gamma-mirror', 120_000);
       },
     });
     expect(deferred).not.toBeNull();
@@ -1637,7 +1656,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(deferred?.status).toBe('pending');
     expect(deferred?.attemptCount).toBe(2);
     expect(deferred?.errorCode).toBe('rate_limited');
-    expect(deferred?.errorMessage).toContain('d8zw-mirror');
+    expect(deferred?.errorMessage).toContain('gamma-mirror');
     expect(deferred?.nextRetryAt).toBeTruthy();
     expect(new Date(deferred!.nextRetryAt!).getTime()).toBeGreaterThanOrEqual(beforeMs + 115_000);
 
@@ -1648,51 +1667,51 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       headers: { authorization: `Bearer ${tokenA}` },
     });
 
-    // 2) Mirror rateLimitGroup (d8zw + xbiquge-info + fsshu -> d8zw-mirror):
-    //    While d8zw is running, claimNextPendingSyncJob must skip xbiquge-info & fsshu and claim bqg-info instead
+    // 2) Mirror rateLimitGroup (gamma + delta + epsilon -> gamma-mirror):
+    //    While gamma is running, claimNextPendingSyncJob must skip delta & epsilon and claim alpha instead
     const d8Create = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.d8zw.com/88/8801/' },
+      payload: { url: 'https://www.gamma.test/88/8801/' },
     });
-    const xbqgCreate = await app.inject({
+    const xalphaCreate = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.xbiquge.info/88/8802/' },
+      payload: { url: 'https://www.delta.test/88/8802/' },
     });
-    const fsshuCreate = await app.inject({
+    const epsilonCreate = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.fsshu.com/biquge/88_8803/' },
+      payload: { url: 'https://www.epsilon.test/alpha/88_8803/' },
     });
-    const bqgCreate = await app.inject({
+    const alphaCreate = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.bqg.info/book/8804/' },
+      payload: { url: 'https://www.alpha.test/book/8804/' },
     });
 
     const d8Job = d8Create.json<SyncJob>();
-    const xbqgJob = xbqgCreate.json<SyncJob>();
-    const fsshuJob = fsshuCreate.json<SyncJob>();
-    const bqgJob = bqgCreate.json<SyncJob>();
+    const xalphaJob = xalphaCreate.json<SyncJob>();
+    const epsilonJob = epsilonCreate.json<SyncJob>();
+    const alphaJob = alphaCreate.json<SyncJob>();
 
-    // Claim #1 gets d8zw
+    // Claim #1 gets gamma
     const claimed1 = await claimNextPendingSyncJob();
     expect(claimed1?.id).toBe(d8Job.id);
 
-    // Claim #2 must skip sibling mirrors xbiquge-info & fsshu and claim bqg-info
+    // Claim #2 must skip sibling mirrors delta & epsilon and claim alpha
     const claimed2 = await claimNextPendingSyncJob();
-    expect(claimed2?.id).toBe(bqgJob.id);
+    expect(claimed2?.id).toBe(alphaJob.id);
 
-    // Claim #3 gets null while d8zw (in d8zw-mirror) is still running
+    // Claim #3 gets null while gamma (in gamma-mirror) is still running
     const claimed3 = await claimNextPendingSyncJob();
     expect(claimed3).toBeNull();
 
-    // Mark d8zw and bqg-info completed, then trip d8zw-mirror circuit breaker
+    // Mark gamma and alpha completed, then trip gamma-mirror circuit breaker
     await iso.db
       .update(syncJobs)
       .set({ status: 'completed', finishedAt: new Date() })
@@ -1700,9 +1719,9 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     await iso.db
       .update(syncJobs)
       .set({ status: 'completed', finishedAt: new Date() })
-      .where(eq(syncJobs.id, bqgJob.id));
+      .where(eq(syncJobs.id, alphaJob.id));
 
-    const mirrorLimiter = getSourceLimiter('d8zw-mirror', {
+    const mirrorLimiter = getSourceLimiter('gamma-mirror', {
       circuitThreshold: 2,
       circuitCooldownMs: 60_000,
     });
@@ -1710,23 +1729,23 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     mirrorLimiter.recordFailure({ backoff: true });
     expect(mirrorLimiter.isCircuitOpen()).toBe(true);
 
-    // With d8zw-mirror circuit open, neither xbiquge-info nor fsshu may be claimed
+    // With gamma-mirror circuit open, neither delta nor epsilon may be claimed
     expect(await claimNextPendingSyncJob()).toBeNull();
 
-    // Once circuit resets, xbiquge-info becomes claimable again
+    // Once circuit resets, delta becomes claimable again
     resetSourceLimiters();
     const claimedAfterReset = await claimNextPendingSyncJob();
-    expect(claimedAfterReset?.id).toBe(xbqgJob.id);
+    expect(claimedAfterReset?.id).toBe(xalphaJob.id);
 
     // Clean up remaining test jobs
     await iso.db
       .update(syncJobs)
       .set({ status: 'cancelled', finishedAt: new Date() })
-      .where(eq(syncJobs.id, xbqgJob.id));
+      .where(eq(syncJobs.id, xalphaJob.id));
     await iso.db
       .update(syncJobs)
       .set({ status: 'cancelled', finishedAt: new Date() })
-      .where(eq(syncJobs.id, fsshuJob.id));
+      .where(eq(syncJobs.id, epsilonJob.id));
   });
 
   it('backfills missing category and serialStatus on existing book when TOC pre-check skips duplicate', async () => {
@@ -1735,7 +1754,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.shuhaige.net/77777/' },
+      payload: { url: 'https://www.eta.test/77777/' },
     });
     const seed = await processOneSyncJob({
       downloadBookFn: async () => ({
@@ -1756,13 +1775,13 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     expect(seed?.status).toBe('completed');
     const bookId = seed!.bookId!;
 
-    // Queue duplicate from bqg-info with same chapter count -> TOC pre-check skips, but backfills category & serialStatus
+    // Queue duplicate from alpha with same chapter count -> TOC pre-check skips, but backfills category & serialStatus
     await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/backfill-77777/',
+        url: 'https://www.alpha.test/book/backfill-77777/',
         duplicatePolicy: 'upgrade_if_better',
       },
     });
@@ -1775,10 +1794,10 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
         rawCategory: '修真小说',
         serialStatus: 'completed',
         coverUrl: null,
-        tocUrl: 'https://www.bqg.info/book/backfill-77777/',
+        tocUrl: 'https://www.alpha.test/book/backfill-77777/',
         chapters: [
-          { title: '第一章 起', url: 'https://www.bqg.info/book/backfill-77777/1.html' },
-          { title: '第二章 承', url: 'https://www.bqg.info/book/backfill-77777/2.html' },
+          { title: '第一章 起', url: 'https://www.alpha.test/book/backfill-77777/1.html' },
+          { title: '第二章 承', url: 'https://www.alpha.test/book/backfill-77777/2.html' },
         ],
       }),
       downloadBookFn: async () => {
@@ -1804,21 +1823,21 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { url: 'https://www.suduguu.com/book/authoritative-999/' },
+      payload: { url: 'https://www.zeta.test/book/authoritative-999/' },
     });
 
     const syncedChapters: DownloadedChapter[] = [
       {
         index: 0,
         title: '第1章 真章一',
-        url: 'https://www.suduguu.com/book/authoritative-999/1.html',
+        url: 'https://www.zeta.test/book/authoritative-999/1.html',
         content: '正文里夹杂着：\n\n第一章 故事会\n\n第二章 幻影分章\n\n依然属于第一章。',
         status: 'fetched',
       },
       {
         index: 1,
         title: '第2章 真章二',
-        url: 'https://www.suduguu.com/book/authoritative-999/2.html',
+        url: 'https://www.zeta.test/book/authoritative-999/2.html',
         content: '第二章真正内容。',
         status: 'fetched',
       },
@@ -1873,7 +1892,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/autopatch-1/',
+        url: 'https://www.alpha.test/book/autopatch-1/',
         maxRetries: 1,
       },
     });
@@ -1884,14 +1903,14 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       {
         index: 0,
         title: '第一章 已成功',
-        url: 'https://www.bqg.info/book/autopatch-1/1.html',
+        url: 'https://www.alpha.test/book/autopatch-1/1.html',
         content: '第一章正文内容。',
         status: 'fetched',
       },
       {
         index: 1,
         title: '第二章 暂时失败',
-        url: 'https://www.bqg.info/book/autopatch-1/2.html',
+        url: 'https://www.alpha.test/book/autopatch-1/2.html',
         content: '',
         status: 'failed',
         error: 'HTTP 502',
@@ -1960,7 +1979,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       {
         index: 1,
         title: '第二章 补全成功',
-        url: 'https://www.bqg.info/book/autopatch-1/2.html',
+        url: 'https://www.alpha.test/book/autopatch-1/2.html',
         content: '第二章已补抓成功。',
         status: 'fetched',
       },
@@ -2015,7 +2034,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/autopatch-exhausted/',
+        url: 'https://www.alpha.test/book/autopatch-exhausted/',
         maxRetries: 0,
       },
     });
@@ -2050,15 +2069,15 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
     const normTitle = normalizeBookTitle(title);
     const normAuthor = normalizeBookAuthor(author);
 
-    // Seed multi-source catalog_entries: bqg-info says 历史军事 (w=1), shuhaige & suduguu say 玄幻奇幻 (w=2 each)
+    // Seed multi-source catalog_entries: alpha says 历史军事 (w=1), eta & zeta say 玄幻奇幻 (w=2 each)
     await iso.db.insert(catalogEntries).values([
       {
         userId: userAId,
-        sourceId: 'bqg-info',
-        sourceName: '笔趣阁info',
+        sourceId: 'alpha',
+        sourceName: '甲站',
         feedKey: 'rank',
         tier: 1,
-        sourceUrl: 'https://www.bqg.info/book/taihuang-consensus/',
+        sourceUrl: 'https://www.alpha.test/book/taihuang-consensus/',
         title,
         author,
         normTitle,
@@ -2070,11 +2089,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       },
       {
         userId: userAId,
-        sourceId: 'shuhaige',
-        sourceName: '书海阁',
+        sourceId: 'eta',
+        sourceName: '庚站',
         feedKey: 'rank',
         tier: 1,
-        sourceUrl: 'https://www.shuhaige.net/taihuang-consensus/',
+        sourceUrl: 'https://www.eta.test/taihuang-consensus/',
         title,
         author,
         normTitle,
@@ -2086,11 +2105,11 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       },
       {
         userId: userAId,
-        sourceId: 'suduguu',
-        sourceName: '速读谷',
-        feedKey: 'wanjie',
+        sourceId: 'zeta',
+        sourceName: '己站',
+        feedKey: 'finished',
         tier: 1,
-        sourceUrl: 'https://www.suduguu.com/book/taihuang-consensus/',
+        sourceUrl: 'https://www.zeta.test/book/taihuang-consensus/',
         title,
         author,
         normTitle,
@@ -2102,14 +2121,14 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       },
     ]);
 
-    // Enqueue sync job from bqg-info WITH job.category = '历史军事' (as catalog crawler does)
+    // Enqueue sync job from alpha WITH job.category = '历史军事' (as catalog crawler does)
     const createRes = await app.inject({
       method: 'POST',
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        sourceId: 'bqg-info',
-        url: 'https://www.bqg.info/book/taihuang-consensus/',
+        sourceId: 'alpha',
+        url: 'https://www.alpha.test/book/taihuang-consensus/',
         title,
         author,
         category: '历史军事',
@@ -2121,7 +2140,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       {
         index: 0,
         title: '第一章 太荒鼎',
-        url: 'https://www.bqg.info/book/taihuang-consensus/1.html',
+        url: 'https://www.alpha.test/book/taihuang-consensus/1.html',
         content: '太荒世界灵气充沛，柳无邪开启吞天神鼎。',
         status: 'fetched',
       },
@@ -2186,7 +2205,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/perm-only-holes/',
+        url: 'https://www.alpha.test/book/perm-only-holes/',
         maxRetries: 3,
       },
     });
@@ -2197,14 +2216,14 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       {
         index: 0,
         title: '第一章 正常',
-        url: 'https://www.bqg.info/book/perm-only-holes/1.html',
+        url: 'https://www.alpha.test/book/perm-only-holes/1.html',
         content: '第一章正常内容。',
         status: 'fetched',
       },
       {
         index: 1,
         title: '第二章 永久缺失',
-        url: 'https://www.bqg.info/book/perm-only-holes/2.html',
+        url: 'https://www.alpha.test/book/perm-only-holes/2.html',
         content: '',
         status: 'failed',
         error: 'Chapter missing (章节内容缺失或章节不存在)',
@@ -2254,7 +2273,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/mixed-perm-transient/',
+        url: 'https://www.alpha.test/book/mixed-perm-transient/',
         maxRetries: 3,
       },
     });
@@ -2265,14 +2284,14 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       {
         index: 0,
         title: '第1章 正常',
-        url: 'https://www.bqg.info/book/mixed-perm-transient/1.html',
+        url: 'https://www.alpha.test/book/mixed-perm-transient/1.html',
         content: '正常章节内容。',
         status: 'fetched',
       },
       ...Array.from({ length: 25 }, (_, i): DownloadedChapter => ({
         index: i + 1,
         title: `第${i + 2}章 永久缺失`,
-        url: `https://www.bqg.info/book/mixed-perm-transient/${i + 2}.html`,
+        url: `https://www.alpha.test/book/mixed-perm-transient/${i + 2}.html`,
         content: '',
         status: 'failed',
         error: 'Chapter missing (章节内容缺失或章节不存在)',
@@ -2281,7 +2300,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       ...Array.from({ length: 5 }, (_, i): DownloadedChapter => ({
         index: 26 + i,
         title: `第${27 + i}章 临时超时`,
-        url: `https://www.bqg.info/book/mixed-perm-transient/${27 + i}.html`,
+        url: `https://www.alpha.test/book/mixed-perm-transient/${27 + i}.html`,
         content: '',
         status: 'failed',
         error: 'Request timeout after 8000ms',
@@ -2392,7 +2411,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
       url: '/api/sources/sync-jobs',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        url: 'https://www.bqg.info/book/all-missing-abort/',
+        url: 'https://www.alpha.test/book/all-missing-abort/',
         maxRetries: 3,
       },
     });
@@ -2400,7 +2419,7 @@ runDb('Book sources API, sync jobs CRUD, isolation & async worker (real PG)', ()
 
     const abortMissingResult = await processOneSyncJob({
       downloadBookFn: async () => {
-        throw new ChapterMissingError('笔趣阁info: aborted after 150 consecutive missing chapters');
+        throw new ChapterMissingError('甲站: aborted after 150 consecutive missing chapters');
       },
     });
     expect(abortMissingResult?.status).toBe('failed');

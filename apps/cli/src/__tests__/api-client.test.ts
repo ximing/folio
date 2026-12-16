@@ -254,8 +254,8 @@ describe('FolioApiClient', () => {
       keyword: '诡秘',
       results: [
         {
-          sourceId: 'biquge',
-          sourceName: '笔趣阁',
+          sourceId: 'alpha',
+          sourceName: '甲站',
           title: '诡秘之主',
           author: '爱潜水的乌贼',
           url: 'https://source.example.com/book/1',
@@ -268,8 +268,8 @@ describe('FolioApiClient', () => {
       id: '33333333-3333-4333-8333-333333333333',
       userId: '11111111-1111-4111-8111-111111111111',
       bookId: null,
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
+      sourceId: 'alpha',
+      sourceName: '甲站',
       sourceUrl: 'https://source.example.com/book/1',
       title: '诡秘之主',
       author: '爱潜水的乌贼',
@@ -299,16 +299,16 @@ describe('FolioApiClient', () => {
       fetchImpl: fetchMock,
     });
 
-    const searched = await client.searchSources('诡秘', { sources: ['biquge', 'qidian'] });
+    const searched = await client.searchSources('诡秘', { sources: ['alpha', 'beta'] });
     expect(searched).toEqual(searchPayload);
     const searchUrl = new URL(String(fetchMock.mock.calls[0]![0]));
     expect(searchUrl.pathname).toBe('/api/sources/search');
     expect(searchUrl.searchParams.get('keyword')).toBe('诡秘');
-    expect(searchUrl.searchParams.getAll('sources')).toEqual(['biquge', 'qidian']);
+    expect(searchUrl.searchParams.getAll('sources')).toEqual(['alpha', 'beta']);
 
     const created = await client.createSyncJob({
       url: 'https://source.example.com/book/1',
-      sourceId: 'biquge',
+      sourceId: 'alpha',
       tags: ['fantasy'],
     });
     expect(created.status).toBe('pending');
@@ -328,8 +328,8 @@ describe('FolioApiClient', () => {
       userId: '11111111-1111-4111-8111-111111111111',
       bookId: '22222222-2222-4222-8222-222222222222',
       batchId: '66666666-6666-4666-8666-666666666666',
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
+      sourceId: 'alpha',
+      sourceName: '甲站',
       sourceUrl: 'https://source.example.com/book/1',
       title: '诡秘之主',
       author: '爱潜水的乌贼',
@@ -436,9 +436,9 @@ describe('FolioApiClient', () => {
 
   it('supports catalog feeds, summary, crawl start/pause/update, and catalog entries API methods', async () => {
     const sampleFeed = {
-      key: 'biquge:top-completed',
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
+      key: 'alpha:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
       label: '热门完本榜',
       tier: 1 as const,
       startUrl: 'https://source.example.com/top/completed',
@@ -449,9 +449,9 @@ describe('FolioApiClient', () => {
     const sampleState = {
       id: '77777777-7777-4777-8777-777777777777',
       userId: '11111111-1111-4111-8111-111111111111',
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
-      feedKey: 'biquge:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      feedKey: 'alpha:top-completed',
       label: '热门完本榜',
       tier: 1,
       startUrl: 'https://source.example.com/top/completed',
@@ -485,9 +485,9 @@ describe('FolioApiClient', () => {
 
     const sampleEntry = {
       id: 42,
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
-      feedKey: 'biquge:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      feedKey: 'alpha:top-completed',
       tier: 1,
       sourceUrl: 'https://source.example.com/book/42',
       title: '凡人修仙传',
@@ -539,7 +539,7 @@ describe('FolioApiClient', () => {
 
     const started = await client.startCatalogCrawls({
       maxTier: 3,
-      sourceIds: ['biquge'],
+      sourceIds: ['alpha'],
       autoEnqueue: false,
     });
     expect(started.activeFeeds).toBe(1);
@@ -547,7 +547,7 @@ describe('FolioApiClient', () => {
     expect(fetchMock.mock.calls[2]![1]?.method).toBe('POST');
     expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
       maxTier: 3,
-      sourceIds: ['biquge'],
+      sourceIds: ['alpha'],
       autoEnqueue: false,
     });
 
@@ -576,7 +576,7 @@ describe('FolioApiClient', () => {
 
     const entries = await client.listCatalogEntries({
       q: '凡人',
-      sourceId: 'biquge',
+      sourceId: 'alpha',
       category: '仙侠修真',
       status: 'synced',
       page: 1,
@@ -587,7 +587,7 @@ describe('FolioApiClient', () => {
     const entriesUrl = new URL(String(fetchMock.mock.calls[5]![0]));
     expect(entriesUrl.pathname).toBe('/api/sources/catalog/entries');
     expect(entriesUrl.searchParams.get('q')).toBe('凡人');
-    expect(entriesUrl.searchParams.get('sourceId')).toBe('biquge');
+    expect(entriesUrl.searchParams.get('sourceId')).toBe('alpha');
     expect(entriesUrl.searchParams.get('category')).toBe('仙侠修真');
     expect(entriesUrl.searchParams.get('status')).toBe('synced');
     expect(entriesUrl.searchParams.get('page')).toBe('1');
@@ -598,9 +598,9 @@ describe('FolioApiClient', () => {
     const activeFeed = {
       id: '77777777-7777-4777-8777-777777777777',
       userId: '11111111-1111-4111-8111-111111111111',
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
-      feedKey: 'biquge:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      feedKey: 'alpha:top-completed',
       label: '热门完本榜',
       tier: 1,
       startUrl: 'https://source.example.com/top/completed',
@@ -659,9 +659,9 @@ describe('FolioApiClient', () => {
     expect(statusText).toContain('synced=55, queued=20, duplicate_skipped=18');
     expect(statusText).toContain('3.00 GB');
     expect(statusText).toContain('[DISK SAFETY PAUSED]');
-    expect(statusText).toContain('[T1] [active] 笔趣阁 / 热门完本榜 — 4 pages, 160 entries');
+    expect(statusText).toContain('[T1] [active] 甲站 / 热门完本榜 — 4 pages, 160 entries');
 
-    // 2. start --tier 3 --source biquge,qidian --no-auto-enqueue
+    // 2. start --tier 3 --source alpha,beta --no-auto-enqueue
     const startOut: string[] = [];
     await runCli(
       [
@@ -672,7 +672,7 @@ describe('FolioApiClient', () => {
         '--tier',
         '3',
         '--source',
-        'biquge,qidian',
+        'alpha,beta',
         '--no-auto-enqueue',
       ],
       {
@@ -684,7 +684,7 @@ describe('FolioApiClient', () => {
     expect(startOut.join('\n')).toContain('Catalog crawl started (maxTier=3, autoEnqueue=false).');
     expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
       maxTier: 3,
-      sourceIds: ['biquge', 'qidian'],
+      sourceIds: ['alpha', 'beta'],
       autoEnqueue: false,
     });
 

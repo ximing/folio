@@ -4,11 +4,11 @@ import {
 } from '@folio/source-engine';
 import type { BookRow, SyncJobChapterFailureRow } from '../db/schema.js';
 import { fetchRepairs, matchRepairs, originalTitles } from './repair-fetch.js';
-import { loadAvailableSources } from './sources.service.js';
+import { testSources } from '../testkit/sources.js';
 
-const rules = loadAvailableSources();
-const primary = rules.find(s => s.id === 'bqg-info')!;
-const alternate = rules.find(s => s.id === 'biquge365')!;
+const rules = testSources;
+const primary = rules.find(s => s.id === 'alpha')!;
+const alternate = rules.find(s => s.id === 'beta')!;
 const names = ['第1章 到来', '第2章 初见', '第3章 登山', '第4章 下山'];
 function toc(rule: SourceRule, titles = names): BookTocResult {
   return {

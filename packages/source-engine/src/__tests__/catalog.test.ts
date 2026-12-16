@@ -12,18 +12,15 @@ import { parseCatalogPage } from '../parse.js';
 import {
   catalogFeedRuleSchema,
   getSourceById,
-  loadSources,
   type SourceRule,
 } from '../rules.js';
+import { testSources } from './fixtures.js';
 
-const builtinSources = loadSources();
-const suduguu = getSourceById(builtinSources, 'suduguu')!;
-const shuhaige = getSourceById(builtinSources, 'shuhaige')!;
-const bqg = getSourceById(builtinSources, 'bqg-info')!;
-const biquge365 = getSourceById(builtinSources, 'biquge365')!;
-const d8zw = getSourceById(builtinSources, 'd8zw')!;
-const xbiqugeInfo = getSourceById(builtinSources, 'xbiquge-info')!;
-const fsshu = getSourceById(builtinSources, 'fsshu')!;
+const zeta = getSourceById(testSources, 'zeta')!;
+const eta = getSourceById(testSources, 'eta')!;
+const alpha = getSourceById(testSources, 'alpha')!;
+const beta = getSourceById(testSources, 'beta')!;
+const gamma = getSourceById(testSources, 'gamma')!;
 
 function htmlResponse(html: string, status = 200) {
   return {
@@ -42,8 +39,8 @@ function getFeed(source: SourceRule, key: string) {
 }
 
 describe('catalog rules & DTOs', () => {
-  it('configures valid catalog feeds for all 7 enabled builtin sources', () => {
-    const enabled = builtinSources.filter((s) => s.enabled);
+  it('configures valid catalog feeds for all 7 enabled simulated sources', () => {
+    const enabled = testSources.filter((s) => s.enabled);
     expect(enabled).toHaveLength(7);
 
     for (const source of enabled) {
@@ -72,38 +69,12 @@ describe('catalog rules & DTOs', () => {
       }
     }
 
-    expect(bqg.catalogs?.length).toBe(3);
-    expect(biquge365.catalogs?.length).toBe(9);
-    expect(d8zw.catalogs?.length).toBe(2);
-    expect(xbiqugeInfo.catalogs?.length).toBe(2);
-    expect(fsshu.catalogs?.length).toBe(2);
-    expect(suduguu.catalogs?.length).toBe(2);
-    expect(shuhaige.catalogs?.length).toBe(11);
-
-    // biquge365 sort-* feeds must use /sort/<id>_1/ URLs and never have full-1..full-7
-    const b365SortFeeds = biquge365.catalogs!.filter((f) => f.key.startsWith('sort-'));
-    expect(b365SortFeeds).toHaveLength(8);
-    for (const feed of b365SortFeeds) {
-      expect(feed.url).toMatch(/\/sort\/\d+_1\/$/);
-      expect(feed.next).toBe('.page a');
-      expect(feed.nextText).toBe('下页');
-    }
-    expect(biquge365.catalogs!.some((f) => /^full-\d+$/.test(f.key))).toBe(false);
-    const b365Full = getFeed(biquge365, 'full');
-    expect(b365Full.tier).toBe(3);
-    expect(b365Full.defaultCategory).toBeUndefined();
-    expect(b365Full.defaultStatus).toBe('完结');
-    expect(b365Full.maxPages).toBe(8);
-
-    // Mirror sources must always use active+li pagination, never »
-    for (const mirror of [d8zw, xbiqugeInfo, fsshu]) {
-      for (const feed of mirror.catalogs!) {
-        expect(feed.next).toBe(
-          'ul.pagination li.page-item.active + li.page-item > a.page-link',
-        );
-        expect(feed.nextText).toBeUndefined();
-      }
-    }
+    const full = getFeed(beta, 'full');
+    expect(full.tier).toBe(3);
+    expect(full.defaultStatus).toBe('完结');
+    expect(full.maxPages).toBe(8);
+    expect(getFeed(beta, 'sort-1').nextText).toBe('下页');
+    expect(getFeed(gamma, 'top').nextText).toBeUndefined();
   });
 
   it('parses catalog DTO input defaults properly', () => {
@@ -123,12 +94,12 @@ describe('catalog rules & DTOs', () => {
 });
 
 describe('parseCatalogPage', () => {
-  it('parses suduguu catalog list, cleans author, deduplicates URLs, and finds 下一页', () => {
-    const feed = getFeed(suduguu, 'wanjie');
+  it('parses zeta catalog list, cleans author, deduplicates URLs, and finds 下一页', () => {
+    const feed = getFeed(zeta, 'finished');
     const html = `
       <div class="container">
         <div class="item">
-          <div class="itemtxt">
+          <div class="summary">
             <h3><a href="/book/1001/">凡人修仙传</a></h3>
             <p><span>已完结</span><span>仙侠修真</span></p>
             <p><a href="/author/wangyu/">作者：忘语</a></p>
@@ -136,14 +107,14 @@ describe('parseCatalogPage', () => {
           </div>
         </div>
         <div class="item">
-          <div class="itemtxt">
+          <div class="summary">
             <h3><a href="/book/1001/">凡人修仙传</a></h3>
             <p><span>已完结</span><span>仙侠修真</span></p>
             <p><a href="/author/wangyu/">作者：忘语</a></p>
           </div>
         </div>
         <div class="item">
-          <div class="itemtxt">
+          <div class="summary">
             <h3><a href="/book/1002/">诡秘之主</a></h3>
             <p><span>完本</span><span>玄幻</span></p>
             <p><a href="/author/cuttlefish/">爱潜水的乌贼</a></p>
@@ -152,27 +123,27 @@ describe('parseCatalogPage', () => {
         </div>
       </div>
       <div class="page">
-        <a href="/wanjie/1.html">上一页</a>
-        <a href="/wanjie/2.html">下一页</a>
+        <a href="/finished/1.html">上一页</a>
+        <a href="/finished/2.html">下一页</a>
       </div>
     `;
 
     const parsed = parseCatalogPage(
       html,
-      'https://www.suduguu.com/wanjie/',
+      'https://www.zeta.test/finished/',
       feed,
-      suduguu,
+      zeta,
     );
 
     expect(parsed.items).toHaveLength(2);
     expect(parsed.items[0]).toEqual({
-      sourceId: 'suduguu',
-      sourceName: '速读谷',
-      feedKey: 'wanjie',
+      sourceId: 'zeta',
+      sourceName: '己站',
+      feedKey: 'finished',
       tier: 1,
       title: '凡人修仙传',
       author: '忘语',
-      url: 'https://www.suduguu.com/book/1001/',
+      url: 'https://www.zeta.test/book/1001/',
       normTitle: '凡人修仙传',
       normAuthor: '忘语',
       rawCategory: '仙侠修真',
@@ -184,13 +155,13 @@ describe('parseCatalogPage', () => {
     expect(parsed.items[1].title).toBe('诡秘之主');
     expect(parsed.items[1].category).toBe('玄幻奇幻');
     expect(parsed.items[1].serialStatus).toBe('completed');
-    expect(parsed.nextPageUrl).toBe('https://www.suduguu.com/wanjie/2.html');
+    expect(parsed.nextPageUrl).toBe('https://www.zeta.test/finished/2.html');
   });
 
-  it('parses shuhaige rank list (skipping header li) and shuku completed dl list', () => {
-    const rankFeed = getFeed(shuhaige, 'allvisit');
+  it('parses eta rank list (skipping header li) and shuku completed dl list', () => {
+    const rankFeed = getFeed(eta, 'popular');
     const rankHtml = `
-      <div class="novelslist2">
+      <div class="shelf">
         <ul>
           <li><span class="s1">类别</span><span class="s2">书名</span><span class="s3">最新</span><span class="s4">作者</span><span class="s6">状态</span></li>
           <li>
@@ -202,63 +173,63 @@ describe('parseCatalogPage', () => {
           </li>
         </ul>
       </div>
-      <div id="pagelink">
-        <a href="/allvisit/1.html">1</a>
-        <a href="/allvisit/2.html">下一页</a>
+      <div id="links">
+        <a href="/popular/1.html">1</a>
+        <a href="/popular/2.html">下一页</a>
       </div>
     `;
 
     const rankParsed = parseCatalogPage(
       rankHtml,
-      'https://www.shuhaige.net/allvisit/',
+      'https://www.eta.test/popular/',
       rankFeed,
-      shuhaige,
+      eta,
     );
     expect(rankParsed.items).toHaveLength(1);
     expect(rankParsed.items[0]).toMatchObject({
-      sourceId: 'shuhaige',
-      feedKey: 'allvisit',
+      sourceId: 'eta',
+      feedKey: 'popular',
       tier: 1,
       title: '宿命之环',
       author: '爱潜水的乌贼',
-      url: 'https://www.shuhaige.net/12345/',
+      url: 'https://www.eta.test/12345/',
       rawCategory: '玄幻小说',
       category: '玄幻奇幻',
       rawStatus: '连载中',
       serialStatus: 'ongoing',
       latestChapter: '第1180章 终局',
     });
-    expect(rankParsed.nextPageUrl).toBe('https://www.shuhaige.net/allvisit/2.html');
+    expect(rankParsed.nextPageUrl).toBe('https://www.eta.test/popular/2.html');
 
-    const shukuFeed = getFeed(shuhaige, 'shuku-xuanhuan');
+    const shukuFeed = getFeed(eta, 'fiction');
     const shukuHtml = `
-      <div class="novelslist2">
+      <div class="shelf">
         <dl>
           <dt><a href="/88888/"><img src="/cover.jpg" /></a></dt>
           <dd><h3><a href="/88888/">斗破苍穹</a></h3></dd>
-          <dd class="book_other">作者：<span>天蚕土豆</span>状态：<span>完结</span></dd>
-          <dd class="book_des">简介文本</dd>
-          <dd class="book_other">最新：<a href="/88888/1648.html">大结局</a></dd>
+          <dd class="details">作者：<span>天蚕土豆</span>状态：<span>完结</span></dd>
+          <dd class="blurb">简介文本</dd>
+          <dd class="details">最新：<a href="/88888/1648.html">大结局</a></dd>
         </dl>
       </div>
-      <div id="pagelink">
-        <a href="/shuku/allvisit_1_2_2.html">下一页</a>
+      <div id="links">
+        <a href="/shuku/popular_1_2_2.html">下一页</a>
       </div>
     `;
 
     const shukuParsed = parseCatalogPage(
       shukuHtml,
-      'https://www.shuhaige.net/shuku/allvisit_1_2_1.html',
+      'https://www.eta.test/shuku/popular_1_2_1.html',
       shukuFeed,
-      shuhaige,
+      eta,
     );
     expect(shukuParsed.items).toHaveLength(1);
     expect(shukuParsed.items[0]).toMatchObject({
-      feedKey: 'shuku-xuanhuan',
+      feedKey: 'fiction',
       tier: 2,
       title: '斗破苍穹',
       author: '天蚕土豆',
-      url: 'https://www.shuhaige.net/88888/',
+      url: 'https://www.eta.test/88888/',
       rawCategory: '玄幻奇幻',
       category: '玄幻奇幻',
       rawStatus: '完结',
@@ -266,12 +237,12 @@ describe('parseCatalogPage', () => {
       latestChapter: '大结局',
     });
     expect(shukuParsed.nextPageUrl).toBe(
-      'https://www.shuhaige.net/shuku/allvisit_1_2_2.html',
+      'https://www.eta.test/shuku/popular_1_2_2.html',
     );
   });
 
-  it('parses bqg-info table with @title anti-truncation and fallback to text', () => {
-    const feed = getFeed(bqg, 'quanben');
+  it('parses alpha table with @title anti-truncation and fallback to text', () => {
+    const feed = getFeed(alpha, 'complete');
     const html = `
       <table class="table">
         <tbody>
@@ -298,23 +269,23 @@ describe('parseCatalogPage', () => {
           </tr>
         </tbody>
       </table>
-      <div id="pagelink">
-        <a href="/quanben/sort/1.html">&lt;&lt;</a>
-        <a href="/quanben/sort/2.html">&gt;&gt;</a>
+      <div id="links">
+        <a href="/complete/sort/1.html">&lt;&lt;</a>
+        <a href="/complete/sort/2.html">&gt;&gt;</a>
       </div>
     `;
 
     const parsed = parseCatalogPage(
       html,
-      'https://www.bqg.info/quanben/sort/',
+      'https://www.alpha.test/complete/sort/',
       feed,
-      bqg,
+      alpha,
     );
     expect(parsed.items).toHaveLength(2);
     expect(parsed.items[0]).toMatchObject({
       title: '重回1988从倒卖国库券开始发家致富',
       author: '老司机',
-      url: 'https://www.bqg.info/book/555/',
+      url: 'https://www.alpha.test/book/555/',
       category: '都市现实',
       serialStatus: 'completed',
       latestChapter: '第800章 完结感言',
@@ -322,26 +293,26 @@ describe('parseCatalogPage', () => {
     expect(parsed.items[1]).toMatchObject({
       title: '三体',
       author: '刘慈欣',
-      url: 'https://www.bqg.info/book/556/',
+      url: 'https://www.alpha.test/book/556/',
       category: '科幻未来',
       serialStatus: 'completed',
     });
-    expect(parsed.nextPageUrl).toBe('https://www.bqg.info/quanben/sort/2.html');
+    expect(parsed.nextPageUrl).toBe('https://www.alpha.test/complete/sort/2.html');
   });
 
-  it('parses biquge365 with @title + nameClean and 下页 pagination', () => {
-    const fullFeed = getFeed(biquge365, 'full');
+  it('parses beta with @title + nameClean and 下页 pagination', () => {
+    const fullFeed = getFeed(beta, 'full');
     const html = `
-      <ul class="gengxin">
+      <ul class="entries">
         <li>
           <span class="name"><a href="/book/49611/" title="《完美世界》文章列表">完美世界...</a></span>
-          <span class="jie"><a href="/book/49611/2015.html">第2015章 独断万古</a></span>
-          <span class="zuo">辰东</span>
+          <span class="latest"><a href="/book/49611/2015.html">第2015章 独断万古</a></span>
+          <span class="writer">辰东</span>
         </li>
         <li>
           <span class="name"><a href="/book/49612/">遮天</a></span>
-          <span class="jie"><a href="/book/49612/1822.html">终章</a></span>
-          <span class="zuo">辰东</span>
+          <span class="latest"><a href="/book/49612/1822.html">终章</a></span>
+          <span class="writer">辰东</span>
         </li>
       </ul>
       <div class="page">
@@ -352,37 +323,37 @@ describe('parseCatalogPage', () => {
 
     const fullParsed = parseCatalogPage(
       html,
-      'https://www.biquge365.net/full/',
+      'https://www.beta.test/full/',
       fullFeed,
-      biquge365,
+      beta,
     );
     expect(fullParsed.items).toHaveLength(2);
     expect(fullParsed.items[0]).toMatchObject({
       title: '完美世界',
       normTitle: '完美世界',
       author: '辰东',
-      url: 'https://www.biquge365.net/book/49611/',
+      url: 'https://www.beta.test/book/49611/',
       category: null,
       serialStatus: 'completed',
       latestChapter: '第2015章 独断万古',
     });
     expect(fullParsed.items[1].title).toBe('遮天');
-    expect(fullParsed.nextPageUrl).toBe('https://www.biquge365.net/sort/1_2/');
+    expect(fullParsed.nextPageUrl).toBe('https://www.beta.test/sort/1_2/');
 
-    const sortFeed = getFeed(biquge365, 'sort-1');
+    const sortFeed = getFeed(beta, 'sort-1');
     const sortParsed = parseCatalogPage(
       html,
-      'https://www.biquge365.net/sort/1_1/',
+      'https://www.beta.test/sort/1_1/',
       sortFeed,
-      biquge365,
+      beta,
     );
     expect(sortParsed.items[0].category).toBe('玄幻奇幻');
     expect(sortParsed.items[0].serialStatus).toBe('unknown');
-    expect(sortParsed.nextPageUrl).toBe('https://www.biquge365.net/sort/1_2/');
+    expect(sortParsed.nextPageUrl).toBe('https://www.beta.test/sort/1_2/');
   });
 
-  it('parses d8zw with categoryExtract, active+li pager, and ignores javascript:/self links', () => {
-    const feed = getFeed(d8zw, 'top');
+  it('parses gamma with categoryExtract, active+li pager, and ignores javascript:/self links', () => {
+    const feed = getFeed(gamma, 'top');
     const html = `
       <div class="box hot">
         <dl>
@@ -413,19 +384,19 @@ describe('parseCatalogPage', () => {
 
     const parsed = parseCatalogPage(
       html,
-      'https://www.d8zw.com/top/1.html',
+      'https://www.gamma.test/top/1.html',
       feed,
-      d8zw,
+      gamma,
     );
     expect(parsed.items).toHaveLength(2);
     expect(parsed.items[0]).toEqual({
-      sourceId: 'd8zw',
-      sourceName: '第八中文网',
+      sourceId: 'gamma',
+      sourceName: '丙站',
       feedKey: 'top',
       tier: 1,
       title: '仙逆',
       author: '耳根',
-      url: 'https://www.d8zw.com/12/345/',
+      url: 'https://www.gamma.test/12/345/',
       normTitle: '仙逆',
       normAuthor: '耳根',
       rawCategory: '修真',
@@ -441,7 +412,7 @@ describe('parseCatalogPage', () => {
       rawStatus: '连载中',
       serialStatus: 'ongoing',
     });
-    expect(parsed.nextPageUrl).toBe('https://www.d8zw.com/top/2.html');
+    expect(parsed.nextPageUrl).toBe('https://www.gamma.test/top/2.html');
 
     // Last page: active + li points to javascript:void(0) -> nextPageUrl must be null
     const lastPageHtml = `
@@ -459,9 +430,9 @@ describe('parseCatalogPage', () => {
     `;
     const lastParsed = parseCatalogPage(
       lastPageHtml,
-      'https://www.d8zw.com/top/720.html',
+      'https://www.gamma.test/top/720.html',
       feed,
-      d8zw,
+      gamma,
     );
     expect(lastParsed.nextPageUrl).toBeNull();
 
@@ -475,9 +446,9 @@ describe('parseCatalogPage', () => {
     `;
     const selfParsed = parseCatalogPage(
       selfPageHtml,
-      'https://www.d8zw.com/top/720.html',
+      'https://www.gamma.test/top/720.html',
       feed,
-      d8zw,
+      gamma,
     );
     expect(selfParsed.nextPageUrl).toBeNull();
   });
@@ -485,13 +456,13 @@ describe('parseCatalogPage', () => {
 
 describe('fetchCatalogPage', () => {
   it('fetches default feed URL and explicit cursor URL via mock transport', async () => {
-    const source: SourceRule = { ...d8zw, delay: 0, retries: 0 };
+    const source: SourceRule = { ...gamma, delay: 0, retries: 0 };
     const feed = getFeed(source, 'top');
     const requested: Array<{ url: string; referer?: string }> = [];
 
     const transport: RawHttpTransport = async (req) => {
       requested.push({ url: req.url, referer: req.headers['Referer'] });
-      if (req.url === 'https://www.d8zw.com/top/') {
+      if (req.url === 'https://www.gamma.test/top/') {
         return htmlResponse(`
           <div class="box hot">
             <dl>
@@ -506,7 +477,7 @@ describe('fetchCatalogPage', () => {
           </ul>
         `);
       }
-      if (req.url === 'https://www.d8zw.com/top/2.html') {
+      if (req.url === 'https://www.gamma.test/top/2.html') {
         return htmlResponse(`
           <div class="box hot">
             <dl>
@@ -526,7 +497,7 @@ describe('fetchCatalogPage', () => {
     const page1 = await fetchCatalogPage(source, feed, undefined, { transport });
     expect(page1.items).toHaveLength(1);
     expect(page1.items[0].title).toBe('诡秘之主');
-    expect(page1.nextPageUrl).toBe('https://www.d8zw.com/top/2.html');
+    expect(page1.nextPageUrl).toBe('https://www.gamma.test/top/2.html');
 
     const page2 = await fetchCatalogPage(source, feed, page1.nextPageUrl!, {
       transport,
@@ -536,13 +507,13 @@ describe('fetchCatalogPage', () => {
     expect(page2.nextPageUrl).toBeNull();
 
     expect(requested).toEqual([
-      { url: 'https://www.d8zw.com/top/', referer: 'https://www.d8zw.com/' },
-      { url: 'https://www.d8zw.com/top/2.html', referer: 'https://www.d8zw.com/' },
+      { url: 'https://www.gamma.test/top/', referer: 'https://www.gamma.test/' },
+      { url: 'https://www.gamma.test/top/2.html', referer: 'https://www.gamma.test/' },
     ]);
   });
 
   it('aborts immediately when signal is already aborted', async () => {
-    const source: SourceRule = { ...bqg, delay: 0, retries: 0 };
+    const source: SourceRule = { ...alpha, delay: 0, retries: 0 };
     const feed = getFeed(source, 'rank');
     const controller = new AbortController();
     controller.abort();

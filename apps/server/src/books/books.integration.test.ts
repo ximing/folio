@@ -1,3 +1,4 @@
+import { installTestSources } from '../testkit/sources.js';
 import type {
   Book,
   BookDetail,
@@ -93,6 +94,7 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     tempDataDir = await mkdtemp(path.join(os.tmpdir(), 'folio-books-test-'));
     prevDataDir = config.DATA_DIR;
     (config as { DATA_DIR: string }).DATA_DIR = tempDataDir;
+    await installTestSources(tempDataDir);
 
     app = await buildApp({ db: iso.db });
 
@@ -513,14 +515,14 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       {
         index: 0,
         title: '第1章 楔子 一块黑布',
-        url: 'https://www.suduguu.com/book/1/1.html',
+        url: 'https://www.zeta.test/book/1/1.html',
         content: '少年翻开旧书，上面写着：\n\n第一章 故事会\n\n第二章 假标题\n\n真正的故事才刚开始。',
         status: 'fetched',
       },
       {
         index: 1,
         title: '第2章 澹州海风',
-        url: 'https://www.suduguu.com/book/1/2.html',
+        url: 'https://www.zeta.test/book/1/2.html',
         content: '海风吹过窗棂。\n\n序章 幻觉\n\n一切平静如常。',
         status: 'fetched',
       },
@@ -532,8 +534,8 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       author: '猫腻',
       utf8Content: assembled.txtContent,
       explicitChapters: assembled.chapters,
-      sourceId: 'suduguu',
-      sourceUrl: 'https://www.suduguu.com/book/1/',
+      sourceId: 'zeta',
+      sourceUrl: 'https://www.zeta.test/book/1/',
     });
 
     expect(book.chapterCount).toBe(2);
@@ -598,9 +600,9 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       title: '医胥叶凡唐若雪',
       author: '一起成功',
       utf8Content: `书名：医胥叶凡唐若雪\n作者：一起成功\n\n第一章 初入唐家\n${body1}\n\n第二章 医道惊人\n${body2}`,
-      sourceId: 'suduguu',
-      sourceName: '速读谷',
-      sourceUrl: 'https://www.suduguu.com/book/yixu-1/',
+      sourceId: 'zeta',
+      sourceName: '己站',
+      sourceUrl: 'https://www.zeta.test/book/yixu-1/',
       onDuplicate: 'replace',
     });
     expect(primary.chapterCount).toBe(2);
@@ -611,9 +613,9 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       title: '王胥叶凡唐若雪',
       author: '一起成功',
       utf8Content: `书名：王胥叶凡唐若雪\n作者：一起成功\n\n第1章 初遇\n${body1}\n\n第2章 逆袭\n${body2}`,
-      sourceId: 'bqg-info',
-      sourceName: '笔趣阁info',
-      sourceUrl: 'https://www.bqg.info/book/wangxu-1/',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      sourceUrl: 'https://www.alpha.test/book/wangxu-1/',
       onDuplicate: 'replace',
     });
     expect(mergedTitleAlias.id).toBe(primary.id);
@@ -624,9 +626,9 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       title: '为了炎黄',
       author: '炎黄暴君',
       utf8Content: `书名：为了炎黄\n作者：炎黄暴君\n\n第一章 启程\n${body1}\n\n第二章 征途\n${body2}`,
-      sourceId: 'd8zw',
-      sourceName: '第八中文网',
-      sourceUrl: 'https://www.d8zw.com/1/yanhuang/',
+      sourceId: 'gamma',
+      sourceName: '丙站',
+      sourceUrl: 'https://www.gamma.test/1/yanhuang/',
       onDuplicate: 'replace',
     });
     expect(mergedAuthorAlias.id).toBe(primary.id);
@@ -640,9 +642,9 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     expect(detailRes.statusCode).toBe(200);
     const detail = detailRes.json<BookDetail>();
     expect(detail.sources.map((s) => s.sourceUrl).sort()).toEqual([
-      'https://www.bqg.info/book/wangxu-1/',
-      'https://www.d8zw.com/1/yanhuang/',
-      'https://www.suduguu.com/book/yixu-1/',
+      'https://www.alpha.test/book/wangxu-1/',
+      'https://www.gamma.test/1/yanhuang/',
+      'https://www.zeta.test/book/yixu-1/',
     ]);
 
     // 4. Create an explicit near-duplicate pair using onDuplicate='keep' (simulating legacy pre-dedup books)
@@ -656,9 +658,9 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       author: '刘慈欣',
       missingChapterCount: 1,
       utf8Content: `书名：球状闪电\n作者：刘慈欣\n\n第一章 生日\n${scifiMain.slice(0, 12_000)}\n\n第二章 闪电\n${scifiMain.slice(12_000)}`,
-      sourceId: 'bqg-info',
-      sourceName: '笔趣阁info',
-      sourceUrl: 'https://www.bqg.info/book/ball-lightning-short/',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      sourceUrl: 'https://www.alpha.test/book/ball-lightning-short/',
       onDuplicate: 'keep',
     });
 
@@ -677,9 +679,9 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       author: '刘慈欣',
       missingChapterCount: 0,
       utf8Content: `书名：三体前传：球状闪电\n作者：刘慈欣\n\n序 曲\n${scifiPrologue}\n\n第一章 生日\n${scifiMain.slice(0, 12_000)}\n\n第二章 闪电\n${scifiMain.slice(12_000)}\n\n第三章 尾声\n${makeNovelProse(204, 1500)}`,
-      sourceId: 'suduguu',
-      sourceName: '速读谷',
-      sourceUrl: 'https://www.suduguu.com/book/ball-lightning-full/',
+      sourceId: 'zeta',
+      sourceName: '己站',
+      sourceUrl: 'https://www.zeta.test/book/ball-lightning-full/',
       onDuplicate: 'keep',
     });
     expect(dupLonger.id).not.toBe(dupShorter.id);
@@ -723,8 +725,8 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       })
     ).json<BookDetail>();
     expect(keptDetail.sources.map((s) => s.sourceUrl).sort()).toEqual([
-      'https://www.bqg.info/book/ball-lightning-short/',
-      'https://www.suduguu.com/book/ball-lightning-full/',
+      'https://www.alpha.test/book/ball-lightning-short/',
+      'https://www.zeta.test/book/ball-lightning-full/',
     ]);
     expect(keptDetail.readingProgress?.chapterIndex).toBe(1);
     expect(keptDetail.readingProgress?.scrollRatio).toBe(0.75);

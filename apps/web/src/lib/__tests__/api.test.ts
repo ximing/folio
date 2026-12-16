@@ -303,9 +303,9 @@ describe('Web API client', () => {
 
   it('supports catalog feeds, summary, crawl start/pause/update, and catalog entries', async () => {
     const sampleFeedInfo = {
-      key: 'biquge:top-completed',
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
+      key: 'alpha:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
       label: '热门完本榜',
       tier: 1 as const,
       startUrl: 'https://example.com/top/completed',
@@ -316,9 +316,9 @@ describe('Web API client', () => {
     const sampleCrawlState = {
       id: 'c-1',
       userId: 'u-1',
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
-      feedKey: 'biquge:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      feedKey: 'alpha:top-completed',
       label: '热门完本榜',
       tier: 1,
       startUrl: 'https://example.com/top/completed',
@@ -352,9 +352,9 @@ describe('Web API client', () => {
 
     const sampleEntry = {
       id: 101,
-      sourceId: 'biquge',
-      sourceName: '笔趣阁',
-      feedKey: 'biquge:top-completed',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      feedKey: 'alpha:top-completed',
       tier: 1,
       sourceUrl: 'https://example.com/book/101',
       title: '诡秘之主',
@@ -394,7 +394,7 @@ describe('Web API client', () => {
 
     const feeds = await client.listCatalogFeeds();
     expect(feeds).toHaveLength(1);
-    expect(feeds[0]!.key).toBe('biquge:top-completed');
+    expect(feeds[0]!.key).toBe('alpha:top-completed');
     expect(fetchMock.mock.calls[0]![0]).toBe('/api/sources/catalog/feeds');
     expect(fetchMock.mock.calls[0]![1]?.method).toBe('GET');
 
@@ -404,7 +404,7 @@ describe('Web API client', () => {
 
     const started = await client.startCatalogCrawls({
       maxTier: 2,
-      sourceIds: ['biquge'],
+      sourceIds: ['alpha'],
       autoEnqueue: true,
     });
     expect(started.activeFeeds).toBe(1);
@@ -412,7 +412,7 @@ describe('Web API client', () => {
     expect(fetchMock.mock.calls[2]![1]?.method).toBe('POST');
     expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
       maxTier: 2,
-      sourceIds: ['biquge'],
+      sourceIds: ['alpha'],
       autoEnqueue: true,
     });
 
@@ -435,7 +435,7 @@ describe('Web API client', () => {
 
     const entries = await client.listCatalogEntries({
       q: '诡秘',
-      sourceId: 'biquge',
+      sourceId: 'alpha',
       category: '玄幻奇幻',
       status: 'synced',
       page: 2,
@@ -446,7 +446,7 @@ describe('Web API client', () => {
     const entriesUrl = String(fetchMock.mock.calls[5]![0]);
     expect(entriesUrl).toContain('/api/sources/catalog/entries?');
     expect(entriesUrl).toContain('q=%E8%AF%A1%E7%A7%98');
-    expect(entriesUrl).toContain('sourceId=biquge');
+    expect(entriesUrl).toContain('sourceId=alpha');
     expect(entriesUrl).toContain('category=%E7%8E%84%E5%B9%BB%E5%A5%87%E5%B9%BB');
     expect(entriesUrl).toContain('status=synced');
     expect(entriesUrl).toContain('page=2');

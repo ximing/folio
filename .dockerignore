@@ -13,3 +13,7 @@ data
 .tmp
 .DS_Store
 deploy
+
+# Private source rules belong on the data volume only.
+**/sources/*.json
+**/sources/**/*.json

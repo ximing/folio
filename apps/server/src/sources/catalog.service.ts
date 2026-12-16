@@ -35,21 +35,8 @@ import { loadAvailableSources } from './sources.service.js';
 const BOOK_CATEGORY_SET = new Set<string>(BOOK_CATEGORIES);
 const BOOK_SERIAL_STATUS_SET = new Set<string>(BOOK_SERIAL_STATUSES);
 
-const HIGH_QUALITY_CATEGORY_SOURCES = new Set<string>([
-  'suduguu',
-  'shuhaige',
-  'd8zw',
-  'xbiquge-info',
-  'fsshu',
-]);
-
-const NOISY_CATEGORY_SOURCES = new Set<string>(['biquge365', 'bqg-info']);
-
-export function getSourceCategoryWeight(sourceId: string | null | undefined): number {
-  if (!sourceId) return 1;
-  if (HIGH_QUALITY_CATEGORY_SOURCES.has(sourceId)) return 2;
-  if (NOISY_CATEGORY_SOURCES.has(sourceId)) return 1;
-  return 1;
+export function categoryWeights(sources: ReturnType<typeof loadAvailableSources>) {
+  return new Map(sources.map((source) => [source.id, source.categoryWeight ?? 1]));
 }
 
 const VALID_CRAWL_STATUSES = new Set<CatalogCrawlStatus>([
@@ -622,6 +609,7 @@ export async function resolveConsensusCategory(
   downloadedCategory: BookCategory | null | undefined,
   jobCategory: BookCategory | null | undefined,
   currentSourceId: string,
+  weights: ReadonlyMap<string, number>,
 ): Promise<BookCategory | undefined> {
   const detailSpecific =
     downloadedCategory && downloadedCategory !== '其他' ? downloadedCategory : null;
@@ -676,7 +664,7 @@ export async function resolveConsensusCategory(
 
   const scoreByCategory = new Map<BookCategory, number>();
   for (const [srcId, cat] of votesBySource.entries()) {
-    const weight = getSourceCategoryWeight(srcId);
+    const weight = weights.get(srcId) ?? 1;
     scoreByCategory.set(cat, (scoreByCategory.get(cat) ?? 0) + weight);
   }
 
@@ -717,6 +705,7 @@ export async function reconcileAutoSyncedCategories(
   userId: string,
 ): Promise<ReconcileAutoSyncedCategoriesResult> {
   const db = getDb();
+  const weights = categoryWeights(loadAvailableSources());
   const unlockedBooks = await db
     .select({
       id: books.id,
@@ -741,6 +730,7 @@ export async function reconcileAutoSyncedCategories(
       currentCategory,
       null,
       book.sourceId ?? '',
+      weights,
     );
     if (consensus && consensus !== currentCategory) {
       await db

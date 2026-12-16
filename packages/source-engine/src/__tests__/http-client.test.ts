@@ -285,8 +285,8 @@ describe('http-client', () => {
 
   it('paces search requests independently via paceSearch and manages registry via getSourceLimiter/resetSourceLimiters', async () => {
     resetSourceLimiters();
-    const a = getSourceLimiter('biquge365', { jitterRatio: 0 });
-    const b = getSourceLimiter('biquge365');
+    const a = getSourceLimiter('beta', { jitterRatio: 0 });
+    const b = getSourceLimiter('beta');
     expect(a).toBe(b);
 
     const start = Date.now();
@@ -295,7 +295,7 @@ describe('http-client', () => {
     expect(Date.now() - start).toBeGreaterThanOrEqual(25);
 
     resetSourceLimiters();
-    const c = getSourceLimiter('biquge365');
+    const c = getSourceLimiter('beta');
     expect(c).not.toBe(a);
     resetSourceLimiters();
   });
@@ -303,11 +303,11 @@ describe('http-client', () => {
   it('reports open circuit keys via getOpenCircuitSourceKeys and drops expired ones', () => {
     resetSourceLimiters();
     const t0 = 5_000_000;
-    const mirror = getSourceLimiter('d8zw-mirror', {
+    const mirror = getSourceLimiter('gamma-mirror', {
       circuitThreshold: 2,
       circuitCooldownMs: 60_000,
     });
-    const healthy = getSourceLimiter('bqg-info', {
+    const healthy = getSourceLimiter('alpha', {
       circuitThreshold: 2,
       circuitCooldownMs: 60_000,
     });
@@ -319,7 +319,7 @@ describe('http-client', () => {
     expect(getOpenCircuitSourceKeys(t0)).toEqual([]);
 
     mirror.recordFailure({ backoff: true, now: t0 + 100 });
-    expect(getOpenCircuitSourceKeys(t0 + 200)).toEqual(['d8zw-mirror']);
+    expect(getOpenCircuitSourceKeys(t0 + 200)).toEqual(['gamma-mirror']);
 
     // Once cooldown expires, it is no longer reported as open
     expect(getOpenCircuitSourceKeys(t0 + 60_100)).toEqual([]);

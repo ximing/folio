@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { SourceInfo } from '@folio/dto';
 import { z } from 'zod';
 
@@ -45,6 +44,7 @@ export type BookRule = z.infer<typeof bookRuleSchema>;
 export const tocRuleSchema = z.object({
   url: z.string().optional(),
   idFrom: z.string().optional(),
+  titlePrefixLength: z.number().int().min(1).max(255).optional(),
   list: selectorSpecSchema,
   next: selectorSpecSchema.optional(),
   skip: z.number().int().nonnegative().optional(),
@@ -95,6 +95,7 @@ export const sourceRuleSchema = z.object({
   homepage: z.string().url(),
   hosts: z.array(z.string().min(1)).optional(),
   rateLimitGroup: z.string().min(1).optional(),
+  categoryWeight: z.number().int().positive().optional(),
   enabled: z.boolean().default(true),
   builtin: z.boolean().default(false),
   proxyRequired: z.boolean().default(false),
@@ -118,11 +119,7 @@ export const sourceRuleSchema = z.object({
 export type SourceRule = z.infer<typeof sourceRuleSchema>;
 export type SourceRuleInput = z.input<typeof sourceRuleSchema>;
 
-export function getBuiltinSourcesPath(): string {
-  return fileURLToPath(new URL('../sources/builtin.json', import.meta.url));
-}
-
-export function parseSourceFile(filePath: string, builtin: boolean): SourceRule[] {
+export function parseSourceFile(filePath: string): SourceRule[] {
   const rawText = readFileSync(filePath, 'utf-8');
   const parsed: unknown = JSON.parse(rawText);
   const items = Array.isArray(parsed) ? parsed : [parsed];
@@ -137,18 +134,13 @@ export function parseSourceFile(filePath: string, builtin: boolean): SourceRule[
     }
     return {
       ...result.data,
-      builtin,
+      builtin: false,
     };
   });
 }
 
 export function loadSources(customDir?: string): SourceRule[] {
   const byId = new Map<string, SourceRule>();
-
-  const builtinPath = getBuiltinSourcesPath();
-  for (const rule of parseSourceFile(builtinPath, true)) {
-    byId.set(rule.id, rule);
-  }
 
   if (customDir && existsSync(customDir) && statSync(customDir).isDirectory()) {
     const files = readdirSync(customDir)
@@ -160,7 +152,7 @@ export function loadSources(customDir?: string): SourceRule[] {
       if (!statSync(fullPath).isFile()) {
         continue;
       }
-      for (const rule of parseSourceFile(fullPath, false)) {
+      for (const rule of parseSourceFile(fullPath)) {
         byId.set(rule.id, rule);
       }
     }

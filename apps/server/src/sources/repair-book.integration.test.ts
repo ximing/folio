@@ -1,3 +1,4 @@
+import { installTestSources } from '../testkit/sources.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -19,7 +20,7 @@ import { processOneSyncJob } from './sync-worker.js';
 describe.runIf(inject('isolatedDb').available)('missing chapter repair (real PG)', () => {
   const originalDir = config.DATA_DIR;
   const userId = randomUUID();
-  const sourceId = 'bqg-info';
+  const sourceId = 'alpha';
   const kept = ['第一章\n\n  保留空白 😀 \t', '第三章\n\n原文\n\n中间换行  '];
   let dir: string;
   let iso: IsolatedDb;
@@ -29,6 +30,7 @@ describe.runIf(inject('isolatedDb').available)('missing chapter repair (real PG)
     setDb(iso.db);
     dir = await mkdtemp(path.join(os.tmpdir(), 'folio-repair-'));
     config.DATA_DIR = dir;
+    await installTestSources(dir);
     await iso.db.insert(users).values({ id: userId, email: 'repair@example.com' });
   });
 
@@ -41,7 +43,7 @@ describe.runIf(inject('isolatedDb').available)('missing chapter repair (real PG)
   });
 
   async function fixture() {
-    const url = 'https://www.bqg.info/book/' + randomUUID() + '/';
+    const url = 'https://www.alpha.test/book/' + randomUUID() + '/';
     const header = '书名：缺章测试\n作者：笔者\n\n';
     const text = header + kept.join('\n\n') + '\n';
     const book = await ingestNormalizedBook({

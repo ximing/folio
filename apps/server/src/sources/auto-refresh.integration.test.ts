@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { installTestSources } from '../testkit/sources.js';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
@@ -25,6 +29,8 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
   let iso: IsolatedDb;
 
   beforeAll(async () => {
+    config.DATA_DIR = await mkdtemp(join(tmpdir(), 'folio-auto-refresh-'));
+    await installTestSources(config.DATA_DIR);
     iso = await createIsolatedDb('folio_refresh');
     setDb(iso.db);
     await iso.db.insert(users).values({ id: userId, email: 'refresh@example.com' });
@@ -40,6 +46,7 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
   });
 
   afterAll(async () => {
+    if (config.DATA_DIR !== initial.DATA_DIR) await rm(config.DATA_DIR, { recursive: true, force: true });
     Object.assign(config, initial);
     config.CATALOG_MAX_STORAGE_GB = initial.CATALOG_MAX_STORAGE_GB;
     setDb(null);
@@ -51,15 +58,23 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
     const id = randomUUID();
     await iso.db.insert(books).values({
       id, userId, title: id, fileRelPath: id, contentSha256: 'f'.repeat(64),
-      sourceId: 'bqg-info', sourceUrl: `https://www.bqg.info/book/${id}/`,
+      sourceId: 'alpha', sourceUrl: `https://www.alpha.test/book/${id}/`,
       serialStatus: 'ongoing', lastSyncedAt: ago(24), ...values,
     });
     return id;
   }
 
+  it('keeps queued work pending until the private directory is available', async () => {
+    const queued = await createSyncJob(userId, {
+      sourceId: 'alpha', url: 'https://www.alpha.test/book/101/',
+    });
+    expect(await claimNextPendingSyncJob({ customSourcesDir: join(config.DATA_DIR, 'absent') })).toBeNull();
+    expect(await claimNextPendingSyncJob()).toMatchObject({ id: queued.id });
+  });
+
   it('claims a fresh TOC check before an older bulk import, then lets the import run', async () => {
     const queued = await createSyncJob(userId, {
-      sourceId: 'bqg-info', url: 'https://www.bqg.info/book/10001/',
+      sourceId: 'alpha', url: 'https://www.alpha.test/book/10001/',
     });
     await iso.db.update(syncJobs).set({ createdAt: ago(48) });
     const id = await addBook();
@@ -105,7 +120,7 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
 
   it('checks switch, disk and budget before dispatch, and limits each batch', async () => {
     await addBook({ storageDriver: 's3', storedSizeBytes: 200 });
-    await addBook({ sourceId: 'shuhaige', sourceUrl: 'https://www.shuhaige.net/12345/' });
+    await addBook({ sourceId: 'eta', sourceUrl: 'https://www.eta.test/12345/' });
     config.SYNC_AUTO_REFRESH_ENABLED = false;
     expect(await runAutoRefreshTick(tick)).toBe(0);
     config.SYNC_AUTO_REFRESH_ENABLED = true;
@@ -123,7 +138,7 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
 
   it('avoids concurrent manual duplicates, retains targeting on deletion, and guards explicit retries', async () => {
     const bookId = await addBook();
-    const input = { bookId, sourceId: 'bqg-info', url: `https://www.bqg.info/book/${bookId}/` };
+    const input = { bookId, sourceId: 'alpha', url: `https://www.alpha.test/book/${bookId}/` };
     const [job] = await Promise.all([createSyncJob(userId, input), runAutoRefreshTick(tick)]);
     expect(await iso.db.select().from(syncJobs)).toHaveLength(1);
     await iso.db.update(syncJobs).set({ status: 'failed' });
@@ -174,13 +189,13 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
     const id = await addBook({ missingChapterCount: 1 });
     const complete = await addBook();
     const input = {
-      bookId: id, sourceId: 'bqg-info', url: `https://www.bqg.info/book/${id}/`, repairMissing: true,
+      bookId: id, sourceId: 'alpha', url: `https://www.alpha.test/book/${id}/`, repairMissing: true,
     };
     await expect(createSyncJob(randomUUID(), input)).rejects.toMatchObject({ status: 404 });
     await expect(createSyncJob(userId, { ...input, bookId: undefined })).rejects.toMatchObject({ status: 400 });
     await expect(createSyncJob(userId, { ...input, url: input.url + 'other' })).rejects.toMatchObject({ status: 409 });
     await expect(createSyncJob(userId, {
-      ...input, bookId: complete, url: `https://www.bqg.info/book/${complete}/`,
+      ...input, bookId: complete, url: `https://www.alpha.test/book/${complete}/`,
     })).rejects.toMatchObject({ status: 409 });
     const job = await createSyncJob(userId, input);
     expect(job).toMatchObject({ bookId: id, repairMissing: true, autoRefresh: false });
@@ -199,7 +214,7 @@ describe.runIf(inject('isolatedDb').available)('automatic source updates', () =>
 
   it('preserves linked gap positions through a full retry and blocks concurrent repair jobs', async () => {
     const bookId = await addBook({ missingChapterCount: 1 });
-    const input = { bookId, sourceId: 'bqg-info', url: `https://www.bqg.info/book/${bookId}/` };
+    const input = { bookId, sourceId: 'alpha', url: `https://www.alpha.test/book/${bookId}/` };
     const original = await createSyncJob(userId, input);
     await iso.db.update(syncJobs).set({ status: 'partial_completed' });
     const gap = {

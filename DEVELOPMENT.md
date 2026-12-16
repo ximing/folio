@@ -1,6 +1,6 @@
 # Folio 开发者指南
 
-[返回产品介绍与使用指南](README.md) · [本地开发](#本地开发) · [Android 开发与发布](#android-开发与发布) · [命令行工具](#命令行工具) · [正文和目录存储](#正文和目录存储) · [生产部署与迁移](#生产部署与迁移)
+[返回产品介绍与使用指南](README.md) · [本地开发](#本地开发) · [Android 开发与发布](#android-开发与发布) · [命令行工具](#命令行工具) · [自行配置书源](#自行配置书源) · [正文和目录存储](#正文和目录存储) · [生产部署与迁移](#生产部署与迁移)
 
 ## 架构概览
 
@@ -14,7 +14,7 @@ Folio 使用 pnpm 管理 TypeScript monorepo。服务端提供 REST API，生产
 | [apps/cli](apps/cli) | 上传 TXT、管理书库、搜索书源和跟踪同步任务 |
 | [packages/dto](packages/dto) | 各端共享的 Zod 校验规则和 TypeScript 类型 |
 | [packages/api-client](packages/api-client) | HTTP 客户端、身份认证和令牌刷新 |
-| [packages/source-engine](packages/source-engine) | 书源规则解析与抓取，内置 [书源配置](packages/source-engine/sources/builtin.json)，自定义 JSON 放在 `DATA_DIR/sources/` |
+| [packages/source-engine](packages/source-engine) | 书源规则解析与抓取，仅读取部署者放在 `DATA_DIR/sources/` 的 JSON |
 
 Web 和 Android 共用书封配色、山水插画与章内进度算法。开发界面时优先复用 [Web 控件](apps/web/src/components/controls.tsx) 和 [App 组件](apps/mobile/src/components)，移动端颜色统一在 [palette.ts](apps/mobile/src/theme/palette.ts) 中维护。
 
@@ -101,6 +101,29 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 在仓库根目录运行 `node apps/cli/dist/cli.js --help` 查看所有子命令。将 CLI 安装到 PATH 后，可用 `folio` 代替 `node apps/cli/dist/cli.js`。若需持久化配置，`folio config set --url "$FOLIO_URL" --key "$FOLIO_API_KEY"` 会写入 `~/.config/folio/config.json`，用 `folio config show` 查看。全局参数支持 `--url`、`--key` 和 `--json`。
 
 批量上传时加 `--on-duplicate replace` 会替换重复书籍。确认目标无误后，可用 `folio delete "$BOOK_ID" --yes` 删除指定书籍。
+
+## 自行配置书源
+
+公开版不提供书源。默认书源列表为空，上传 TXT、阅读、检索和下载自己的书籍不依赖书源。搜书、网址导入、巡航、追更和补章依赖服务器上已启用的规则。书源配置对该实例的用户生效，请仅安装可信且获准使用的规则。
+
+1. 在 `DATA_DIR` 对应的**持久化数据卷**里创建 `sources/` 目录。Compose 模板中 server 和 worker 都应能读到 `/data/folio/sources/`。请把私有文件放在仓库和 Web 静态目录之外，限制读取权限并单独备份。
+2. 按[规则定义](packages/source-engine/src/rules.ts)准备 UTF-8 JSON，每个文件可以是一条规则或规则数组。下面仅演示结构，`.invalid` 是不可用的占位域名，示例默认禁用。
+
+```json
+{
+  "id": "my-library",
+  "name": "我的授权书库",
+  "homepage": "https://library.invalid/",
+  "enabled": false,
+  "toc": { "list": ".chapters a" },
+  "chapter": { "content": "article" }
+}
+```
+
+3. 根据自己的来源填写地址和选择器，确认授权后启用。仅配置目录和正文可按匹配的网址导入。在线搜索还需要 `search`，巡航需要 `catalogs`。分类投票权重 `categoryWeight` 默认为 1。仅在目录标题按固定长度截短时设置 `toc.titlePrefixLength`，追更时仅接受唯一匹配的前缀。
+4. 先写临时文件，完成后在同一目录改名为 `.json`。服务按文件名顺序读取顶层 JSON，后加载的同 ID 规则覆盖前一条。刷新「找书与导入」或登录后查看 `GET /api/sources`，确认启用状态。按需验证网址导入、在线搜索和同步任务。
+
+**已有实例升级**　先将自己有权使用的规则放到上述私有目录，保留书源 ID、巡航通道 key 和限流分组。核对 server 和 worker 看到的配置一致后再更换镜像。升级后若列表为空，请优先检查数据卷挂载、文件权限和 JSON 格式。缺少规则的待同步任务会等待配置恢复。
 
 ## 正文和目录存储
 

@@ -74,7 +74,6 @@ COPY --from=prod-deps /app/apps/server/package.json ./apps/server/package.json
 COPY --from=prod-deps /app/apps/server/node_modules ./apps/server/node_modules
 COPY --from=build /app/packages/dto/dist ./packages/dto/dist
 COPY --from=build /app/packages/source-engine/dist ./packages/source-engine/dist
-COPY --from=build /app/packages/source-engine/sources/builtin.json ./packages/source-engine/sources/builtin.json
 COPY --from=build /app/apps/server/dist ./apps/server/dist
 COPY --from=build /app/apps/server/drizzle ./apps/server/drizzle
 COPY --from=web-build /app/apps/web/dist ./apps/web/dist

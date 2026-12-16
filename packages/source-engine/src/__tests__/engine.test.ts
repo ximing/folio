@@ -14,13 +14,13 @@ import {
   SourceRateLimitedError,
   type RawHttpTransport,
 } from '../http-client.js';
-import { getSourceById, loadSources, type SourceRule } from '../rules.js';
+import { getSourceById, type SourceRule } from '../rules.js';
+import { testSources } from './fixtures.js';
 
-const allBuiltin = loadSources();
-const bqg = getSourceById(allBuiltin, 'bqg-info')!;
-const d8zw = getSourceById(allBuiltin, 'd8zw')!;
-const shuhaige = getSourceById(allBuiltin, 'shuhaige')!;
-const suduguu = getSourceById(allBuiltin, 'suduguu')!;
+const alpha = getSourceById(testSources, 'alpha')!;
+const gamma = getSourceById(testSources, 'gamma')!;
+const eta = getSourceById(testSources, 'eta')!;
+const zeta = getSourceById(testSources, 'zeta')!;
 
 function htmlResponse(html: string, status = 200) {
   return {
@@ -32,39 +32,39 @@ function htmlResponse(html: string, status = 200) {
 
 describe('engine', () => {
   it('isolates failing/404 sources in searchSources while returning healthy results', async () => {
-    const healthySource: SourceRule = { ...bqg, delay: 0, retries: 0 };
+    const healthySource: SourceRule = { ...alpha, delay: 0, retries: 0 };
     const failing404Source: SourceRule = {
-      ...d8zw,
+      ...gamma,
       id: 'bad-404',
       name: '坏源404',
       delay: 0,
       retries: 1,
     };
     const failing502Source: SourceRule = {
-      ...d8zw,
+      ...gamma,
       id: 'bad-502',
       name: '坏源502',
       delay: 0,
       retries: 0,
       search: {
-        ...d8zw.search!,
+        ...gamma.search!,
         url: 'https://bad502.example.com/search?q={keyword}',
       },
     };
     const disabledSource: SourceRule = {
-      ...bqg,
+      ...alpha,
       id: 'disabled-source',
       enabled: false,
     };
 
     const transport: RawHttpTransport = async (req) => {
-      if (req.url.includes('bqg.info')) {
+      if (req.url.includes('alpha.test')) {
         return htmlResponse(`
-          <div class="book-coverlist"><h4><a href="/book/1/">仙逆</a></h4></div>
-          <div class="book-coverlist"><h4><a href="/book/2/">仙逆外传</a></h4></div>
+          <div class="result"><h4><a href="/book/1/">仙逆</a></h4></div>
+          <div class="result"><h4><a href="/book/2/">仙逆外传</a></h4></div>
         `);
       }
-      if (req.url.includes('d8zw.com')) {
+      if (req.url.includes('gamma.test')) {
         return htmlResponse('Not found', 404);
       }
       if (req.url.includes('bad502.example.com')) {
@@ -74,7 +74,7 @@ describe('engine', () => {
     };
 
     const res = await searchSources(
-      [healthySource, failing404Source, failing502Source, disabledSource, shuhaige],
+      [healthySource, failing404Source, failing502Source, disabledSource, eta],
       '仙逆',
       { transport },
     );
@@ -82,7 +82,7 @@ describe('engine', () => {
     expect(() => sourceSearchResponseSchema.parse(res)).not.toThrow();
     expect(res.keyword).toBe('仙逆');
     expect(res.results).toHaveLength(2);
-    expect(res.results[0].sourceId).toBe('bqg-info');
+    expect(res.results[0].sourceId).toBe('alpha');
     expect(res.results[0].title).toBe('仙逆');
     expect(res.errors).toHaveLength(2);
     expect(res.errors.map((e) => e.sourceId).sort()).toEqual([
@@ -92,21 +92,21 @@ describe('engine', () => {
   });
 
   it('fetches paginated TOC with cycle guard and maxTocPages limit', async () => {
-    const source: SourceRule = { ...d8zw, delay: 0, retries: 0 };
+    const source: SourceRule = { ...gamma, delay: 0, retries: 0 };
     let requests = 0;
 
     const transport: RawHttpTransport = async (req) => {
       requests += 1;
-      if (req.url === 'https://www.d8zw.com/12/34/') {
+      if (req.url === 'https://www.gamma.test/12/34/') {
         return htmlResponse(`
           <meta property="og:novel:book_name" content="仙逆" />
           <meta property="og:novel:author" content="耳根" />
-          <div id="intro_pc">简介</div>
+          <div id="synopsis">简介</div>
         `);
       }
-      if (req.url === 'https://www.d8zw.com/12/34/index_1.html') {
+      if (req.url === 'https://www.gamma.test/12/34/index_1.html') {
         return htmlResponse(`
-          <div class="book_list2"><ul>
+          <div class="toc"><ul>
             <li><a href="/12/34/1.html">第一章</a></li>
             <li><a href="/12/34/2.html">第二章</a></li>
           </ul></div>
@@ -116,10 +116,10 @@ describe('engine', () => {
           </ul>
         `);
       }
-      if (req.url === 'https://www.d8zw.com/12/34/index_2.html') {
+      if (req.url === 'https://www.gamma.test/12/34/index_2.html') {
         // Points back to index_1.html to test cycle guard!
         return htmlResponse(`
-          <div class="book_list2"><ul>
+          <div class="toc"><ul>
             <li><a href="/12/34/2.html">第二章</a></li>
             <li><a href="/12/34/3.html">第三章</a></li>
           </ul></div>
@@ -132,7 +132,7 @@ describe('engine', () => {
       return htmlResponse('not found', 404);
     };
 
-    const toc = await fetchBookToc(source, 'https://www.d8zw.com/12/34/', {
+    const toc = await fetchBookToc(source, 'https://www.gamma.test/12/34/', {
       transport,
     });
 
@@ -140,9 +140,9 @@ describe('engine', () => {
     expect(toc.author).toBe('耳根');
     expect(toc.description).toBe('简介');
     expect(toc.chapters).toEqual([
-      { title: '第一章', url: 'https://www.d8zw.com/12/34/1.html' },
-      { title: '第二章', url: 'https://www.d8zw.com/12/34/2.html' },
-      { title: '第三章', url: 'https://www.d8zw.com/12/34/3.html' },
+      { title: '第一章', url: 'https://www.gamma.test/12/34/1.html' },
+      { title: '第二章', url: 'https://www.gamma.test/12/34/2.html' },
+      { title: '第三章', url: 'https://www.gamma.test/12/34/3.html' },
     ]);
     // 1 detail page + 2 TOC pages (cycle prevented revisiting index_1.html)
     expect(requests).toBe(3);
@@ -150,7 +150,7 @@ describe('engine', () => {
 
   it('downloads book end-to-end with multi-page chapters, progress callbacks, single-chapter failure resilience, and maxChapters', async () => {
     const source: SourceRule = {
-      ...bqg,
+      ...alpha,
       delay: 0,
       retries: 0,
       concurrency: 2,
@@ -158,41 +158,41 @@ describe('engine', () => {
 
     const transport: RawHttpTransport = async (req) => {
       switch (req.url) {
-        case 'https://www.bqg.info/book/9/':
+        case 'https://www.alpha.test/book/9/':
           return htmlResponse(`
             <meta property="og:novel:book_name" content="仙逆" />
             <meta property="og:novel:author" content="耳根" />
-            <div id="bookIntro">修仙大作</div>
-            <dl id="newlist">
+            <div id="synopsis">修仙大作</div>
+            <dl id="chapters">
               <dd><a href="/read/9/100.html">第一章 离乡</a></dd>
               <dd><a href="/read/9/101.html">第二章 失败章</a></dd>
               <dd><a href="/read/9/102.html">第三章 仙人</a></dd>
               <dd><a href="/read/9/103.html">第四章 被截断</a></dd>
             </dl>
           `);
-        case 'https://www.bqg.info/read/9/100.html':
+        case 'https://www.alpha.test/read/9/100.html':
           return htmlResponse(`
-            <h1 class="readTitle">第一章 离乡</h1>
-            <div id="booktxt">
-              <p>[笔趣阁信息] 广告行</p>
+            <h1 class="heading">第一章 离乡</h1>
+            <div id="body">
+              <p>[测试站] 广告行</p>
               <p>第一页正文。</p>
             </div>
-            <a id="linkNext" href="/read/9/100_2.html">下一页</a>
+            <a id="next" href="/read/9/100_2.html">下一页</a>
           `);
-        case 'https://www.bqg.info/read/9/100_2.html':
+        case 'https://www.alpha.test/read/9/100_2.html':
           return htmlResponse(`
-            <h1 class="readTitle">第一章 离乡</h1>
-            <div id="booktxt">
+            <h1 class="heading">第一章 离乡</h1>
+            <div id="body">
               <p>第二页正文。</p>
             </div>
-            <a id="linkNext" href="/read/9/101.html">下一章</a>
+            <a id="next" href="/read/9/101.html">下一章</a>
           `);
-        case 'https://www.bqg.info/read/9/101.html':
+        case 'https://www.alpha.test/read/9/101.html':
           return htmlResponse('Missing chapter', 404);
-        case 'https://www.bqg.info/read/9/102.html':
+        case 'https://www.alpha.test/read/9/102.html':
           return htmlResponse(`
-            <h1 class="readTitle">第三章 仙人</h1>
-            <div id="booktxt">
+            <h1 class="heading">第三章 仙人</h1>
+            <div id="body">
               <p>第三章正文。</p>
             </div>
           `);
@@ -203,7 +203,7 @@ describe('engine', () => {
 
     const progressEvents: DownloadProgress[] = [];
 
-    const result = await downloadBook(source, 'https://www.bqg.info/book/9/', {
+    const result = await downloadBook(source, 'https://www.alpha.test/book/9/', {
       maxChapters: 3,
       concurrency: 2,
       delay: 0,
@@ -238,7 +238,7 @@ describe('engine', () => {
 
   it('cancels downloadBook cleanly via AbortSignal', async () => {
     const source: SourceRule = {
-      ...bqg,
+      ...alpha,
       delay: 0,
       retries: 0,
       concurrency: 1,
@@ -247,21 +247,21 @@ describe('engine', () => {
     const statuses: string[] = [];
 
     const transport: RawHttpTransport = async (req) => {
-      if (req.url === 'https://www.bqg.info/book/9/') {
+      if (req.url === 'https://www.alpha.test/book/9/') {
         return htmlResponse(`
           <meta property="og:novel:book_name" content="仙逆" />
           <meta property="og:novel:author" content="耳根" />
-          <dl id="newlist">
+          <dl id="chapters">
             <dd><a href="/read/9/100.html">第一章</a></dd>
             <dd><a href="/read/9/101.html">第二章</a></dd>
             <dd><a href="/read/9/102.html">第三章</a></dd>
           </dl>
         `);
       }
-      if (req.url === 'https://www.bqg.info/read/9/100.html') {
+      if (req.url === 'https://www.alpha.test/read/9/100.html') {
         return htmlResponse(`
-          <h1 class="readTitle">第一章</h1>
-          <div id="booktxt"><p>正文一</p></div>
+          <h1 class="heading">第一章</h1>
+          <div id="body"><p>正文一</p></div>
         `);
       }
       // Abort while fetching chapter 2
@@ -276,7 +276,7 @@ describe('engine', () => {
     };
 
     await expect(
-      downloadBook(source, 'https://www.bqg.info/book/9/', {
+      downloadBook(source, 'https://www.alpha.test/book/9/', {
         concurrency: 1,
         delay: 0,
         signal: controller.signal,
@@ -296,7 +296,7 @@ describe('engine', () => {
 
   it('reuses prefetchedToc and existingChapters, emits onChapterResult, and exposes metadata fields', async () => {
     const source: SourceRule = {
-      ...bqg,
+      ...alpha,
       delay: 0,
       retries: 0,
       concurrency: 1,
@@ -305,13 +305,13 @@ describe('engine', () => {
     const requestedUrls: string[] = [];
     const transport: RawHttpTransport = async (req) => {
       requestedUrls.push(req.url);
-      if (req.url === 'https://www.bqg.info/read/9/101.html') {
+      if (req.url === 'https://www.alpha.test/read/9/101.html') {
         return htmlResponse(`
-          <h1 class="readTitle">第二章 补抓</h1>
-          <div id="booktxt"><p>第二章正文。</p></div>
+          <h1 class="heading">第二章 补抓</h1>
+          <div id="body"><p>第二章正文。</p></div>
         `);
       }
-      if (req.url === 'https://www.bqg.info/read/9/102.html') {
+      if (req.url === 'https://www.alpha.test/read/9/102.html') {
         return htmlResponse('Missing chapter', 404);
       }
       throw new Error(`Unexpected URL fetch: ${req.url}`);
@@ -324,12 +324,12 @@ describe('engine', () => {
       category: '仙侠修真',
       rawCategory: '修真小说',
       serialStatus: 'completed',
-      coverUrl: 'https://www.bqg.info/cover/9.jpg',
-      tocUrl: 'https://www.bqg.info/book/9/',
+      coverUrl: 'https://www.alpha.test/cover/9.jpg',
+      tocUrl: 'https://www.alpha.test/book/9/',
       chapters: [
-        { title: '第一章 已缓存', url: 'https://www.bqg.info/read/9/100.html' },
-        { title: '第二章 补抓', url: 'https://www.bqg.info/read/9/101.html' },
-        { title: '第三章 失败', url: 'https://www.bqg.info/read/9/102.html' },
+        { title: '第一章 已缓存', url: 'https://www.alpha.test/read/9/100.html' },
+        { title: '第二章 补抓', url: 'https://www.alpha.test/read/9/101.html' },
+        { title: '第三章 失败', url: 'https://www.alpha.test/read/9/102.html' },
       ],
     };
 
@@ -339,7 +339,7 @@ describe('engine', () => {
         {
           index: 0,
           title: '第一章 已缓存',
-          url: 'https://www.bqg.info/read/9/100.html',
+          url: 'https://www.alpha.test/read/9/100.html',
           content: '缓存的第一章正文。',
           status: 'fetched',
         },
@@ -349,7 +349,7 @@ describe('engine', () => {
         {
           index: 1,
           title: '第二章 补抓',
-          url: 'https://www.bqg.info/read/9/101.html',
+          url: 'https://www.alpha.test/read/9/101.html',
           content: '',
           status: 'failed',
           error: 'previous timeout',
@@ -359,7 +359,7 @@ describe('engine', () => {
 
     const chapterEvents: DownloadedChapter[] = [];
 
-    const result = await downloadBook(source, 'https://www.bqg.info/book/9/', {
+    const result = await downloadBook(source, 'https://www.alpha.test/book/9/', {
       concurrency: 1,
       delay: 0,
       transport,
@@ -372,13 +372,13 @@ describe('engine', () => {
 
     // TOC URL and already-fetched chapter 0 were never requested over HTTP
     expect(requestedUrls).toEqual([
-      'https://www.bqg.info/read/9/101.html',
-      'https://www.bqg.info/read/9/102.html',
+      'https://www.alpha.test/read/9/101.html',
+      'https://www.alpha.test/read/9/102.html',
     ]);
     expect(result.category).toBe('仙侠修真');
     expect(result.rawCategory).toBe('修真小说');
     expect(result.serialStatus).toBe('completed');
-    expect(result.coverUrl).toBe('https://www.bqg.info/cover/9.jpg');
+    expect(result.coverUrl).toBe('https://www.alpha.test/cover/9.jpg');
     expect(result.fetchedChapters).toBe(2);
     expect(result.failedChapters).toBe(1);
     expect(result.chapters[0].content).toBe('缓存的第一章正文。');
@@ -394,7 +394,7 @@ describe('engine', () => {
 
   it('aborts early with SourceRateLimitedError after maxConsecutiveFailures', async () => {
     const source: SourceRule = {
-      ...bqg,
+      ...alpha,
       delay: 0,
       retries: 0,
       concurrency: 1,
@@ -414,17 +414,17 @@ describe('engine', () => {
       rawCategory: null,
       serialStatus: 'unknown',
       coverUrl: null,
-      tocUrl: 'https://www.bqg.info/book/9/',
+      tocUrl: 'https://www.alpha.test/book/9/',
       chapters: Array.from({ length: 10 }, (_, idx) => ({
         title: `第${idx + 1}章`,
-        url: `https://www.bqg.info/read/9/${100 + idx}.html`,
+        url: `https://www.alpha.test/read/9/${100 + idx}.html`,
       })),
     };
 
     const checkpointed: DownloadedChapter[] = [];
 
     await expect(
-      downloadBook(source, 'https://www.bqg.info/book/9/', {
+      downloadBook(source, 'https://www.alpha.test/book/9/', {
         concurrency: 1,
         delay: 0,
         transport,
@@ -450,15 +450,15 @@ describe('engine', () => {
       {
         index: 0,
         title: '第1章 楔子 一块黑布',
-        url: 'https://www.bqg.info/read/1/1.html',
+        url: 'https://www.alpha.test/read/1/1.html',
         content:
-          '范闲翻开书页，里面赫然写着：\r\n\r\n第一章 故事会\r\n\r\nⒷ ℚ ⓖ.𝙄n f 𝙊\r\n\r\n真正的正文继续。',
+          '范闲翻开书页，里面赫然写着：\r\n\r\n第一章 故事会\r\n\r\nⒶ 𝔹 ⓒ.𝙏e s 𝙏\r\n\r\n真正的正文继续。',
         status: 'fetched',
       },
       {
         index: 1,
         title: '第2章 失败章节',
-        url: 'https://www.bqg.info/read/1/2.html',
+        url: 'https://www.alpha.test/read/1/2.html',
         content: '',
         status: 'failed',
         error: 'timeout',
@@ -466,13 +466,13 @@ describe('engine', () => {
       {
         index: 2,
         title: '第3章 京都风起',
-        url: 'https://www.bqg.info/read/1/3.html',
-        content: '第二章 假标题在正文里\n\n最新网址：𝐁 𝑸 𝙂.🅘n f o\n\n马车驶入城门。',
+        url: 'https://www.alpha.test/read/1/3.html',
+        content: '第二章 假标题在正文里\n\n最新网址：𝐀 𝑩 𝘾.🅣e s t\n\n马车驶入城门。',
         status: 'fetched',
       },
     ];
 
-    const assembled = assembleTxtWithChapters('庆余年', '猫腻', chapters, bqg);
+    const assembled = assembleTxtWithChapters('庆余年', '猫腻', chapters, alpha);
 
     expect(assembled.chapters).toHaveLength(2);
     expect(assembled.txtContent).not.toContain('\r');
@@ -503,24 +503,24 @@ describe('engine', () => {
     ).toBe('第3章 京都风起\n\n第二章 假标题在正文里\n\n马车驶入城门。');
   });
 
-  it('keeps page-1 chapter title on paginated suduguu chapters and cleans cached pagination suffixes on assembly', async () => {
-    const source: SourceRule = { ...suduguu, delay: 0, retries: 0, concurrency: 1 };
+  it('keeps page-1 chapter title on paginated zeta chapters and cleans cached pagination suffixes on assembly', async () => {
+    const source: SourceRule = { ...zeta, delay: 0, retries: 0, concurrency: 1 };
     const transport: RawHttpTransport = async (req) => {
-      if (req.url === 'https://www.suduguu.com/book/88/100.html') {
+      if (req.url === 'https://www.zeta.test/book/88/100.html') {
         return htmlResponse(`
           <div class="submenu"><h1>庆余年 > 第1章 楔子 一块黑布</h1></div>
-          <div class="con"><p>第一页正文。</p></div>
-          <div class="prenext">
+          <div class="prose"><p>第一页正文。</p></div>
+          <div class="nav">
             <span><a href="99.html">上一章</a></span>
             <span><a href="100-2.html">下一页</a></span>
           </div>
         `);
       }
-      if (req.url === 'https://www.suduguu.com/book/88/100-2.html') {
+      if (req.url === 'https://www.zeta.test/book/88/100-2.html') {
         return htmlResponse(`
           <div class="submenu"><h1>庆余年 > 第1章 楔子 一块黑布(2)</h1></div>
-          <div class="con"><p>第二页正文。</p></div>
-          <div class="prenext">
+          <div class="prose"><p>第二页正文。</p></div>
+          <div class="nav">
             <span><a href="100.html">上一页</a></span>
             <span><a href="101.html">下一章</a></span>
           </div>
@@ -537,10 +537,10 @@ describe('engine', () => {
       rawCategory: '历史',
       serialStatus: 'completed',
       coverUrl: null,
-      tocUrl: 'https://www.suduguu.com/book/88/',
+      tocUrl: 'https://www.zeta.test/book/88/',
       chapters: [
-        { title: '第1章 楔子 一块黑布', url: 'https://www.suduguu.com/book/88/100.html' },
-        { title: '第2章 旧缓存章节', url: 'https://www.suduguu.com/book/88/101.html' },
+        { title: '第1章 楔子 一块黑布', url: 'https://www.zeta.test/book/88/100.html' },
+        { title: '第2章 旧缓存章节', url: 'https://www.zeta.test/book/88/101.html' },
       ],
     };
 
@@ -550,14 +550,14 @@ describe('engine', () => {
         {
           index: 1,
           title: '第2章 旧缓存章节（2）',
-          url: 'https://www.suduguu.com/book/88/101.html',
+          url: 'https://www.zeta.test/book/88/101.html',
           content: '旧缓存章节正文。',
           status: 'fetched',
         },
       ],
     ]);
 
-    const result = await downloadBook(source, 'https://www.suduguu.com/book/88/', {
+    const result = await downloadBook(source, 'https://www.zeta.test/book/88/', {
       delay: 0,
       transport,
       prefetchedToc,
@@ -582,7 +582,7 @@ describe('engine', () => {
 
   it('does not abort with SourceRateLimitedError on 15 consecutive missing chapters and marks them permanent', async () => {
     const source: SourceRule = {
-      ...bqg,
+      ...alpha,
       delay: 0,
       retries: 0,
       concurrency: 1,
@@ -596,10 +596,10 @@ describe('engine', () => {
       rawCategory: '科幻',
       serialStatus: 'completed',
       coverUrl: null,
-      tocUrl: 'https://www.bqg.info/book/777/',
+      tocUrl: 'https://www.alpha.test/book/777/',
       chapters: Array.from({ length: 30 }, (_, idx) => ({
         title: `第${idx + 1}章`,
-        url: `https://www.bqg.info/read/777/${idx + 1}.html`,
+        url: `https://www.alpha.test/read/777/${idx + 1}.html`,
       })),
     };
 
@@ -609,17 +609,17 @@ describe('engine', () => {
       const num = m ? Number(m[1]) : 0;
       if (num >= 1 && num <= 15) {
         return htmlResponse(`
-          <h1 class="readTitle">第${num}章</h1>
-          <div id="booktxt">章节内容缺失或章节不存在！请稍后重新尝试！</div>
+          <h1 class="heading">第${num}章</h1>
+          <div id="body">章节内容缺失或章节不存在！请稍后重新尝试！</div>
         `);
       }
       return htmlResponse(`
-        <h1 class="readTitle">第${num}章</h1>
-        <div id="booktxt"><p>第${num}章完整正文内容。</p></div>
+        <h1 class="heading">第${num}章</h1>
+        <div id="body"><p>第${num}章完整正文内容。</p></div>
       `);
     };
 
-    const result = await downloadBook(source, 'https://www.bqg.info/book/777/', {
+    const result = await downloadBook(source, 'https://www.alpha.test/book/777/', {
       concurrency: 1,
       delay: 0,
       transport,
@@ -642,7 +642,7 @@ describe('engine', () => {
 
   it('aborts with ChapterMissingError when maxConsecutiveMissingFailures is exceeded', async () => {
     const source: SourceRule = {
-      ...bqg,
+      ...alpha,
       delay: 0,
       retries: 0,
       concurrency: 1,
@@ -656,21 +656,21 @@ describe('engine', () => {
       rawCategory: null,
       serialStatus: 'unknown',
       coverUrl: null,
-      tocUrl: 'https://www.bqg.info/book/888/',
+      tocUrl: 'https://www.alpha.test/book/888/',
       chapters: Array.from({ length: 10 }, (_, idx) => ({
         title: `第${idx + 1}章`,
-        url: `https://www.bqg.info/read/888/${idx + 1}.html`,
+        url: `https://www.alpha.test/read/888/${idx + 1}.html`,
       })),
     };
 
     const transport: RawHttpTransport = async () =>
       htmlResponse(`
-        <h1 class="readTitle">空章</h1>
-        <div id="booktxt">内容正在获取中，稍候重试</div>
+        <h1 class="heading">空章</h1>
+        <div id="body">内容正在获取中，稍候重试</div>
       `);
 
     await expect(
-      downloadBook(source, 'https://www.bqg.info/book/888/', {
+      downloadBook(source, 'https://www.alpha.test/book/888/', {
         concurrency: 1,
         delay: 0,
         transport,

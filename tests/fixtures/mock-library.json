@@ -1,0 +1,345 @@
+[
+  {
+    "id": "alpha",
+    "name": "甲站",
+    "homepage": "https://www.alpha.test/",
+    "delay": 0,
+    "toc": {
+      "list": "#chapters a"
+    },
+    "chapter": {
+      "title": "h1",
+      "content": "#body",
+      "next": "#next",
+      "drop": [
+        "广告",
+        "^\\(本章完\\)",
+        "abc\\.test"
+      ],
+      "missingPatterns": [
+        "章节内容缺失或章节不存在",
+        "内容正在获取中，稍候重试"
+      ]
+    },
+    "maxConcurrentJobs": 2,
+    "search": {
+      "list": ".result",
+      "name": "a",
+      "url": "https://www.alpha.test/lookup?q={keyword}"
+    },
+    "book": {
+      "name": "meta[property=\"og:novel:book_name\"]@content",
+      "author": "meta[property=\"og:novel:author\"]@content",
+      "category": "meta[property=\"og:novel:category\"]@content",
+      "status": "meta[property=\"og:novel:status\"]@content",
+      "cover": "meta[property=\"og:image\"]@content",
+      "intro": "#synopsis"
+    },
+    "catalogs": [
+      {
+        "key": "rank",
+        "label": "rank",
+        "tier": 1,
+        "list": "tr",
+        "name": "a",
+        "url": "https://www.alpha.test/rank/",
+        "maxPages": 1
+      },
+      {
+        "key": "complete",
+        "label": "complete",
+        "tier": 2,
+        "list": "tr",
+        "name": [
+          "td:nth-child(2) a@title",
+          "td:nth-child(2) a"
+        ],
+        "link": "td:nth-child(2) a",
+        "category": "td:first-child",
+        "latest": "td:nth-child(3) a",
+        "author": "td:nth-child(4)",
+        "status": "td:last-child",
+        "next": "#links a",
+        "nextText": ">>",
+        "url": "https://www.alpha.test/complete/"
+      },
+      {
+        "key": "sort",
+        "label": "sort",
+        "tier": 3,
+        "list": "tr",
+        "name": "a",
+        "url": "https://www.alpha.test/sort/"
+      }
+    ]
+  },
+  {
+    "id": "beta",
+    "name": "乙站",
+    "homepage": "https://www.beta.test/",
+    "delay": 0,
+    "toc": {
+      "url": "https://www.beta.test/contents/{id}/",
+      "idFrom": "/book/(\\d+)/",
+      "list": ".chapters a",
+      "titlePrefixLength": 18
+    },
+    "chapter": {
+      "content": "main"
+    },
+    "maxConcurrentJobs": 2,
+    "searchDelay": 15,
+    "search": {
+      "list": ".search li",
+      "name": ".name a",
+      "author": ".writer",
+      "latest": ".latest",
+      "skipNames": [
+        "书名"
+      ],
+      "url": "https://www.beta.test/lookup?q={keyword}"
+    },
+    "catalogs": [
+      {
+        "key": "sort-1",
+        "label": "sort-1",
+        "tier": 2,
+        "list": ".entries li",
+        "name": [
+          ".name a@title",
+          ".name a"
+        ],
+        "nameClean": "^《|》文章列表$",
+        "link": ".name a",
+        "author": ".writer",
+        "latest": ".latest a",
+        "next": ".page a",
+        "nextText": "下页",
+        "defaultCategory": "玄幻奇幻",
+        "url": "https://www.beta.test/sort-1/",
+        "maxPages": 500
+      },
+      {
+        "key": "sort-3",
+        "label": "sort-3",
+        "tier": 2,
+        "list": "tr",
+        "name": "a",
+        "url": "https://www.beta.test/sort-3/"
+      },
+      {
+        "key": "full",
+        "label": "full",
+        "tier": 3,
+        "list": ".entries li",
+        "name": [
+          ".name a@title",
+          ".name a"
+        ],
+        "nameClean": "^《|》文章列表$",
+        "link": ".name a",
+        "author": ".writer",
+        "latest": ".latest a",
+        "next": ".page a",
+        "nextText": "下页",
+        "defaultStatus": "完结",
+        "maxPages": 8,
+        "url": "https://www.beta.test/full/"
+      }
+    ]
+  },
+  {
+    "id": "gamma",
+    "name": "丙站",
+    "homepage": "https://www.gamma.test/",
+    "delay": 0,
+    "toc": {
+      "list": ".toc a",
+      "idFrom": "test/(\\d+/\\d+)/",
+      "url": "https://www.gamma.test/{id}/index_1.html",
+      "next": ".active + li a"
+    },
+    "chapter": {
+      "title": "h1",
+      "titleClean": "-《.*》$",
+      "content": "article.text",
+      "drop": [
+        "天才一秒记住"
+      ]
+    },
+    "categoryWeight": 2,
+    "rateLimitGroup": "gamma-mirror",
+    "book": {
+      "name": "meta[property=\"og:novel:book_name\"]@content",
+      "author": "meta[property=\"og:novel:author\"]@content",
+      "category": "meta[property=\"og:novel:category\"]@content",
+      "status": "meta[property=\"og:novel:status\"]@content",
+      "cover": "meta[property=\"og:image\"]@content",
+      "intro": "#synopsis"
+    },
+    "search": {
+      "list": "dl",
+      "name": "h3 a",
+      "nameClean": "^\\[.+?\\]",
+      "author": "dd span",
+      "url": "https://www.gamma.test/lookup?q={keyword}"
+    },
+    "catalogs": [
+      {
+        "key": "top",
+        "label": "top",
+        "tier": 1,
+        "list": "dl",
+        "name": "h3 a",
+        "nameClean": "^\\[.+?\\]",
+        "author": "dd span",
+        "category": "h3",
+        "categoryExtract": "^\\[(.+?)\\]",
+        "status": "dd:nth-child(3)",
+        "statusClean": "^状态：",
+        "latest": "dd:last-child a",
+        "next": ".active + li a",
+        "url": "https://www.gamma.test/top/"
+      }
+    ]
+  },
+  {
+    "id": "delta",
+    "name": "丁站",
+    "homepage": "https://www.delta.test/",
+    "delay": 0,
+    "toc": {
+      "list": ".chapters a"
+    },
+    "chapter": {
+      "content": "main"
+    },
+    "rateLimitGroup": "gamma-mirror",
+    "search": {
+      "list": ".result",
+      "name": "a",
+      "url": "https://www.delta.test/lookup?q={keyword}"
+    },
+    "catalogs": [
+      {
+        "key": "news",
+        "tier": 3,
+        "label": "New",
+        "list": "li",
+        "name": "a",
+        "url": "https://www.delta.test/new/"
+      }
+    ]
+  },
+  {
+    "id": "epsilon",
+    "name": "戊站",
+    "homepage": "https://www.epsilon.test/",
+    "delay": 0,
+    "toc": {
+      "list": ".chapters a"
+    },
+    "chapter": {
+      "content": "main"
+    },
+    "rateLimitGroup": "gamma-mirror",
+    "search": {
+      "list": ".result",
+      "name": "a",
+      "url": "https://www.epsilon.test/lookup?q={keyword}"
+    },
+    "catalogs": [
+      {
+        "key": "news",
+        "tier": 3,
+        "label": "New",
+        "list": "li",
+        "name": "a",
+        "url": "https://www.epsilon.test/new/"
+      }
+    ]
+  },
+  {
+    "id": "zeta",
+    "name": "己站",
+    "homepage": "https://www.zeta.test/",
+    "delay": 0,
+    "toc": {
+      "list": ".chapters a"
+    },
+    "chapter": {
+      "title": "h1",
+      "titleClean": "^.*?>\\s*|[（(]\\d+(/\\d+)?[）)]$",
+      "content": ".prose",
+      "next": ".nav span:last-child a",
+      "drop": [
+        "广告"
+      ]
+    },
+    "search": {
+      "list": ".result",
+      "name": "a",
+      "url": "https://www.zeta.test/lookup?q={keyword}"
+    },
+    "catalogs": [
+      {
+        "key": "finished",
+        "label": "finished",
+        "tier": 1,
+        "list": ".summary",
+        "name": "h3 a",
+        "category": "span:last-child",
+        "status": "span:first-child",
+        "author": "p a",
+        "latest": "li a",
+        "next": ".page a",
+        "nextText": "下一页",
+        "url": "https://www.zeta.test/finished/"
+      }
+    ]
+  },
+  {
+    "id": "eta",
+    "name": "庚站",
+    "homepage": "https://www.eta.test/",
+    "delay": 0,
+    "toc": {
+      "list": ".chapters a"
+    },
+    "chapter": {
+      "content": "main"
+    },
+    "maxConcurrentJobs": 2,
+    "catalogs": [
+      {
+        "key": "popular",
+        "label": "popular",
+        "tier": 1,
+        "list": "li",
+        "name": ".s2 a",
+        "author": ".s4",
+        "category": ".s1",
+        "categoryClean": "\\[|\\]",
+        "status": ".s6",
+        "latest": ".s3 a",
+        "next": "#links a",
+        "nextText": "下一页",
+        "url": "https://www.eta.test/popular/"
+      },
+      {
+        "key": "fiction",
+        "label": "fiction",
+        "tier": 2,
+        "list": "dl",
+        "name": "h3 a",
+        "author": ".details span:first-child",
+        "status": ".details span:last-child",
+        "latest": ".details a",
+        "defaultCategory": "玄幻奇幻",
+        "next": "#links a",
+        "nextText": "下一页",
+        "url": "https://www.eta.test/fiction/"
+      }
+    ]
+  }
+]

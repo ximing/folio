@@ -2,7 +2,6 @@ export {
   bookRuleSchema,
   catalogFeedRuleSchema,
   chapterRuleSchema,
-  getBuiltinSourcesPath,
   getSourceById,
   getSourceRateLimitKey,
   loadSources,

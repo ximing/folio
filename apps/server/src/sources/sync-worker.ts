@@ -51,6 +51,7 @@ import {
 } from '../storage/sync-cache.js';
 import {
   reconcileCatalogEntryForJob,
+  categoryWeights,
   resolveConsensusCategory,
 } from './catalog.service.js';
 import { repairBook } from './repair-book.js';
@@ -395,6 +396,7 @@ export async function recoverStuckSyncJobs(opts?: {
 }
 
 export interface ClaimNextPendingSyncJobOptions {
+  sources?: SourceRule[];
   excludedSourceIds?: string[];
   customSourcesDir?: string;
 }
@@ -410,7 +412,10 @@ export async function claimNextPendingSyncJob(
 ): Promise<SyncJobRow | null> {
   return withClaimLock(async () => {
     const db = getDb();
-    const sources = loadAvailableSources(opts?.customSourcesDir);
+    const sources = opts?.sources ?? loadAvailableSources(opts?.customSourcesDir);
+    // A missing private volume must not consume pending jobs during upgrades.
+    const enabledIds = sources.filter((source) => source.enabled).map((source) => source.id);
+    if (enabledIds.length === 0) return null;
     const { sourceToGroup, groupMaxConcurrentJobs } = buildRateLimitGroupInfo(sources);
 
     return db.transaction(async (tx) => {
@@ -465,6 +470,7 @@ export async function claimNextPendingSyncJob(
         SELECT j.id
         FROM sync_jobs j
         WHERE j.status = 'pending'
+          AND (j.source_id IS NULL OR j.source_id IN (${sql.join(enabledIds.map((id) => sql`${id}`), sql`, `)}))
           AND (j.next_retry_at IS NULL OR j.next_retry_at <= NOW())
           ${excludedClause}
         -- A first TOC check should not wait behind the entire catalog backlog.
@@ -592,9 +598,7 @@ export async function processOneSyncJob(
   opts: ProcessOneSyncJobOptions = {},
 ): Promise<SyncJob | null> {
   const availableSources = loadAvailableSources(opts.customSourcesDir);
-  const job = await claimNextPendingSyncJob({
-    customSourcesDir: opts.customSourcesDir,
-  });
+  const job = await claimNextPendingSyncJob({ sources: availableSources });
   if (!job) {
     return null;
   }
@@ -1075,6 +1079,7 @@ export async function processOneSyncJob(
           downloaded.category,
           jobCategory,
           source.id,
+          categoryWeights(availableSources),
         );
 
     const ingestedBook = await ingestNormalizedBook({

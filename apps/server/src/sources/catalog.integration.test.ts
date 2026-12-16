@@ -1,3 +1,4 @@
+import { installTestSources } from '../testkit/sources.js';
 import type {
   CatalogCrawlState,
   CatalogEntryListResponse,
@@ -121,6 +122,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     tempDataDir = await mkdtemp(path.join(os.tmpdir(), 'folio-catalog-test-'));
     prevDataDir = config.DATA_DIR;
     (config as { DATA_DIR: string }).DATA_DIR = tempDataDir;
+    await installTestSources(tempDataDir);
     app = await buildApp({ db: iso.db });
   });
 
@@ -154,30 +156,30 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     });
     expect(feedsRes.statusCode).toBe(200);
     const feedsBody = feedsRes.json<CatalogFeedListResponse>();
-    expect(feedsBody.items.length).toBeGreaterThanOrEqual(30);
-    expect(feedsBody.items.some((f) => f.sourceId === 'bqg-info' && f.key === 'quanben')).toBe(
+    expect(feedsBody.items).toHaveLength(12);
+    expect(feedsBody.items.some((f) => f.sourceId === 'alpha' && f.key === 'complete')).toBe(
       true,
     );
 
-    // 2. POST /api/sources/catalog/crawls (tier <= 2 for bqg-info)
+    // 2. POST /api/sources/catalog/crawls (tier <= 2 for alpha)
     const startRes = await app.inject({
       method: 'POST',
       url: '/api/sources/catalog/crawls',
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
-        sourceIds: ['bqg-info'],
+        sourceIds: ['alpha'],
         maxTier: 2,
         autoEnqueue: true,
       },
     });
     expect(startRes.statusCode).toBe(200);
     const started = startRes.json<CatalogSummary>();
-    expect(started.activeFeeds).toBe(2); // rank (tier 1) + quanben (tier 2)
+    expect(started.activeFeeds).toBe(2); // rank (tier 1) + complete (tier 2)
     expect(started.feeds).toHaveLength(2);
     expect(started.feeds.every((f) => f.status === 'active' && f.tier <= 2)).toBe(true);
 
-    const quanbenFeed = started.feeds.find((f) => f.feedKey === 'quanben')!;
-    expect(quanbenFeed).toBeDefined();
+    const completeFeed = started.feeds.find((f) => f.feedKey === 'complete')!;
+    expect(completeFeed).toBeDefined();
 
     // 3. GET /api/sources/catalog/summary
     const summaryRes = await app.inject({
@@ -193,7 +195,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     // Isolation: user B cannot PATCH user A's crawl
     const forbiddenPatch = await app.inject({
       method: 'PATCH',
-      url: `/api/sources/catalog/crawls/${quanbenFeed.id}`,
+      url: `/api/sources/catalog/crawls/${completeFeed.id}`,
       headers: { authorization: `Bearer ${tokenB}` },
       payload: { status: 'paused' },
     });
@@ -204,14 +206,14 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       .update(catalogCrawlStates)
       .set({
         pagesCrawled: 5,
-        currentUrl: 'https://www.bqg.info/quanben/sort/5.html',
+        currentUrl: 'https://www.alpha.test/complete/sort/5.html',
         lastError: 'transient error',
       })
-      .where(eq(catalogCrawlStates.id, quanbenFeed.id));
+      .where(eq(catalogCrawlStates.id, completeFeed.id));
 
     const patchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/sources/catalog/crawls/${quanbenFeed.id}`,
+      url: `/api/sources/catalog/crawls/${completeFeed.id}`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
         status: 'paused',
@@ -224,7 +226,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     expect(patched.status).toBe('paused');
     expect(patched.autoEnqueue).toBe(false);
     expect(patched.pagesCrawled).toBe(0);
-    expect(patched.currentUrl).toBe(quanbenFeed.startUrl);
+    expect(patched.currentUrl).toBe(completeFeed.startUrl);
     expect(patched.lastError).toBeNull();
 
     // 5. POST /api/sources/catalog/crawls/pause-all
@@ -242,11 +244,11 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     await iso.db.insert(catalogEntries).values([
       {
         userId: userAId,
-        sourceId: 'bqg-info',
-        sourceName: '笔趣阁info',
-        feedKey: 'quanben',
+        sourceId: 'alpha',
+        sourceName: '甲站',
+        feedKey: 'complete',
         tier: 2,
-        sourceUrl: 'https://www.bqg.info/book/1001/',
+        sourceUrl: 'https://www.alpha.test/book/1001/',
         title: '诡秘之主',
         author: '爱潜水的乌贼',
         normTitle: normalizeBookTitle('诡秘之主'),
@@ -259,11 +261,11 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       },
       {
         userId: userAId,
-        sourceId: 'biquge365',
-        sourceName: '笔趣阁365',
-        feedKey: 'quanben',
+        sourceId: 'beta',
+        sourceName: '乙站',
+        feedKey: 'complete',
         tier: 2,
-        sourceUrl: 'https://www.biquge365.net/newbook/2002/',
+        sourceUrl: 'https://www.beta.test/contents/2002/',
         title: '未知分类之书',
         author: '神秘人',
         normTitle: normalizeBookTitle('未知分类之书'),
@@ -278,7 +280,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
 
     const byQuery = await app.inject({
       method: 'GET',
-      url: '/api/sources/catalog/entries?q=诡秘&sourceId=bqg-info&category=玄幻奇幻&status=discovered',
+      url: '/api/sources/catalog/entries?q=诡秘&sourceId=alpha&category=玄幻奇幻&status=discovered',
       headers: { authorization: `Bearer ${tokenA}` },
     });
     expect(byQuery.statusCode).toBe(200);
@@ -305,7 +307,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       url: '/api/sources/catalog/crawls',
       headers: { authorization: `Bearer ${token}` },
       payload: {
-        sourceIds: ['bqg-info', 'biquge365'],
+        sourceIds: ['alpha', 'beta'],
         feedKeys: ['rank', 'sort-1'],
         maxTier: 2,
         autoEnqueue: true,
@@ -322,25 +324,25 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     ): Promise<ParsedCatalogPage> => {
       const url = pageUrl ?? feed.url;
       fetchedUrls.push(`${source.id}:${url}`);
-      if (source.id === 'bqg-info') {
+      if (source.id === 'alpha') {
         return {
           items: [
             makeCatalogItem(source, feed.key, feed.tier, {
               title: '凡人修仙传',
               author: '忘语',
-              url: 'https://www.bqg.info/book/5001/',
+              url: 'https://www.alpha.test/book/5001/',
               category: '仙侠修真',
               serialStatus: 'completed',
             }),
             makeCatalogItem(source, feed.key, feed.tier, {
               title: '庆余年',
               author: '猫腻',
-              url: 'https://www.bqg.info/book/5002/',
+              url: 'https://www.alpha.test/book/5002/',
               category: '历史军事',
               serialStatus: 'completed',
             }),
           ],
-          nextPageUrl: 'https://www.bqg.info/quanben/sort/2.html',
+          nextPageUrl: 'https://www.alpha.test/complete/sort/2.html',
         };
       }
       return {
@@ -348,12 +350,12 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
           makeCatalogItem(source, feed.key, feed.tier, {
             title: '凡人修仙传（全本）',
             author: '忘语',
-            url: 'https://www.biquge365.net/newbook/8001/',
+            url: 'https://www.beta.test/contents/8001/',
             category: '仙侠修真',
             serialStatus: 'completed',
           }),
         ],
-        nextPageUrl: 'https://www.biquge365.net/sort/1_2/',
+        nextPageUrl: 'https://www.beta.test/sort/1_2/',
       };
     };
 
@@ -385,16 +387,16 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     expect(summary.queuedCount).toBe(2);
     expect(summary.duplicateSkippedCount).toBe(1);
 
-    const bqgCrawl = summary.feeds.find((f) => f.sourceId === 'bqg-info')!;
-    const b365Crawl = summary.feeds.find((f) => f.sourceId === 'biquge365')!;
-    // bqg-info/rank has maxPages=1, so it completes cleanly after page 1
-    expect(bqgCrawl.pagesCrawled).toBe(1);
-    expect(bqgCrawl.status).toBe('completed');
-    expect(bqgCrawl.currentUrl).toBeNull();
-    // biquge365/sort-1 has maxPages=500, so it advances cursor to page 2
-    expect(b365Crawl.pagesCrawled).toBe(1);
-    expect(b365Crawl.status).toBe('active');
-    expect(b365Crawl.currentUrl).toBe('https://www.biquge365.net/sort/1_2/');
+    const alphaCrawl = summary.feeds.find((f) => f.sourceId === 'alpha')!;
+    const betaCrawl = summary.feeds.find((f) => f.sourceId === 'beta')!;
+    // alpha/rank has maxPages=1, so it completes cleanly after page 1
+    expect(alphaCrawl.pagesCrawled).toBe(1);
+    expect(alphaCrawl.status).toBe('completed');
+    expect(alphaCrawl.currentUrl).toBeNull();
+    // beta/sort-1 has maxPages=500, so it advances cursor to page 2
+    expect(betaCrawl.pagesCrawled).toBe(1);
+    expect(betaCrawl.status).toBe('active');
+    expect(betaCrawl.currentUrl).toBe('https://www.beta.test/sort/1_2/');
 
     const jobs = await iso.db
       .select()
@@ -406,13 +408,13 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
   it('fails over cleanly to Source B when Source A job fails and reconciles backup links on completion', async () => {
     const { token, userId } = await registerTestUser('cat-failover');
 
-    // Start crawls for bqg-info (rank, tier 1) and biquge365 (sort-3, tier 2), mark completed so Step A skips fetch
+    // Start crawls for alpha (rank, tier 1) and beta (sort-3, tier 2), mark completed so Step A skips fetch
     await app.inject({
       method: 'POST',
       url: '/api/sources/catalog/crawls',
       headers: { authorization: `Bearer ${token}` },
       payload: {
-        sourceIds: ['bqg-info', 'biquge365'],
+        sourceIds: ['alpha', 'beta'],
         feedKeys: ['rank', 'sort-3'],
         maxTier: 2,
         autoEnqueue: true,
@@ -427,11 +429,11 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     await iso.db.insert(catalogEntries).values([
       {
         userId,
-        sourceId: 'bqg-info',
-        sourceName: '笔趣阁info',
-        feedKey: 'quanben',
+        sourceId: 'alpha',
+        sourceName: '甲站',
+        feedKey: 'complete',
         tier: 1,
-        sourceUrl: 'https://www.bqg.info/book/9001/',
+        sourceUrl: 'https://www.alpha.test/book/9001/',
         title: '雪中悍刀行',
         author: '烽火戏诸侯',
         normTitle: normalizeBookTitle('雪中悍刀行'),
@@ -443,11 +445,11 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       },
       {
         userId,
-        sourceId: 'biquge365',
-        sourceName: '笔趣阁365',
-        feedKey: 'quanben',
+        sourceId: 'beta',
+        sourceName: '乙站',
+        feedKey: 'complete',
         tier: 2,
-        sourceUrl: 'https://www.biquge365.net/newbook/9001/',
+        sourceUrl: 'https://www.beta.test/contents/9001/',
         title: '雪中悍刀行',
         author: '烽火戏诸侯',
         normTitle: normalizeBookTitle('雪中悍刀行'),
@@ -472,11 +474,11 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     const [entryA1] = await iso.db
       .select()
       .from(catalogEntries)
-      .where(and(eq(catalogEntries.userId, userId), eq(catalogEntries.sourceId, 'bqg-info')));
+      .where(and(eq(catalogEntries.userId, userId), eq(catalogEntries.sourceId, 'alpha')));
     const [entryB1] = await iso.db
       .select()
       .from(catalogEntries)
-      .where(and(eq(catalogEntries.userId, userId), eq(catalogEntries.sourceId, 'biquge365')));
+      .where(and(eq(catalogEntries.userId, userId), eq(catalogEntries.sourceId, 'beta')));
     expect(entryA1?.status).toBe('queued');
     expect(entryA1?.lastJobId).toBeTruthy();
     expect(entryB1?.status).toBe('duplicate_skipped');
@@ -491,7 +493,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       id: entryA1!.lastJobId!,
       userId,
       bookId: null,
-      sourceId: 'bqg-info',
+      sourceId: 'alpha',
       sourceUrl: entryA1!.sourceUrl,
       status: 'failed',
       title: '雪中悍刀行',
@@ -516,14 +518,14 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     expect(entryB2?.lastJobId).toBeTruthy();
     expect(entryB2?.lastJobId).not.toBe(entryA1!.lastJobId);
 
-    // Add a 3rd discovered source (d8zw) and verify completion reconciliation marks it duplicate_skipped + registers backup book_source link
+    // Add a 3rd discovered source (gamma) and verify completion reconciliation marks it duplicate_skipped + registers backup book_source link
     await iso.db.insert(catalogEntries).values({
       userId,
-      sourceId: 'd8zw',
+      sourceId: 'gamma',
       sourceName: '大八中文',
-      feedKey: 'quanben',
+      feedKey: 'complete',
       tier: 3,
-      sourceUrl: 'https://www.d8zw.com/book/9001/',
+      sourceUrl: 'https://www.gamma.test/book/9001/',
       title: '雪中悍刀行',
       author: '烽火戏诸侯',
       normTitle: normalizeBookTitle('雪中悍刀行'),
@@ -539,8 +541,8 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       title: '雪中悍刀行',
       author: '烽火戏诸侯',
       utf8Content: '书名：雪中悍刀行\n作者：烽火戏诸侯\n\n第一章 凉州\n\n北凉铁骑甲天下。\n',
-      sourceId: 'biquge365',
-      sourceName: '笔趣阁365',
+      sourceId: 'beta',
+      sourceName: '乙站',
       sourceUrl: entryB2!.sourceUrl,
     });
 
@@ -548,7 +550,7 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       id: entryB2!.lastJobId!,
       userId,
       bookId: ingested.id,
-      sourceId: 'biquge365',
+      sourceId: 'beta',
       sourceUrl: entryB2!.sourceUrl,
       status: 'completed',
       title: '雪中悍刀行',
@@ -565,17 +567,17 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
     const [entryCFinal] = await iso.db
       .select()
       .from(catalogEntries)
-      .where(and(eq(catalogEntries.userId, userId), eq(catalogEntries.sourceId, 'd8zw')));
+      .where(and(eq(catalogEntries.userId, userId), eq(catalogEntries.sourceId, 'gamma')));
     expect(entryCFinal?.status).toBe('duplicate_skipped');
     expect(entryCFinal?.linkedBookId).toBe(ingested.id);
 
     const backupLinks = await iso.db
       .select()
       .from(bookSources)
-      .where(and(eq(bookSources.bookId, ingested.id), eq(bookSources.sourceId, 'd8zw')));
+      .where(and(eq(bookSources.bookId, ingested.id), eq(bookSources.sourceId, 'gamma')));
     expect(backupLinks).toHaveLength(1);
     expect(backupLinks[0]?.isPrimary).toBe(false);
-    expect(backupLinks[0]?.sourceUrl).toBe('https://www.d8zw.com/book/9001/');
+    expect(backupLinks[0]?.sourceUrl).toBe('https://www.gamma.test/book/9001/');
   });
 
   it('counts live OSS bytes globally but keeps usage per user and disk checks independent', async () => {
@@ -615,8 +617,8 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
       url: '/api/sources/catalog/crawls',
       headers: { authorization: `Bearer ${token}` },
       payload: {
-        sourceIds: ['bqg-info'],
-        feedKeys: ['quanben'],
+        sourceIds: ['alpha'],
+        feedKeys: ['complete'],
         maxTier: 2,
         autoEnqueue: true,
       },
@@ -628,11 +630,11 @@ runDb('Catalog crawler, deduplicated auto-feeder & API (real PG)', () => {
 
     await iso.db.insert(catalogEntries).values({
       userId,
-      sourceId: 'bqg-info',
-      sourceName: '笔趣阁info',
-      feedKey: 'quanben',
+      sourceId: 'alpha',
+      sourceName: '甲站',
+      feedKey: 'complete',
       tier: 2,
-      sourceUrl: 'https://www.bqg.info/book/7777/',
+      sourceUrl: 'https://www.alpha.test/book/7777/',
       title: '低磁盘不入队测试',
       author: '测试作者',
       normTitle: normalizeBookTitle('低磁盘不入队测试'),

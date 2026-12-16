@@ -14,7 +14,7 @@ Folio — 多用户私有小说书库、在线阅读器、CLI 上传与书源同
 - `apps/mobile` — Expo 54 + React Native 0.81 + Expo Router 6 Android 阅读器（`@folio/mobile`，包名 `plus.aimo.folio`），支持上下滚动/左右分页双模式阅读、整本离线缓存、OIDC/PAT/邮箱登录及 `apk-updater` 应用内自更新。
 - `packages/dto` — 跨端共享的 Zod Schema 与类型定义（`@folio/dto`，API 契约唯一来源）。
 - `packages/api-client` — 跨端 HTTP 客户端（`@folio/api-client`，Bearer/Cookie 鉴权与 401 自动续期）。
-- `packages/source-engine` — 书源规则解析与抓取引擎（`@folio/source-engine`），内置 `sources/builtin.json`，运行时支持从 `DATA_DIR/sources/*.json` 加载自定义书源。
+- `packages/source-engine` — 书源规则解析与抓取引擎（`@folio/source-engine`），运行时只从 `DATA_DIR/sources/*.json` 加载部署者的私有规则。公开仓库与镜像禁止包含真实书源，测试使用虚构站点。
 - `deploy/nginx/folio.aimo.plus.conf` — 入口 Nginx 反代配置模板（`client_max_body_size 110m;`、`proxy_buffering off;`）。
 
 ## 全局规则
@@ -58,6 +58,6 @@ pnpm --filter @folio/server migrate
 
 ## 生产部署
 
-- Docker 镜像由 `Dockerfile`（多阶段 `node:22-slim`，含 `argon2` 原生依赖、`builtin.json`、`drizzle` 与 `apps/web/dist`）构建，`.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
+- Docker 镜像由 `Dockerfile`（多阶段 `node:22-slim`，含 `argon2` 原生依赖、`drizzle` 与 `apps/web/dist`）构建，`.github/workflows/release.yml` 推送至 `ghcr.io/ximing/folio-server:stable`。
 - 保留 `biz` 上 `/root/apps/folio` 现有 Compose 配置及宿主机挂载，server 与 worker 共享 `/data/folio`。server 暴露 `13019:3026`，worker 清空代理变量直连国内书源。
 - 禁止在 `biz` 执行 `docker build`。等 GitHub Actions 发布后执行 `docker compose pull && docker compose run --rm migrate && docker compose up -d`，先验证 `local`，配置好 OSS 后再切换 `s3`。迁移、核验、清理及回滚按 [开发者文档](DEVELOPMENT.md#生产部署与迁移) 分阶段执行。

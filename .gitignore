@@ -29,3 +29,7 @@ coverage/
 .expo/
 apps/mobile/android/
 apps/mobile/ios/
+
+# Private source rules belong on the data volume only.
+**/sources/*.json
+**/sources/**/*.json
