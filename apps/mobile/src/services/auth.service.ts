@@ -16,6 +16,7 @@ export class AuthService extends Service {
   user: User | null = null;
   serverUrl: string = getServerUrl();
   oidcEnabled = false;
+  registrationEnabled = false;
   oidcChecked = false;
   private started = false;
   private unsubServer: (() => void) | null = null;
@@ -61,13 +62,17 @@ export class AuthService extends Service {
   }
 
   async checkOidcStatus(): Promise<void> {
+    const server = this.serverUrl;
+    this.registrationEnabled = false;
     try {
       const status = await client.getOidcStatus();
+      if (server !== this.serverUrl) return;
+      this.registrationEnabled = status.registrationEnabled !== false;
       this.oidcEnabled = Boolean(status.enabled);
     } catch {
-      this.oidcEnabled = false;
+      if (server === this.serverUrl) this.oidcEnabled = false;
     } finally {
-      this.oidcChecked = true;
+      if (server === this.serverUrl) this.oidcChecked = true;
     }
   }
 
@@ -148,6 +153,7 @@ export function useAuth(): AuthService {
     s.serverUrl,
     s.oidcEnabled,
     s.oidcChecked,
+    s.registrationEnabled,
   ]);
   return service;
 }

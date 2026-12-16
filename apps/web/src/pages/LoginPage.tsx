@@ -23,6 +23,7 @@ export function LoginPage() {
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [registrationEnabled, setRegistrationEnabled] = useState(false);
   const [oidcEnabled, setOidcEnabled] = useState(false);
 
   useEffect(() => {
@@ -30,7 +31,10 @@ export function LoginPage() {
     void (async () => {
       try {
         const status = await api.getOidcStatus();
-        if (!cancelled) setOidcEnabled(Boolean(status.enabled));
+        if (!cancelled) {
+          setOidcEnabled(Boolean(status.enabled));
+          setRegistrationEnabled(status.registrationEnabled !== false);
+        }
       } catch {
         if (!cancelled) setOidcEnabled(false);
       }
@@ -98,32 +102,34 @@ export function LoginPage() {
       </section>
       <div className="auth-card">
         <h1>{tab === 'login' ? '欢迎回来' : '创建账号'}</h1>
-        <div className="tabs" role="tablist" aria-label="登录或注册">
-          <Button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'login'}
-            className={`tab-btn ${tab === 'login' ? 'active' : ''}`}
-            onClick={() => {
-              setTab('login');
-              setError(null);
-            }}
-          >
-            登录
-          </Button>
-          <Button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'register'}
-            className={`tab-btn ${tab === 'register' ? 'active' : ''}`}
-            onClick={() => {
-              setTab('register');
-              setError(null);
-            }}
-          >
-            注册
-          </Button>
-        </div>
+        {registrationEnabled && (
+          <div className="tabs" role="tablist" aria-label="登录或注册">
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'login'}
+              className={`tab-btn ${tab === 'login' ? 'active' : ''}`}
+              onClick={() => {
+                setTab('login');
+                setError(null);
+              }}
+            >
+              登录
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'register'}
+              className={`tab-btn ${tab === 'register' ? 'active' : ''}`}
+              onClick={() => {
+                setTab('register');
+                setError(null);
+              }}
+            >
+              注册
+            </Button>
+          </div>
+        )}
 
         {(error || oidcErrorMessage) && (
           <div className="alert alert-error" style={{ marginBottom: 16 }}>
@@ -207,7 +213,7 @@ export function LoginPage() {
               <KeyRound size={16} />
               <span>使用统一账号登录</span>
             </Button>
-            <p className="oidc-note">使用管理员已开通的统一账号。这里不会注册新账号。</p>
+            <p className="oidc-note">{registrationEnabled ? '使用统一账号登录书库。' : '当前书库仅允许已绑定的统一账号登录。'}</p>
           </div>
         )}
       </div>

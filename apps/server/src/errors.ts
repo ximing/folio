@@ -4,6 +4,8 @@ export const ERROR_MESSAGES = {
   INTERNAL_ERROR: '服务器内部错误',
   RATE_LIMITED: '请求过于频繁，请稍后再试',
 
+  REGISTRATION_DISABLED: '无权限，当前书库暂不开放注册。',
+  ACCESS_DENIED: '无权限，仅限已有账号登录。',
   INVALID_CREDENTIALS: '邮箱或密码错误',
   WRONG_PASSWORD: '当前密码不正确',
   PASSWORD_NOT_SET: '此账号没有本地密码',

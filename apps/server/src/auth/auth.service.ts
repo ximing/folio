@@ -1,6 +1,7 @@
 import type { AuthResponse, LoginInput, RegisterInput, User } from '@folio/dto';
 import { and, eq, sql } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import { isUniqueViolation } from '../db/pg.js';
 import { users, type UserRow } from '../db/schema.js';
@@ -87,11 +88,16 @@ export async function issueAuthResponse(
   };
 }
 
+export function assertRegistrationEnabled(): void {
+  if (config.REGISTRATION_ENABLED === false) throw AppError.of(403, 'REGISTRATION_DISABLED');
+}
+
 export async function registerUser(
   input: RegisterInput,
   reply: FastifyReply,
   mode: AuthMode,
 ): Promise<AuthResponse> {
+  assertRegistrationEnabled();
   const email = input.email.trim().toLowerCase();
   const displayName = input.displayName?.trim() || null;
   const passwordHash = await hashPassword(input.password);
@@ -130,6 +136,7 @@ export async function loginUser(
   const email = input.email.trim().toLowerCase();
   const [row] = await getDb().select().from(users).where(eq(users.email, email)).limit(1);
   if (!row?.passwordHash || !(await verifyPassword(input.password, row.passwordHash))) {
+    if (config.REGISTRATION_ENABLED === false) throw AppError.of(403, 'ACCESS_DENIED');
     throw AppError.of(401, 'INVALID_CREDENTIALS');
   }
   return issueAuthResponse(reply, row, mode);

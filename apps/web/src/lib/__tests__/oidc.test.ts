@@ -12,6 +12,7 @@ describe('OIDC helpers', () => {
     const codes: OidcErrorCode[] = [
       'OIDC_STATE',
       'OIDC_DENIED',
+      'OIDC_ACCESS_DENIED',
       'OIDC_UNAVAILABLE',
       'OIDC_SUBJECT',
       'OIDC_AUDIENCE',
@@ -23,6 +24,7 @@ describe('OIDC helpers', () => {
       'RATE_LIMITED',
     ];
 
+    expect(getOidcErrorMessage('OIDC_ACCESS_DENIED')).toContain('无权限');
     for (const code of codes) {
       expect(getOidcErrorMessage(code)).toBe(OIDC_ERROR_MESSAGES[code]);
       expect(getOidcErrorMessage(code)).toBeTruthy();

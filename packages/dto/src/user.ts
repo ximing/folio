@@ -43,6 +43,7 @@ export const authResponseSchema = z.object({
 export type AuthResponse = z.infer<typeof authResponseSchema>;
 
 export const oidcStatusSchema = z.object({
+  registrationEnabled: z.boolean().optional(),
   enabled: z.boolean(),
 });
 export type OidcStatus = z.infer<typeof oidcStatusSchema>;

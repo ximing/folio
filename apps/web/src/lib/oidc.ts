@@ -1,6 +1,7 @@
 export type OidcErrorCode =
   | 'OIDC_STATE'
   | 'OIDC_DENIED'
+  | 'OIDC_ACCESS_DENIED'
   | 'OIDC_UNAVAILABLE'
   | 'OIDC_SUBJECT'
   | 'OIDC_AUDIENCE'
@@ -13,6 +14,7 @@ export type OidcErrorCode =
 
 export const OIDC_ERROR_MESSAGES: Record<OidcErrorCode, string> = {
   OIDC_STATE: '统一账号登录状态已失效，请重新发起登录。',
+  OIDC_ACCESS_DENIED: '无权限，仅限已绑定的账号登录。',
   OIDC_DENIED: '已取消或被拒绝统一账号授权。',
   OIDC_UNAVAILABLE: '统一账号服务暂时不可用，请稍后再试。',
   OIDC_SUBJECT: '统一账号返回的身份标识异常，无法完成验证。',

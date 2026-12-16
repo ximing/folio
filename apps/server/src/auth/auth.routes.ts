@@ -9,6 +9,7 @@ import {
   assertRegisterRateLimit,
 } from './auth-rate-limit.js';
 import {
+  assertRegistrationEnabled,
   getMe,
   loginUser,
   logoutSession,
@@ -31,6 +32,7 @@ function modeOf(req: FastifyRequest) {
 
 export function registerAuthRoutes(app: FastifyInstance): void {
   app.post('/api/auth/register', async (req, reply) => {
+    assertRegistrationEnabled();
     if (config.NODE_ENV !== 'test') assertRegisterRateLimit(req.ip);
     const input = registerInputSchema.parse(req.body);
     const response = await registerUser(input, reply, modeOf(req));

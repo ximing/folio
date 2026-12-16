@@ -182,12 +182,14 @@ export function LoginScreen() {
               </>
             ) : null}
 
-            <View style={styles.registerRow}>
-              <Text style={styles.mutedText}>还没有账号？</Text>
-              <Pressable onPress={() => router.push('/register')}>
-                <Text style={styles.linkText}>注册新账号</Text>
-              </Pressable>
-            </View>
+            {auth.registrationEnabled && (
+              <View style={styles.registerRow}>
+                <Text style={styles.mutedText}>还没有账号？</Text>
+                <Pressable onPress={() => router.push('/register')}>
+                  <Text style={styles.linkText}>注册新账号</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
 
           <View style={styles.patCard}>

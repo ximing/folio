@@ -1,7 +1,9 @@
+import { eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { config } from '../config.js';
+import { users, oidcIdentities } from '../db/schema.js';
 import { setDb } from '../db/index.js';
 import { closeIsolatedDb, connectIsolatedDb, type IsolatedDb } from '../testkit/isolated-db.js';
 import { loginIdentity } from './oidc.service.js';
@@ -26,6 +28,50 @@ runDb('Auth, PAT & OIDC identity integration (real PG)', () => {
     await app.close();
     setDb(null);
     await closeIsolatedDb(iso);
+  });
+
+  it('closed registration keeps existing accounts and denies provisioning and email linking', async () => {
+    const email = 'private-' + Date.now() + '@example.com';
+    const credentials = { email, password: 'password1234' };
+    const reg = await app.inject({ method: 'POST', url: '/api/auth/register', payload: credentials });
+    expect(reg.statusCode).toBe(201);
+    const cfg = {
+      issuer: 'https://id.example.com', issuerHost: 'id.example.com', clientId: 'folio',
+      clientSecret: 'test', redirectUri: 'https://app.example.com/callback',
+      audience: 'folio-api', scopes: 'openid profile email',
+    };
+    const bound = await loginIdentity(cfg, 'known', { email: 'known@example.com' });
+    expect(bound).toMatchObject({ jit: true });
+    // Other suites create users in the same test schema in parallel.
+    const rejectedEmails = ['unknown@example.com', 'new@example.com'];
+    const original = config.REGISTRATION_ENABLED;
+    config.REGISTRATION_ENABLED = false;
+    try {
+      const status = await app.inject({ method: 'GET', url: '/api/auth/oidc/status' });
+      expect(status.json()).toMatchObject({ registrationEnabled: false });
+      for (const payload of [{}, credentials, { ...credentials, email: 'unknown@example.com' }]) {
+        const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload });
+        expect(res.statusCode).toBe(403);
+        expect(res.body).toContain('REGISTRATION_DISABLED');
+        expect(res.body).toContain('无权限');
+      }
+      const login = (payload: typeof credentials) =>
+        app.inject({ method: 'POST', url: '/api/auth/login', payload });
+      expect((await login(credentials)).statusCode).toBe(200);
+      expect((await login({ ...credentials, email: 'unknown@example.com' })).statusCode).toBe(403);
+      expect((await login({ ...credentials, password: 'wrong-password' })).statusCode).toBe(403);
+      expect(await loginIdentity(cfg, 'known', {})).toMatchObject({ jit: false });
+      const denied = { error: 'OIDC_ACCESS_DENIED' };
+      expect(await loginIdentity({ ...cfg, issuer: 'https://other.example.com' }, 'known', {})).toEqual(denied);
+      for (const claims of [{}, { email }, { email: 'known@example.com' }, { email: 'new@example.com' }]) {
+        expect(await loginIdentity(cfg, 'unbound', claims)).toEqual(denied);
+      }
+      expect(await iso.db.$count(users, inArray(users.email, rejectedEmails))).toBe(0);
+      expect(await iso.db.$count(oidcIdentities, eq(oidcIdentities.sub, 'unbound'))).toBe(0);
+    } finally {
+      config.REGISTRATION_ENABLED = original;
+    }
+    expect(await loginIdentity(cfg, 'unbound', { email })).toMatchObject({ jit: false });
   });
 
   it('registers, logs in, refreshes, updates profile, changes password, and logs out', async () => {

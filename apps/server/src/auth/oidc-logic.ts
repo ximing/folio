@@ -51,6 +51,7 @@ export type OidcResolution =
 export type OidcErrorCode =
   | 'OIDC_STATE'
   | 'OIDC_DENIED'
+  | 'OIDC_ACCESS_DENIED'
   | 'OIDC_UNAVAILABLE'
   | 'OIDC_SUBJECT'
   | 'OIDC_AUDIENCE'

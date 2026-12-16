@@ -94,6 +94,10 @@ export function oidcFailureLocation(
   client: OidcClient = 'web',
 ): string {
   if (client === 'mobile') {
+    // Released Android clients display oidc_error directly.
+    if (code === 'OIDC_ACCESS_DENIED') {
+      return 'folio://auth/callback?oidc_error=' + encodeURIComponent('无权限，仅限已绑定的账号登录。');
+    }
     return `folio://auth/callback?oidc_error=${encodeURIComponent(code ?? 'OIDC_UNAVAILABLE')}`;
   }
   if (!code) return web(mode === 'bind' ? '/settings' : '/login');
@@ -367,6 +371,9 @@ export async function loginIdentity(
     if (!user) return { error: 'OIDC_UNAVAILABLE' };
     return { user, jit: false };
   }
+  // In a closed library only a pre-existing issuer + subject link authenticates.
+  // Do not look up an email, auto-link an identity or provision a new user.
+  if (config.REGISTRATION_ENABLED === false) return { error: 'OIDC_ACCESS_DENIED' };
   const emailRaw = claims.email;
   const taken =
     typeof emailRaw === 'string' && emailRaw.trim().length > 0
@@ -460,8 +467,8 @@ function logEnd(log: FastifyBaseLogger, fields: Record<string, unknown>): void {
   log.info(fields);
 }
 
-export async function oidcStatus(): Promise<{ enabled: boolean }> {
-  return { enabled: enabledConfig() !== null };
+export async function oidcStatus() {
+  return { enabled: enabledConfig() !== null, registrationEnabled: config.REGISTRATION_ENABLED !== false };
 }
 
 export async function oidcAccount(userId: string): Promise<{

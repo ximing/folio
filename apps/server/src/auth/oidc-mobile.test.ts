@@ -10,6 +10,7 @@ const JWKS_URI = `${ISSUER}/protocol/openid-connect/certs`;
 
 const cfg = vi.hoisted(() => ({
   NODE_ENV: 'test' as const,
+  REGISTRATION_ENABLED: true,
   WEB_ORIGIN: 'http://localhost:5196',
   JWT_SECRET: 'jwt-secret-jwt-secret-jwt-secret-32',
   COOKIE_SECRET: 'cookie-secret-cookie-secret-cookie-32',
@@ -188,6 +189,7 @@ describe('OIDC mobile flow', () => {
   beforeEach(async () => {
     vi.useRealTimers();
     disableOidc();
+    cfg.REGISTRATION_ENABLED = true;
     oidcMock.failDiscovery = false;
     oidcMock.nextAccessToken = '';
     oidcMock.nextIdToken = '';
@@ -241,6 +243,32 @@ describe('OIDC mobile flow', () => {
     expect(oidcFailureLocation('bind', 'OIDC_IDENTITY_TAKEN')).toBe(
       'http://localhost:5196/settings?oidc_error=OIDC_IDENTITY_TAKEN',
     );
+  });
+
+  it.each(['web', 'mobile'])('blocks new %s identities before issuing sessions when closed', async client => {
+    enableOidc();
+    const start = await app.inject({ method: 'GET', url: '/api/auth/oidc/start?client=' + client });
+    const auth = new URL(String(start.headers.location));
+    await issueMockIdpTokens(auth.searchParams.get('nonce')!);
+    cfg.REGISTRATION_ENABLED = false;
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/auth/oidc/callback?code=sample&state=' + encodeURIComponent(auth.searchParams.get('state')!),
+      headers: { cookie: cookieHeaderFrom(start) },
+    });
+    expect(res.statusCode).toBe(302);
+    const location = new URL(String(res.headers.location));
+    expect(location.searchParams.has('code')).toBe(false);
+    if (client === 'mobile') {
+      expect(location.protocol).toBe('folio:');
+      expect(location.searchParams.get('oidc_error')).toContain('无权限');
+    } else {
+      expect(location.pathname).toBe('/login');
+      expect(location.searchParams.get('oidc_error')).toBe('OIDC_ACCESS_DENIED');
+    }
+    expect(res.cookies.some(c => ['folio_at', 'folio_rt'].includes(c.name))).toBe(false);
+    expect(mem.users).toHaveLength(0);
+    expect(mem.identities).toHaveLength(0);
   });
 
   it('completes start(client=mobile) -> callback(code) -> mobile-exchange(bearer tokens) and rejects replay', async () => {

@@ -48,6 +48,7 @@ export const envSchema = z.object({
   WEB_ORIGIN: z.string().url().default('http://localhost:5197'),
   DATA_DIR: z.string().min(1).default('/tmp/folio-dev-data'),
 
+  REGISTRATION_ENABLED: boolEnum.default('true'),
   OIDC_ISSUER: optionalNonEmpty,
   OIDC_CLIENT_ID: optionalNonEmpty,
   OIDC_CLIENT_SECRET: optionalNonEmpty,

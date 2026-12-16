@@ -34,6 +34,10 @@ export function RegisterScreen() {
     return <Redirect href="/(tabs)" />;
   }
 
+  if (auth.oidcChecked && !auth.registrationEnabled) {
+    return <Redirect href="/login" />;
+  }
+
   const handleRegister = async () => {
     const cleanEmail = email.trim();
     if (!cleanEmail || !password) {
