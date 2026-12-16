@@ -2,6 +2,7 @@ import type { ExpoConfig } from 'expo/config';
 import {
   type ConfigPlugin,
   withAndroidManifest,
+  withMainActivity,
   withAppBuildGradle,
 } from '@expo/config-plugins';
 
@@ -42,6 +43,20 @@ const withEnvReleaseSigning: ConfigPlugin = (config) => {
   });
 };
 
+// RN 0.81's enableEdgeToEdge() runs during super.onCreate and turns
+// Android's contrast scrim back on, overriding the Expo theme resource.
+const withTransparentNavigation: ConfigPlugin = (config) => withMainActivity(config, mod => {
+  const activity = mod.modResults;
+  if (activity.language !== 'kt' || activity.contents.includes('window.isNavigationBarContrastEnforced = false')) return mod;
+  activity.contents = activity.contents.replace(/super\.onCreate\([^)]*\)/, value => value + `
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+      window.isNavigationBarContrastEnforced = false
+    } else if (android.os.Build.VERSION.SDK_INT >= 26) {
+      window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    }`);
+  return mod;
+});
+
 const withCleartextTraffic: ConfigPlugin = (config) => {
   return withAndroidManifest(config, (mod) => {
     const app = mod.modResults.manifest.application?.[0];
@@ -74,6 +89,7 @@ const config: ExpoConfig = {
     bundleIdentifier: 'plus.aimo.folio',
     supportsTablet: true,
   },
+  androidNavigationBar: { enforceContrast: false },
   android: {
     package: 'plus.aimo.folio',
     versionCode,
@@ -88,6 +104,7 @@ const config: ExpoConfig = {
     'expo-secure-store',
     withEnvReleaseSigning as unknown as string,
     withCleartextTraffic as unknown as string,
+    withTransparentNavigation as unknown as string,
   ],
   experiments: { typedRoutes: false },
   extra: { apiUrl },

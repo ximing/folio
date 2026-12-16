@@ -267,3 +267,19 @@ describe('progress-sync', () => {
     });
   });
 });
+
+it('persists the same source passage through offline restart and server sync', async () => {
+  const storage = createMemoryStorage();
+  const position = { chapterIndex: 3, scrollRatio: 0.63, paragraphIndex: 29, paragraphOffset: 12 };
+  const remote = { ...position, updatedAt: '2026-06-01T12:00:00.000Z' };
+  const pushRemote = vi.fn(async () => remote);
+  const first = createProgressSync({ storage, pushRemote });
+  await first.recordProgress('book', position, { immediate: true });
+  expect(pushRemote).toHaveBeenCalledWith('book', position);
+  const local = await createProgressSync({ storage }).loadLocalProgress('book');
+  expect(resolveInitialProgress(null, local)).toMatchObject(position);
+  expect(resolveInitialProgress(remote, null)).toMatchObject(position);
+  const invalid = resolveInitialProgress({ ...remote, paragraphOffset: -1 }, null);
+  expect(invalid.paragraphIndex).toBeUndefined();
+  expect(invalid.scrollRatio).toBe(0.63);
+});

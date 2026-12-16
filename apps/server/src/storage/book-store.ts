@@ -20,7 +20,7 @@ import {
 const zstd = promisify(zstdCompress);
 const decompress = promisify(zstdDecompress);
 
-function compress(data: Buffer) {
+export function compressBookData(data: Buffer) {
   return zstd(data, { params: { [constants.ZSTD_c_compressionLevel]: 9 } });
 }
 
@@ -41,7 +41,7 @@ type Manifest = {
 
 let client: S3Client | undefined;
 
-function storage() {
+export function bookStorage() {
   const {
     BOOK_S3_BUCKET: Bucket, BOOK_S3_REGION: region, BOOK_S3_ENDPOINT: endpoint,
     BOOK_S3_ACCESS_KEY_ID: accessKeyId, BOOK_S3_SECRET_ACCESS_KEY: secretAccessKey,
@@ -142,8 +142,8 @@ export async function writeBookBlobs(input: {
       await both(writeBookFileAtomic(p.body, utf8Buffer), writeBookFileAtomic(p.index, index));
       return { fileRelPath, storageDriver: driver, storageEncoding: 'plain', storedSizeBytes: utf8Buffer.length };
     }
-    const { client, Bucket } = storage();
-    const [bodyZstd, indexZstd] = await Promise.all([compress(utf8Buffer), compress(index)]);
+    const { client, Bucket } = bookStorage();
+    const [bodyZstd, indexZstd] = await Promise.all([compressBookData(utf8Buffer), compressBookData(index)]);
     await both(
       client.send(new PutObjectCommand({
         Bucket, Key: p.bodyKey, Body: bodyZstd, ContentType: 'text/plain; charset=utf-8',
@@ -165,7 +165,7 @@ export async function writeBookBlobs(input: {
 type Unpack = (data: Uint8Array, options: { maxOutputLength: number }) => Promise<Buffer>;
 
 async function fetchBlob(Key: string, maxOutputLength: number, unpack: Unpack = decompress): Promise<Buffer> {
-  const { client, Bucket } = storage();
+  const { client, Bucket } = bookStorage();
   const { Body } = await client.send(new GetObjectCommand({ Bucket, Key }));
   if (!Body) throw new Error('Empty book object');
   return unpack(await Body.transformToByteArray(), { maxOutputLength });
@@ -217,7 +217,7 @@ export async function verifyBookBlobs(
 ): Promise<void> {
   const p = paths(book);
   if (!p.remote) throw new Error('Expected an S3 revision');
-  const { client, Bucket } = storage();
+  const { client, Bucket } = bookStorage();
   const [body, index] = await Promise.all(
     [p.bodyKey, p.indexKey].map((Key) => client.send(new HeadObjectCommand({ Bucket, Key }))),
   );
@@ -345,7 +345,7 @@ export async function deleteBookBlobs(book: Location): Promise<void> {
     return;
   }
   if (p.remote) {
-    const { client, Bucket } = storage();
+    const { client, Bucket } = bookStorage();
     await both(
       client.send(new DeleteObjectCommand({ Bucket, Key: p.bodyKey })),
       client.send(new DeleteObjectCommand({ Bucket, Key: p.indexKey })),

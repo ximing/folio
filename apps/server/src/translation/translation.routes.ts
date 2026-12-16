@@ -1,7 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { TRANSLATION_SAMPLES, translationBatchInputSchema, translationSegments } from '@folio/dto';
+import {
+  TRANSLATION_SAMPLES, bookTranslationPreferenceInputSchema, cachedTranslationsInputSchema,
+  chapterFingerprint, translationBatchInputSchema, translationSegments,
+} from '@folio/dto';
 import { requireUser } from '../auth/authenticate.js';
 import { getBookChapter } from '../books/books.service.js';
 import { AppError } from '../errors.js';
@@ -9,8 +12,13 @@ import { ModelError, translateParagraphs } from './model.js';
 import {
   deleteSettings, publicSettings, readSettings, resolveSettings, saveSettings, type Secrets,
 } from './settings.js';
+import {
+  cachedLines, chapterScope, clearTranslations, createTranslationStore, digest, publicPreference,
+  readPreference, savePreference, stale,
+} from './translations.js';
 
-const chapterParams = z.object({ id: z.string().uuid(), index: z.coerce.number().int().nonnegative() });
+const bookParams = z.object({ id: z.string().uuid() });
+const chapterParams = bookParams.extend({ index: z.coerce.number().int().nonnegative() });
 
 async function generate(settings: Secrets, texts: string[], signal: AbortSignal) {
   try {
@@ -21,50 +29,24 @@ async function generate(settings: Secrets, texts: string[], signal: AbortSignal)
   }
 }
 
-// Cache only validated results in this server process. Never persist novel text in PG.
-function createBatchCache() {
-  const entries = new Map<string, { result: string[]; bytes: number }>();
-  let size = 0;
-  function drop(key: string) {
-    size -= entries.get(key)?.bytes ?? 0;
-    entries.delete(key);
-  }
-  return {
-    get(key: string) {
-      const value = entries.get(key);
-      if (value) {
-        entries.delete(key);
-        entries.set(key, value);
-        return value.result;
-      }
-    },
-    put(key: string, result: string[]) {
-      drop(key);
-      const bytes = Buffer.byteLength(JSON.stringify(result));
-      size += bytes;
-      entries.set(key, { result, bytes });
-      while (size > 32 * 1024 * 1024 || entries.size > 2048) drop(entries.keys().next().value!);
-    },
-    clearUser(userId: string) {
-      for (const key of entries.keys()) if (key.startsWith(userId + ':')) drop(key);
-    },
-  };
-}
-
 export function registerTranslationRoutes(app: FastifyInstance) {
   const auth = { preHandler: [app.authenticate], bodyLimit: 32 * 1024 };
-  const cache = createBatchCache();
+  const store = createTranslationStore();
+  const pending = new Map<string, Promise<string[]>>();
   const active = new Map<string, { promise: Promise<string[]>; controller: AbortController; readers: number }>();
 
   // Only cancel an upstream request when its last reader disconnects.
-  async function run(userId: string, key: string, reply: FastifyReply, settings: Secrets, texts: string[]) {
+  async function run(
+    userId: string, key: string, reply: FastifyReply,
+    work: (signal: AbortSignal) => Promise<string[]>,
+  ) {
     let flight = active.get(key);
     if (!flight || flight.controller.signal.aborted) {
       if (active.size >= 32 || [...active.keys()].filter(k => k.startsWith(userId + ':')).length >= 3) {
         throw AppError.of(429, 'RATE_LIMITED');
       }
       const controller = new AbortController();
-      const promise = generate(settings, texts, controller.signal).finally(() => {
+      const promise = work(controller.signal).finally(() => {
         if (active.get(key)?.controller === controller) active.delete(key);
       });
       flight = { controller, promise, readers: 0 };
@@ -84,9 +66,10 @@ export function registerTranslationRoutes(app: FastifyInstance) {
     }
   }
 
-  function clear(userId: string) {
-    cache.clearUser(userId);
-    for (const [key, value] of active) if (key.startsWith(userId + ':')) value.controller.abort();
+  function clear(userId: string, bookId?: string) {
+    const prefix = userId + ':' + (bookId ? bookId + ':' : '');
+    store.clear(prefix);
+    for (const [key, value] of active) if (key.startsWith(prefix)) value.controller.abort();
   }
 
   app.get('/api/me/translation', auth, async (req, reply) => {
@@ -114,32 +97,99 @@ export function registerTranslationRoutes(app: FastifyInstance) {
   app.post('/api/me/translation/test', auth, async (req, reply) => {
     const userId = requireUser(req).id;
     const settings = await resolveSettings(userId, req.body);
-    const [translation] = await run(userId, userId + ':test:' + randomUUID(), reply, settings,
-      [TRANSLATION_SAMPLES[settings.sourceLanguage]!]);
+    const [translation] = await run(userId, userId + ':test:' + randomUUID(), reply,
+      signal => generate(settings, [TRANSLATION_SAMPLES[settings.sourceLanguage]!], signal));
     return { translation };
+  });
+
+  app.get('/api/books/:id/translation', auth, async (req, reply) => {
+    const userId = requireUser(req).id;
+    const { id } = bookParams.parse(req.params);
+    reply.header('cache-control', 'no-store');
+    const row = await readPreference(userId, id);
+    if (!row) return null;
+    const saved = await readSettings(userId);
+    return saved ? publicPreference(row, saved) : null;
+  });
+
+  app.put('/api/books/:id/translation', auth, async (req, reply) => {
+    const userId = requireUser(req).id;
+    const { id } = bookParams.parse(req.params);
+    const input = bookTranslationPreferenceInputSchema.parse(req.body);
+    const saved = await readSettings(userId);
+    if (!saved && input.mode !== 'original') {
+      throw new AppError(409, 'TRANSLATION_NOT_CONFIGURED', '请先设置翻译模型。');
+    }
+    const row = await savePreference(userId, id, input);
+    reply.header('cache-control', 'no-store');
+    return publicPreference(row, saved ?? undefined);
+  });
+
+  app.delete('/api/books/:id/translations', auth, async (req, reply) => {
+    const userId = requireUser(req).id;
+    const { id } = bookParams.parse(req.params);
+    await clearTranslations(userId, id);
+    clear(userId, id);
+    return reply.code(204).send();
+  });
+
+  app.post('/api/books/:id/chapters/:index/translations', auth, async (req, reply) => {
+    const userId = requireUser(req).id;
+    const { id, index } = chapterParams.parse(req.params);
+    const { sourceLanguage, targetLanguage, chapterFingerprint: expected } = cachedTranslationsInputSchema.parse(req.body);
+    const saved = await readSettings(userId);
+    if (!saved) throw new AppError(409, 'TRANSLATION_NOT_CONFIGURED', '请先设置翻译模型。');
+    const { content, title } = await getBookChapter(userId, id, index);
+    if (expected && chapterFingerprint(content, title) !== expected) throw stale();
+    const scope = await chapterScope(userId, id, index, { ...saved, sourceLanguage, targetLanguage });
+    reply.header('cache-control', 'no-store');
+    return cachedLines(scope, translationSegments(content, title), await store.read(scope), targetLanguage);
   });
 
   app.post('/api/books/:id/chapters/:index/translate', auth, async (req, reply) => {
     const userId = requireUser(req).id;
     const { id, index } = chapterParams.parse(req.params);
-    const { start, paragraphs, sourceLanguage, targetLanguage } = translationBatchInputSchema.parse(req.body);
+    const input = translationBatchInputSchema.parse(req.body);
+    const { start, paragraphs, sourceLanguage, targetLanguage } = input;
     const saved = await readSettings(userId);
     if (!saved) throw new AppError(409, 'TRANSLATION_NOT_CONFIGURED', '请先设置翻译模型。');
 
-    // Check ownership and compare with the current revision, including offline clients.
+    // Validate ownership and the client revision even when everything is cached.
     const chapter = await getBookChapter(userId, id, index);
     const segments = translationSegments(chapter.content, chapter.title);
-    if (paragraphs.some((text, i) => segments[start + i]?.text !== text)) {
-      throw new AppError(409, 'TRANSLATION_STALE', '正文已更新，请重新加载章节或更新离线缓存。');
-    }
+    if (paragraphs.some((text, i) => segments[start + i]?.text !== text)) throw stale();
     const settings = { ...saved, sourceLanguage, targetLanguage };
-    const key = userId + ':' + createHash('sha256')
-      .update(JSON.stringify([id, index, start, settings, paragraphs])).digest('hex');
+    const scope = await chapterScope(userId, id, index, settings, input.cacheKey);
+    const group = store.keyOf(scope);
+    const hashes = paragraphs.map(digest);
+    const key = group + ':' + digest(JSON.stringify(hashes));
     reply.header('cache-control', 'no-store');
-    const hit = cache.get(key);
-    if (hit) return { translations: hit };
-    const translations = await run(userId, key, reply, settings, paragraphs);
-    cache.put(key, translations);
+
+    // Coalesce identical requests. If another device sent a partially overlapping
+    // batch, wait only for the overlapping work before calculating the missing set.
+    const translations = await run(userId, key, reply, signal => {
+      const keys = hashes.map(hash => group + ':' + hash);
+      const previous = keys.map(k => pending.get(k)).filter(Boolean);
+      const task = (async () => {
+        if (previous.length) await Promise.allSettled(previous);
+        if (signal.aborted) throw stale();
+        const latest = previous.length ? await chapterScope(userId, id, index, settings, scope.cacheKey) : scope;
+        const cached = await store.read(latest);
+        const missing = new Map<string, string>();
+        hashes.forEach((hash, i) => {
+          if (!cached.has(hash)) missing.set(hash, paragraphs[i]!);
+        });
+        if (!missing.size) return hashes.map(hash => cached.get(hash)!);
+        const result = await generate(settings, [...missing.values()], signal);
+        const additions = new Map([...missing.keys()].map((hash, i) => [hash, result[i]!]));
+        const merged = await store.merge(latest, additions, signal);
+        return hashes.map(hash => merged.get(hash)!);
+      })().finally(() => {
+        for (const k of keys) if (pending.get(k) === task) pending.delete(k);
+      });
+      for (const k of keys) pending.set(k, task);
+      return task;
+    });
     return { translations };
   });
 }

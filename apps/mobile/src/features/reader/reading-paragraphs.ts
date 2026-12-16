@@ -8,7 +8,7 @@ export interface ReadingParagraph {
 
 export function readingParagraphs(
   source: readonly string[],
-  translated: readonly string[],
+  translated: readonly (string | null)[],
   mode: TranslationMode,
 ): ReadingParagraph[] {
   return source.map((text, index) => {

@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  FlatList,
+  Animated,
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
 } from 'react-native';
 import type { ChapterDetail } from '@folio/dto';
 import { computeReadingPercent } from '../../lib/format.js';
@@ -23,10 +22,16 @@ import {
   PAGE_VERTICAL_PADDING,
   pageIndexToScrollRatio,
   paginateChapter,
-  reflowPageIndex,
+  anchorPageIndex,
+  getPageAnchor,
+  type PageAnchor,
+  type ReadingAnchor,
   scrollRatioToPageIndex,
   type ReaderPageData,
 } from './paginator.js';
+
+import { useStableParagraphs } from './use-stable-paragraphs.js';
+import type { VisibleWindow } from './visible-window.js';
 
 function formatClock(date = new Date()): string {
   const hh = String(date.getHours()).padStart(2, '0');
@@ -46,7 +51,10 @@ export interface PagedReaderViewProps {
   onWord: (word: string) => void;
   lookupTranslation: boolean;
   translatedOnly: boolean;
-  onPageRatioChange: (ratio: number, pageIndex: number, totalPages: number) => void;
+  initialAnchor?: ReadingAnchor;
+  sourceLengths: readonly number[];
+  onVisible: (window: VisibleWindow) => void;
+  onPageRatioChange: (ratio: number, anchor?: ReadingAnchor) => void;
   onToggleChrome: () => void;
   onRequestPrevChapter: () => void;
   onRequestNextChapter: () => void;
@@ -65,25 +73,24 @@ export function PagedReaderView({
   lookupTranslation,
   translatedOnly,
   onPageRatioChange,
+  initialAnchor,
+  sourceLengths,
+  onVisible,
   onToggleChrome,
   onRequestPrevChapter,
   onRequestNextChapter,
 }: PagedReaderViewProps) {
   const rt = useReaderTheme(prefs.theme);
-  const flatListRef = useRef<FlatList<ReaderPageData>>(null);
+  const { displayed, freeze, resume } = useStableParagraphs(paragraphs);
+  const [position, setPosition] = useState<PageAnchor | undefined>(initialAnchor);
+  const pivot = useRef<PageAnchor | undefined>(initialAnchor);
+  const slide = useRef(new Animated.Value(0)).current;
+  const animating = useRef(false);
 
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [pageIndex, setPageIndex] = useState(0);
   const [clock, setClock] = useState(() => formatClock());
 
-  const pageIndexRef = useRef(0);
-  const previousPages = useRef<ReaderPageData[]>([]);
-  const lastChapterIndexRef = useRef<number | null>(null);
   const pressStartRef = useRef({ x: 0, y: 0 });
-  const touchStartXRef = useRef(0);
-  const touchStartPageRef = useRef(0);
-  const lastBoundaryJumpAtRef = useRef(0);
-
   useEffect(() => {
     const timer = setInterval(() => {
       setClock(formatClock());
@@ -96,7 +103,9 @@ export function PagedReaderView({
     return paginateChapter({
       chapterTitle: chapter.title,
       content: chapter.content,
-      paragraphs,
+      paragraphs: displayed,
+      sourceLengths,
+      anchor: pivot.current,
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
       fontSize: prefs.fontSize,
@@ -108,7 +117,8 @@ export function PagedReaderView({
   }, [
     chapter.title,
     chapter.content,
-    paragraphs,
+    displayed,
+    sourceLengths,
     viewport.width,
     viewport.height,
     prefs.fontSize,
@@ -123,41 +133,22 @@ export function PagedReaderView({
   );
   const lineHeightPx = Math.round(prefs.fontSize * prefs.lineHeight);
 
-  // Sync page position whenever chapter changes OR pagination recalculates (fontSize, layout, etc.)
-  useEffect(() => {
-    if (pages.length === 0 || viewport.width <= 0) return;
+  const pageIndex = position ? anchorPageIndex(pages, position)
+    : scrollRatioToPageIndex(enterAtEnd ? 1 : initialScrollRatio, pages.length);
+  const page = pages[pageIndex];
 
-    const chapterChanged = lastChapterIndexRef.current !== chapter.index;
-    lastChapterIndexRef.current = chapter.index;
-
-    const targetIndex = chapterChanged
-      ? scrollRatioToPageIndex(enterAtEnd ? 1 : initialScrollRatio, pages.length)
-      : reflowPageIndex(previousPages.current, pageIndexRef.current, pages);
-
-    previousPages.current = pages;
-    pageIndexRef.current = targetIndex;
-    setPageIndex(targetIndex);
-
-    const frame = requestAnimationFrame(() => {
-      flatListRef.current?.scrollToOffset({
-        offset: targetIndex * viewport.width,
-        animated: false,
-      });
-    });
-
-    if (chapterChanged && enterAtEnd) {
-      onPageRatioChange(pageIndexToScrollRatio(targetIndex, pages.length), targetIndex, pages.length);
+  // The center panel is always the same native view. New batches can change
+  // page numbers on either side, but only a tap or a swipe moves the track.
+  useLayoutEffect(() => {
+    if (!page) return;
+    const start = getPageAnchor(page);
+    if (!start) return;
+    if (!position) {
+      pivot.current = start;
+      setPosition(start);
     }
-
-    return () => cancelAnimationFrame(frame);
-  }, [
-    chapter.index,
-    enterAtEnd,
-    initialScrollRatio,
-    onPageRatioChange,
-    pages,
-    viewport.width,
-  ]);
+    onVisible({ ...start, last: page.paragraphs.at(-1)?.paragraphIndex ?? 0 });
+  }, [page, position, onVisible]);
 
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -166,87 +157,54 @@ export function PagedReaderView({
     setViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
   }, []);
 
-  const commitPageIndex = useCallback(
-    (nextIndex: number) => {
-      if (pages.length === 0) return;
-      const clamped = Math.max(0, Math.min(pages.length - 1, nextIndex));
-      if (clamped !== pageIndexRef.current) {
-        pageIndexRef.current = clamped;
-        setPageIndex(clamped);
-        const ratio = pageIndexToScrollRatio(clamped, pages.length);
-        onPageRatioChange(ratio, clamped, pages.length);
+  const turn = useCallback((delta: number) => {
+    if (animating.current) return;
+    const target = pageIndex + delta;
+    const next = pages[target];
+    if (!next || delta === 0) {
+      slide.setValue(0);
+      resume();
+      if (delta < 0) onRequestPrevChapter();
+      if (delta > 0) onRequestNextChapter();
+      return;
+    }
+    animating.current = true;
+    freeze();
+    Animated.timing(slide, {
+      toValue: -delta * viewport.width, duration: 140, useNativeDriver: true,
+    }).start(({ finished }) => {
+      animating.current = false;
+      if (finished) {
+        const start = getPageAnchor(next) ?? { paragraphIndex: 0, paragraphOffset: 0 };
+        pivot.current = start;
+        setPosition(start);
+        onPageRatioChange(pageIndexToScrollRatio(target, pages.length), start);
       }
-    },
-    [onPageRatioChange, pages.length],
-  );
+      slide.setValue(0);
+      resume();
+    });
+  }, [freeze, onPageRatioChange, onRequestNextChapter, onRequestPrevChapter,
+    pageIndex, pages, resume, slide, viewport.width]);
 
-  const triggerBoundaryJump = useCallback(
-    (direction: 'prev' | 'next') => {
-      const now = Date.now();
-      if (now - lastBoundaryJumpAtRef.current < 400) return;
-      lastBoundaryJumpAtRef.current = now;
-      if (direction === 'prev') {
-        onRequestPrevChapter();
-      } else {
-        onRequestNextChapter();
-      }
+  // Keep the native responder across renders while a translation finishes under a finger.
+  const gesture = useRef({ freeze, turn, pageIndex, count: pages.length, width: viewport.width });
+  gesture.current = { freeze, turn, pageIndex, count: pages.length, width: viewport.width };
+  const swipe = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, { dx, dy }) =>
+      !animating.current && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy),
+    onPanResponderGrant: () => gesture.current.freeze(),
+    onPanResponderMove: (_, { dx }) => {
+      const { pageIndex, count, width } = gesture.current;
+      const boundary = (dx > 0 && pageIndex === 0) || (dx < 0 && pageIndex === count - 1);
+      slide.setValue(boundary ? dx * 0.15 : Math.max(-width, Math.min(width, dx)));
     },
-    [onRequestNextChapter, onRequestPrevChapter],
-  );
-
-  const goToPage = useCallback(
-    (target: number) => {
-      if (pages.length === 0 || viewport.width <= 0) return;
-      if (target < 0) {
-        triggerBoundaryJump('prev');
-        return;
-      }
-      if (target >= pages.length) {
-        triggerBoundaryJump('next');
-        return;
-      }
-      flatListRef.current?.scrollToOffset({
-        offset: target * viewport.width,
-        animated: true,
-      });
-      commitPageIndex(target);
+    onPanResponderRelease: (_, { dx, vx }) => {
+      const move = Math.abs(dx) > 52 || (Math.abs(dx) > 20 && Math.abs(vx) > 0.45);
+      gesture.current.turn(move ? (dx > 0 ? -1 : 1) : 0);
     },
-    [commitPageIndex, pages.length, triggerBoundaryJump, viewport.width],
-  );
-
-  const handleMomentumScrollEnd = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (viewport.width <= 0) return;
-      const offsetX = event.nativeEvent.contentOffset.x;
-      const next = Math.round(offsetX / viewport.width);
-      commitPageIndex(next);
-    },
-    [commitPageIndex, viewport.width],
-  );
-
-  const handleTouchStart = useCallback((event: GestureResponderEvent) => {
-    touchStartXRef.current = event.nativeEvent.pageX;
-    touchStartPageRef.current = pageIndexRef.current;
-  }, []);
-
-  const handleTouchEnd = useCallback(
-    (event: GestureResponderEvent) => {
-      if (pages.length === 0) return;
-      const dx = event.nativeEvent.pageX - touchStartXRef.current;
-      const startedPage = touchStartPageRef.current;
-      const currentPage = pageIndexRef.current;
-      if (startedPage === 0 && currentPage === 0 && dx > 52) {
-        triggerBoundaryJump('prev');
-      } else if (
-        startedPage === pages.length - 1 &&
-        currentPage === pages.length - 1 &&
-        dx < -52
-      ) {
-        triggerBoundaryJump('next');
-      }
-    },
-    [pages.length, triggerBoundaryJump],
-  );
+    onPanResponderTerminate: () => gesture.current.turn(0),
+  }), [slide]);
+  useEffect(() => () => slide.stopAnimation(), [slide]);
 
   const handlePagePressIn = useCallback((event: GestureResponderEvent) => {
     pressStartRef.current = {
@@ -266,27 +224,18 @@ export function PagedReaderView({
 
       const xRatio = endX / viewport.width;
       if (xRatio < 0.3) {
-        goToPage(pageIndexRef.current - 1);
+        turn(-1);
       } else if (xRatio > 0.7) {
-        goToPage(pageIndexRef.current + 1);
+        turn(1);
       } else {
         onToggleChrome();
       }
     },
-    [goToPage, onToggleChrome, viewport.width],
-  );
-
-  const getItemLayout = useCallback(
-    (_data: ArrayLike<ReaderPageData> | null | undefined, index: number) => ({
-      length: viewport.width,
-      offset: viewport.width * index,
-      index,
-    }),
-    [viewport.width],
+    [onToggleChrome, turn, viewport.width],
   );
 
   const renderPage = useCallback(
-    ({ item }: { item: ReaderPageData }) => {
+    (item: ReaderPageData) => {
       const pageRatio = pageIndexToScrollRatio(item.pageIndex, item.totalPages);
       const overallPercent = computeReadingPercent(chapterIndex, pageRatio, chaptersCount);
       return (
@@ -392,27 +341,24 @@ export function PagedReaderView({
       style={[styles.container, { backgroundColor: rt.sheetBg }]}
       onLayout={handleLayout}
     >
-      {viewport.width > 0 && pages.length > 0 ? (
-        <FlatList
-          ref={flatListRef}
-          data={pages}
-          extraData={`${prefs.theme}-${highlightQuery}-${clock}-${pageIndex}`}
-          keyExtractor={(item) => `${chapter.index}-${item.pageIndex}`}
-          horizontal
-          pagingEnabled
-          bounces={false}
-          showsHorizontalScrollIndicator={false}
-          getItemLayout={getItemLayout}
-          windowSize={3}
-          initialNumToRender={2}
-          maxToRenderPerBatch={2}
-          removeClippedSubviews
-          onMomentumScrollEnd={handleMomentumScrollEnd}
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
-          renderItem={renderPage}
-        />
-      ) : null}
+      {page && (
+        <Animated.View
+          {...swipe.panHandlers}
+          style={{ flexDirection: 'row', width: viewport.width * 3, marginLeft: -viewport.width,
+            transform: [{ translateX: slide }] }}
+        >
+          {[-1, 0, 1].map(delta => {
+            const item = pages[pageIndex + delta];
+            return (
+              <View key={delta} style={{ width: viewport.width }}
+                accessibilityElementsHidden={delta !== 0}
+                importantForAccessibility={delta === 0 ? 'auto' : 'no-hide-descendants'}>
+                {item ? renderPage(item) : null}
+              </View>
+            );
+          })}
+        </Animated.View>
+      )}
     </View>
   );
 }
@@ -420,6 +366,7 @@ export function PagedReaderView({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    overflow: 'hidden',
   },
   page: {
     flexDirection: 'column',

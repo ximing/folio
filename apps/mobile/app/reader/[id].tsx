@@ -1,4 +1,5 @@
 import { useLocalSearchParams } from 'expo-router';
+import { useAuth } from '../../src/services/auth.service.js';
 import { RequireAuth } from '../../src/components/RequireAuth.js';
 import { ReaderScreen } from '../../src/features/reader/ReaderScreen.js';
 
@@ -12,6 +13,7 @@ export default function ReaderRoute() {
     chapter?: string | string[];
     q?: string | string[];
   }>();
+  const { serverUrl, user } = useAuth();
   const bookId = pickSingleParam(id);
   if (!bookId) return null;
 
@@ -25,7 +27,7 @@ export default function ReaderRoute() {
   return (
     <RequireAuth>
       <ReaderScreen
-        key={bookId}
+        key={JSON.stringify([serverUrl, user?.id, bookId])}
         bookId={bookId}
         initialChapterIndex={initialChapterIndex}
         initialQuery={initialQuery}

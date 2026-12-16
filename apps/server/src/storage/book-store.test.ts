@@ -11,6 +11,9 @@ import {
   deleteBookBlobs, ensureLocalBookFile, openLocalBook, planBookBlobs, readBookChapters,
   loadGzipForConversion, readBookBodyForSync, readChaptersForSync, verifyBookBlobs, writeBookBlobs,
 } from './book-store.js';
+import {
+  createArchive, readTranslatedSegments, removeTranslationArchive, translationIndex, writeTranslatedSegments,
+} from './translation-archive.js';
 import { bookRelPathFor, readChapterSlice, resolveSafeBookPath, writeBookFileAtomic } from './local-books.js';
 
 const { send, constructor, query } = vi.hoisted(() => ({
@@ -224,5 +227,47 @@ describe('book revisions', () => {
     } finally {
       await handle.close();
     }
+  });
+});
+
+describe('per-book translation archives', () => {
+  const scope = { userId, bookId: id, cacheVersion: randomUUID(), storageDriver: 's3' as const };
+  const profile = 'f'.repeat(64);
+  const items = new Map([['c'.repeat(64), 'The rain stopped.']]);
+
+  it('persists Zstd objects across book revisions, with a manifest scoped to one generation', async () => {
+    const book = await save();
+    await createArchive(scope);
+    expect(await readTranslatedSegments(scope, 0, profile)).toEqual(new Map());
+    await writeTranslatedSegments(scope, 0, profile, items);
+    await deleteBookBlobs(book);
+    expect(objects.size).toBe(2);
+    const index = translationIndex(scope);
+    const file = '0-' + profile + '.json.zst';
+    expect(JSON.parse(zstdDecompressSync(objects.get(index)!).toString())).toEqual({ v: 1, files: [file] });
+    expect(JSON.parse(zstdDecompressSync(objects.get(index.replace('index.json.zst', file))!).toString()))
+      .toEqual({ v: 1, items: [...items] });
+    expect(await readTranslatedSegments(scope, 0, profile)).toEqual(items);
+    expect(await readTranslatedSegments(scope, 1, profile)).toEqual(new Map());
+    expect(await readTranslatedSegments(scope, 0, 'b'.repeat(64))).toEqual(new Map());
+    const next = { ...scope, cacheVersion: randomUUID() };
+    await createArchive(next);
+    expect(await removeTranslationArchive(scope)).toBe(true);
+    expect([...objects.keys()]).toEqual([translationIndex(next)]);
+    expect(await removeTranslationArchive(scope)).toBe(true);
+  });
+
+  it('bounds cleanup passes, rejects invalid file names and never lists bucket contents', async () => {
+    await createArchive(scope);
+    for (let i = 0; i < 34; i++) await writeTranslatedSegments(scope, i, profile, items);
+    expect(await removeTranslationArchive(scope)).toBe(false);
+    expect(objects.size).toBe(3);
+    expect(await removeTranslationArchive(scope)).toBe(true);
+    expect(objects.size).toBe(0);
+    expect(() => translationIndex({ ...scope, cacheVersion: '../' })).toThrow();
+    await expect(writeTranslatedSegments(scope, 0, '../', items)).rejects.toThrow();
+    objects.set(translationIndex(scope), zstdCompressSync(JSON.stringify({ v: 1, files: ['../../index.json.zst'] })));
+    await expect(removeTranslationArchive(scope)).rejects.toThrow();
+    expect(objects.size).toBe(1);
   });
 });

@@ -1,18 +1,40 @@
-import { Component, createRef } from 'react';
+import { Component, createRef, memo } from 'react';
 import type { TranslationMode } from '@folio/dto';
 import { wordText } from './WordCard.js';
+import { visibleParagraphs } from '../lib/reader-viewport.js';
 
 interface Props {
   paragraphs: string[];
   query: string;
-  lines?: string[];
+  lines?: (string | null)[];
   mode: TranslationMode;
   target: string;
   failed: boolean;
 }
 
-// Keep the paragraph crossing the reading line in place as batches arrive above it.
-// A stable wrapper per TXT paragraph also preserves search targets through mode changes.
+// Large chapters can contain thousands of interactive word targets. Mount only
+// the newly translated ones as each batch arrives.
+const Passage = memo(function Passage({
+  para, query, translated, mode, target, failed,
+}: Omit<Props, 'paragraphs' | 'lines'> & { para: string; translated?: string | null }) {
+  const showOriginal = mode !== 'translated' || (!translated && failed);
+  const match = query && para.toLowerCase().includes(query.toLowerCase());
+  const rendered = translated && target === 'en' ? wordText(translated) : translated;
+  return (
+    <p className={match ? 'matched-paragraph' : undefined}>
+      {showOriginal && wordText(para, match ? query : '')}
+      {translated && (
+        <span className="translated-text" lang={target}>
+          {match && !showOriginal ? <mark>{rendered}</mark> : rendered}
+        </span>
+      )}
+      {!showOriginal && !translated && <span className="translation-pending">{para}</span>}
+    </p>
+  );
+});
+
+// Preserve the visible line when content above it changes, e.g. after restoring
+// a partial cache. Appending translations below it requires no scroll adjustment.
 export class ReadingParagraphs extends Component<Props> {
   private body = createRef<HTMLDivElement>();
 
@@ -20,15 +42,14 @@ export class ReadingParagraphs extends Component<Props> {
     const body = this.body.current;
     if (!body || previous.paragraphs !== this.props.paragraphs || window.scrollY < 1 ||
         (previous.lines === this.props.lines && previous.mode === this.props.mode)) return null;
-    if (body.getBoundingClientRect().top > 72) return null;
-    const node = Array.from(body.children).find((item) => item.getBoundingClientRect().bottom > 72);
-    return node ? { node, top: node.getBoundingClientRect().top } : null;
+    const visible = visibleParagraphs(body);
+    return visible ? { node: visible.node, top: visible.rect.top } : null;
   }
 
   componentDidUpdate(_: Props, _state: unknown, anchor?: { node: Element; top: number } | null) {
     if (anchor?.node.isConnected) {
       const delta = anchor.node.getBoundingClientRect().top - anchor.top;
-      if (delta) window.scrollBy({ top: delta, behavior: 'instant' });
+      if (Math.abs(delta) >= 1) window.scrollBy({ top: delta, behavior: 'instant' });
     }
   }
 
@@ -36,23 +57,10 @@ export class ReadingParagraphs extends Component<Props> {
     const { paragraphs, mode, query, lines, target, failed } = this.props;
     return (
       <div ref={this.body} className="reading-paragraphs" data-mode={mode}>
-        {paragraphs.map((para, index) => {
-          const translated = mode === 'original' ? undefined : lines?.[index];
-          const showOriginal = mode !== 'translated' || (!translated && failed);
-          const match = query && para.toLowerCase().includes(query.toLowerCase());
-          const rendered = translated && target === 'en' ? wordText(translated) : translated;
-          return (
-            <p key={index} className={match ? 'matched-paragraph' : undefined}>
-              {showOriginal && wordText(para, match ? query : '')}
-              {translated && (
-                <span className="translated-text" lang={target}>
-                  {match && !showOriginal ? <mark>{rendered}</mark> : rendered}
-                </span>
-              )}
-              {!showOriginal && !translated && <span className="translation-pending" aria-hidden="true">{para}</span>}
-            </p>
-          );
-        })}
+        {paragraphs.map((para, index) => (
+          <Passage key={index} para={para} query={query} mode={mode} failed={failed} target={target}
+            translated={mode === 'original' ? undefined : lines?.[index]} />
+        ))}
       </div>
     );
   }

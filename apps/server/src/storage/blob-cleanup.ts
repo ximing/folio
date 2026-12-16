@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, lte } from 'drizzle-orm';
 import { getDb, type Database } from '../db/index.js';
-import { bookBlobCleanup as queue, books, type BookRow } from '../db/schema.js';
+import { bookBlobCleanup as queue, bookTranslationPreferences as preferences, books, type BookRow } from '../db/schema.js';
+import { removeTranslationArchive, translationIndex } from './translation-archive.js';
 import { deleteBookBlobs } from './book-store.js';
 
 type Version = Pick<BookRow, 'id' | 'userId' | 'fileRelPath' | 'storageDriver'>;
@@ -16,6 +17,24 @@ export async function enqueueBlobCleanup(
     fileRelPath: book.fileRelPath, runAfter: new Date(Date.now() + delayMs),
   }).returning({ id: queue.id });
   return job!.id;
+}
+
+// Take the book lock before reading a preference so first-time creation cannot
+// race the cascading DELETE. The queue survives the deleted preference row.
+export async function enqueueTranslationCleanup(
+  tx: Pick<Database, 'insert' | 'select'>, userId: string, bookId: string,
+): Promise<string | undefined> {
+  await tx.select({ id: books.id }).from(books)
+    .where(and(eq(books.id, bookId), eq(books.userId, userId))).for('update');
+  const [row] = await tx.select().from(preferences)
+    .where(and(eq(preferences.userId, userId), eq(preferences.bookId, bookId))).for('update');
+  if (!row) return;
+  const driver = row.storageDriver;
+  if (driver !== 'local' && driver !== 's3') throw new Error('Unexpected translation storage driver');
+  return enqueueBlobCleanup(tx, {
+    userId, id: bookId, storageDriver: driver,
+    fileRelPath: translationIndex({ ...row, storageDriver: driver }),
+  }, 0);
 }
 
 export async function scheduleRetainedCleanup(tx: Pick<Database, 'update'>, bookId: string) {
@@ -43,7 +62,15 @@ export async function runBlobCleanup(id?: string): Promise<void> {
         .where(eq(books.id, leased.bookId));
       if (current?.path !== leased.fileRelPath) {
         try {
-          await deleteBookBlobs({ ...leased, id: leased.bookId });
+          if (leased.fileRelPath.includes('/translations/')) {
+            const archive = { ...leased, cacheVersion: leased.fileRelPath.split('/')[4]! };
+            if (translationIndex(archive) !== leased.fileRelPath) throw new Error('Invalid archive path');
+            const [active] = await tx.select({ id: preferences.bookId }).from(preferences)
+              .where(and(eq(preferences.bookId, leased.bookId), eq(preferences.cacheVersion, archive.cacheVersion)));
+            if (!active && !(await removeTranslationArchive(archive))) return;
+          } else {
+            await deleteBookBlobs({ ...leased, id: leased.bookId });
+          }
         } catch {
           await tx.update(queue).set({ id: randomUUID(), runAfter: new Date(Date.now() + 300_000) })
             .where(eq(queue.id, job.id));

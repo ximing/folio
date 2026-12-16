@@ -65,6 +65,9 @@ export const tagsArraySchema = z
 
 export const readingProgressSchema = z.object({
   chapterIndex: z.number().int().min(0),
+  // Source text coordinates survive changes to font, paper size and bilingual layout.
+  paragraphIndex: z.number().int().min(0).max(2147483647).optional(),
+  paragraphOffset: z.number().int().min(0).max(2147483647).optional(),
   scrollRatio: z.number().min(0).max(1),
   updatedAt: isoDateSchema,
 });
@@ -203,6 +206,9 @@ export type InBookSearchResponse = z.infer<typeof inBookSearchResponseSchema>;
 
 export const updateReadingProgressInputSchema = z.object({
   chapterIndex: z.number().int().min(0),
+  // Source text coordinates survive changes to font, paper size and bilingual layout.
+  paragraphIndex: z.number().int().min(0).max(2147483647).optional(),
+  paragraphOffset: z.number().int().min(0).max(2147483647).optional(),
   scrollRatio: z.number().min(0).max(1).default(0),
 });
 export type UpdateReadingProgressInput = z.infer<typeof updateReadingProgressInputSchema>;

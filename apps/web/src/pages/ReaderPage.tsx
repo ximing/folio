@@ -1,9 +1,11 @@
 import { WordLayer } from '../components/WordCard.js';
 import { splitTranslationParagraphs } from '@folio/dto';
-import { TranslationMenu, useReaderTranslation } from '../components/TranslationMenu.js';
+import { readingPosition, restoreReadingPosition } from '../lib/reader-viewport.js';
+import { useReaderTranslation } from '../lib/use-reader-translation.js';
+import { TranslationMenu } from '../components/TranslationMenu.js';
 import { ReadingParagraphs } from '../components/ReadingParagraphs.js';
 import { Button, Input, Slider } from '../components/controls.js';
-import type { Book, ChapterDetail, ChapterSummary, InBookSearchResponse } from '@folio/dto';
+import type { Book, ChapterDetail, ChapterSummary, InBookSearchResponse, UpdateReadingProgressInput } from '@folio/dto';
 import {
   AlertCircle,
   ArrowLeft,
@@ -25,6 +27,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -78,6 +81,11 @@ function ChapterProgress() {
 }
 
 export function ReaderPage() {
+  const { id } = useParams();
+  return <BookReader key={id} />;
+}
+
+function BookReader() {
   const { id, chapterIndex: chapterParam } = useParams<{ id: string; chapterIndex?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -88,6 +96,10 @@ export function ReaderPage() {
   const [book, setBook] = useState<Book | null>(null);
   const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [chapter, setChapter] = useState<ChapterDetail | null>(null);
+  const paragraphs = useMemo(
+    () => chapter ? splitTranslationParagraphs(chapter.content, chapter.title) : [],
+    [chapter],
+  );
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
 
   const [loadingInit, setLoadingInit] = useState(true);
@@ -120,10 +132,10 @@ export function ReaderPage() {
   const article = useRef<HTMLDivElement>(null);
   const drawerTrigger = useRef<HTMLButtonElement>(null);
   const activeTocItemRef = useRef<HTMLButtonElement | null>(null);
-  const pendingScrollRatioRef = useRef<number | null>(null);
+  const pendingPosition = useRef<UpdateReadingProgressInput | null>(null);
   const pendingSave = useRef<(() => void) | null>(null);
   const progressTimerRef = useRef<number | null>(null);
-  const lastSavedRef = useRef<{ chapterIndex: number; scrollRatio: number } | null>(null);
+  const lastSavedRef = useRef<UpdateReadingProgressInput | null>(null);
 
   const updatePrefs = useCallback((patch: Partial<ReaderPrefs>) => {
     setPrefs((prev) => saveReaderPrefs({ ...prev, ...patch }));
@@ -131,7 +143,7 @@ export function ReaderPage() {
 
   // Save reading progress (debounced or immediate)
   const persistProgress = useCallback(
-    (chapterIndex: number, scrollRatio: number, immediate = false) => {
+    ({ chapterIndex, scrollRatio, paragraphIndex, paragraphOffset }: UpdateReadingProgressInput, immediate = false) => {
       if (!id) return;
       const clampedRatio = Math.min(1, Math.max(0, Math.round(scrollRatio * 1000) / 1000));
 
@@ -142,12 +154,13 @@ export function ReaderPage() {
         if (
           last &&
           last.chapterIndex === chapterIndex &&
-          Math.abs(last.scrollRatio - clampedRatio) < 0.015
+          last.paragraphIndex === paragraphIndex && last.paragraphOffset === paragraphOffset &&
+          Math.abs(last.scrollRatio - clampedRatio) < 0.001
         ) {
           return;
         }
-        lastSavedRef.current = { chapterIndex, scrollRatio: clampedRatio };
-        void api.updateReadingProgress(id, { chapterIndex, scrollRatio: clampedRatio }).catch(() => {
+        lastSavedRef.current = { chapterIndex, scrollRatio: clampedRatio, paragraphIndex, paragraphOffset };
+        void api.updateReadingProgress(id, lastSavedRef.current).catch(() => {
           // Best-effort progress sync
         });
       };
@@ -168,11 +181,16 @@ export function ReaderPage() {
   );
 
   useEffect(() => {
-    return () => {
+    const flush = () => {
       if (progressTimerRef.current !== null) {
         window.clearTimeout(progressTimerRef.current);
         pendingSave.current?.();
       }
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
     };
   }, []);
 
@@ -200,12 +218,12 @@ export function ReaderPage() {
         if (parsedParam !== null) {
           const clamped = Math.min(maxIdx, Math.max(0, parsedParam));
           if (bookData.readingProgress?.chapterIndex === clamped) {
-            pendingScrollRatioRef.current = bookData.readingProgress.scrollRatio;
+            pendingPosition.current = bookData.readingProgress;
           }
           setActiveIndex(clamped);
         } else if (bookData.readingProgress) {
           const savedIdx = Math.min(maxIdx, Math.max(0, bookData.readingProgress.chapterIndex));
-          pendingScrollRatioRef.current = bookData.readingProgress.scrollRatio;
+          pendingPosition.current = bookData.readingProgress;
           setActiveIndex(savedIdx);
         } else {
           setActiveIndex(0);
@@ -245,24 +263,6 @@ export function ReaderPage() {
         const detail = await api.getBookChapter(id, activeIndex);
         if (cancelled) return;
         setChapter(detail);
-
-        const ratioToRestore = pendingScrollRatioRef.current;
-        pendingScrollRatioRef.current = null;
-
-        window.requestAnimationFrame(() => {
-          if (cancelled) return;
-          if (ratioToRestore !== null && ratioToRestore > 0) {
-            const scrollable = Math.max(
-              0,
-              document.documentElement.scrollHeight - window.innerHeight,
-            );
-            window.scrollTo({ top: Math.round(scrollable * ratioToRestore), behavior: 'instant' });
-          } else {
-            window.scrollTo({ top: 0, behavior: 'instant' });
-          }
-        });
-
-        persistProgress(activeIndex, ratioToRestore ?? 0, true);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof ApiError ? err.message : '加载章节正文失败。');
@@ -275,33 +275,40 @@ export function ReaderPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, activeIndex, persistProgress]);
+  }, [id, activeIndex]);
 
-  // A search result links to the passage even when it is in the open chapter.
-  useEffect(() => {
+  // Position the source text before the first translation request can be made.
+  useLayoutEffect(() => {
+    if (!chapter || chapter.index !== activeIndex || loadingChapter) return;
+    const body = article.current?.querySelector('.reading-paragraphs');
+    if (!body) return;
+    const saved = pendingPosition.current;
+    pendingPosition.current = null;
+    restoreReadingPosition(body, paragraphs,
+      saved?.chapterIndex === chapter.index ? saved : { scrollRatio: 0 });
+    persistProgress({ chapterIndex: chapter.index, ...readingPosition(body, paragraphs) }, true);
+  }, [activeIndex, chapter, loadingChapter, paragraphs, persistProgress]);
+
+  // Search navigation also takes precedence over the initial translation window.
+  useLayoutEffect(() => {
     if (!chapter || chapter.index !== activeIndex || !highlightQuery || loadingChapter) return;
-    const frame = requestAnimationFrame(() => {
-      article.current?.querySelector('.matched-paragraph')?.scrollIntoView({ block: 'center' });
-    });
-    return () => cancelAnimationFrame(frame);
+    article.current?.querySelector('.matched-paragraph')?.scrollIntoView({ block: 'center' });
   }, [activeIndex, chapter, highlightQuery, loadingChapter]);
 
-  // Track scroll progress
   useEffect(() => {
     if (activeIndex === null || loadingChapter || chapter?.index !== activeIndex) return;
     const onScroll = () => {
-      const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-      const ratio = scrollable > 0 ? window.scrollY / scrollable : 0;
-      persistProgress(activeIndex, ratio, false);
+      const body = article.current?.querySelector('.reading-paragraphs');
+      if (body) persistProgress({ chapterIndex: activeIndex, ...readingPosition(body, paragraphs) });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, [activeIndex, chapter, loadingChapter, persistProgress]);
+  }, [activeIndex, chapter, loadingChapter, paragraphs, persistProgress]);
 
   const goToChapter = useCallback(
     (index: number, queryToHighlight?: string) => {
       if (!id) return;
-      pendingScrollRatioRef.current = 0;
+      pendingPosition.current = null;
       setActiveIndex(index);
       const q = queryToHighlight !== undefined ? queryToHighlight : highlightQuery;
       const target = q
@@ -395,20 +402,14 @@ export function ReaderPage() {
     return chapters.filter((c) => c.title.toLowerCase().includes(q) || String(c.index + 1) === q);
   }, [chapters, tocFilter]);
 
-  const paragraphs = useMemo(
-    () => chapter ? splitTranslationParagraphs(chapter.content, chapter.title) : [],
-    [chapter],
-  );
   const translation = useReaderTranslation(
+    id,
     !loadingInit && !loadingChapter && !error && chapter && chapter.bookId === id && chapter.index === activeIndex
       ? chapter
       : null,
     translationOpen,
+    article,
   );
-
-  // Only continue an active translation when turning pages within the same book.
-  const { setMode } = translation;
-  useEffect(() => { setMode('original'); }, [id, setMode]);
 
   return (
     <div className="reader-shell" data-theme={prefs.theme} data-focus={focused}>
@@ -489,7 +490,7 @@ export function ReaderPage() {
           >
             <Languages size={16} />
             <span>{translation.mode === 'original' ? '翻译' : translation.mode === 'bilingual' ? '双语' : '译文'}</span>
-            {translation.working && <span role="status">翻译中 {translation.lines?.length ?? 0}/{paragraphs.length}</span>}
+            {translation.working && <span role="status">正在翻译</span>}
             {translation.error && <AlertCircle size={15} />}
           </Button>
           <Button
@@ -702,7 +703,7 @@ export function ReaderPage() {
                 <AlertCircle size={16} />
                 {translation.error}
                 <Button className="reader-btn" onClick={translation.retry}>重试翻译</Button>
-                <Button className="reader-btn" onClick={() => translation.setMode('original')}>查看原文</Button>
+                <Button className="reader-btn" onClick={() => void translation.apply('original', translation.pair)}>查看原文</Button>
                 <Link to="/settings?section=translation">模型设置</Link>
               </div>
             )}

@@ -5,7 +5,21 @@ export const PAGE_HEADER_HEIGHT = 32;
 export const PAGE_FOOTER_HEIGHT = 32;
 export const PAGE_VERTICAL_PADDING = 12;
 
+export interface ReadingAnchor {
+  paragraphIndex: number;
+  paragraphOffset: number;
+}
+
+export interface PageAnchor extends ReadingAnchor {
+  parallel?: boolean;
+  titleOnly?: boolean;
+  // A very long translation may span several pages per source character.
+  fraction?: number;
+}
+
 export interface PaginateInput {
+  anchor?: PageAnchor;
+  sourceLengths?: readonly number[];
   chapterTitle: string;
   content: string;
   paragraphs?: readonly ReadingParagraph[];
@@ -19,8 +33,10 @@ export interface PaginateInput {
 }
 
 export interface ReaderPageParagraph {
+  paragraphOffset: number;
   paragraphIndex: number;
   parallel: boolean;
+  fraction: number;
   lines: string[];
   text: string;
   isParagraphStart: boolean;
@@ -214,8 +230,26 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
     const lines = wrapTextToLines(decorated, contentWidth, fontSize);
     if (lines.length === 0) return;
 
+    // Keep the first visible passage at the top after insertion of translations.
+    // For a translated block use the equivalent fraction of the original paragraph.
+    const sourceLength = input.sourceLengths?.[pIdx] ?? paragraphs[pIdx]!.text.length;
+    let offset = indentFirstLine ? -2 : 0;
+    const fractions = lines.map(line => {
+      const fraction = Math.max(0, offset / Math.max(1, rawPara.length));
+      offset += line.length;
+      return fraction;
+    });
+    const offsets = fractions.map(fraction => Math.floor(fraction * sourceLength + 1e-8));
+    const anchor = input.anchor;
+    let cut = -1;
+    if (anchor?.paragraphIndex === pIdx && !!(anchor.parallel && paragraphs[pIdx]?.parallel) === parallel) {
+      cut = 0;
+      const fraction = anchor.fraction ?? anchor.paragraphOffset / Math.max(1, sourceLength);
+      while (cut + 1 < fractions.length && fractions[cut + 1]! <= fraction) cut++;
+    }
     let lineCursor = 0;
     while (lineCursor < lines.length) {
+      if (lineCursor === cut && currentBlocks.length > 0) flushPage();
       const gapBefore = currentBlocks.length > 0 ? paragraphSpacing : 0;
       const remainingHeight = usableHeight - usedHeight - gapBefore;
       const linesThatFit = Math.floor(remainingHeight / lineHeightPx);
@@ -231,7 +265,7 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
         const isStart = lineCursor === 0;
         const isEnd = lineCursor + 1 >= lines.length;
         currentBlocks.push({
-          paragraphIndex: pIdx, parallel,
+          paragraphIndex: pIdx, paragraphOffset: offsets[lineCursor]!, fraction: fractions[lineCursor]!, parallel,
           lines: single,
           text: single.join(''),
           isParagraphStart: isStart,
@@ -242,13 +276,13 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
         continue;
       }
 
-      const take = Math.min(linesThatFit, lines.length - lineCursor);
+      const take = Math.min(linesThatFit, (cut > lineCursor ? cut : lines.length) - lineCursor);
       const slice = lines.slice(lineCursor, lineCursor + take);
       const isStart = lineCursor === 0;
       const isEnd = lineCursor + take >= lines.length;
 
       currentBlocks.push({
-        paragraphIndex: pIdx, parallel,
+        paragraphIndex: pIdx, paragraphOffset: offsets[lineCursor]!, fraction: fractions[lineCursor]!, parallel,
         lines: slice,
         text: slice.join(''),
         isParagraphStart: isStart,
@@ -282,29 +316,36 @@ export function paginateChapter(input: PaginateInput): ReaderPageData[] {
   return pages;
 }
 
-// Anchor a reflow to the first visible passage, including continuations of long paragraphs.
-export function reflowPageIndex(previous: ReaderPageData[], index: number, next: ReaderPageData[]): number {
-  const start = previous[index]?.paragraphs[0];
-  if (!start || index === 0) return 0;
-  const matches = (block: ReaderPageParagraph) =>
-    block.paragraphIndex === start.paragraphIndex && block.parallel === start.parallel;
-  let before = 0;
-  for (let i = index - 1; i >= 0 && !start.isParagraphStart; i--) {
-    const block = previous[i]?.paragraphs.find(matches);
-    if (!block) break;
-    before += block.text.length;
-  }
+export function getPageAnchor(page?: ReaderPageData): PageAnchor | undefined {
+  const start = page?.paragraphs[0];
+  if (!start) return page ? { paragraphIndex: 0, paragraphOffset: 0, titleOnly: true } : undefined;
+  return {
+    paragraphIndex: start.paragraphIndex, paragraphOffset: start.paragraphOffset,
+    parallel: start.parallel, fraction: start.fraction,
+  };
+}
+
+export function anchorPageIndex(pages: ReaderPageData[], anchor: PageAnchor): number {
+  if (anchor.titleOnly) return 0;
+  let match = -1;
   let fallback = 0;
-  for (const page of next) {
+  for (const page of pages) {
     for (const block of page.paragraphs) {
-      if (block.paragraphIndex !== start.paragraphIndex) continue;
-      fallback = page.pageIndex;
-      if (!matches(block)) continue;
-      if (block.text.length > before) return page.pageIndex;
-      before -= block.text.length;
+      if (block.paragraphIndex > anchor.paragraphIndex) return match >= 0 ? match : fallback;
+      if (block.paragraphIndex !== anchor.paragraphIndex) continue;
+      if (anchor.fraction !== undefined
+        ? block.fraction > anchor.fraction
+        : block.paragraphOffset > anchor.paragraphOffset) continue;
+      if (!block.parallel) fallback = page.pageIndex;
+      if (block.parallel === !!anchor.parallel) match = page.pageIndex;
     }
   }
-  return fallback;
+  return match >= 0 ? match : fallback;
+}
+
+export function reflowPageIndex(previous: ReaderPageData[], index: number, next: ReaderPageData[]): number {
+  const anchor = getPageAnchor(previous[index]);
+  return anchor && index !== 0 ? anchorPageIndex(next, anchor) : 0;
 }
 
 export function pageIndexToScrollRatio(pageIndex: number, totalPages: number): number {

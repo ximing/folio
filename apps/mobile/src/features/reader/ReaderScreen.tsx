@@ -3,12 +3,14 @@ import { Spinner } from '../../components/Spinner.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import * as NavigationBar from 'expo-navigation-bar';
 import { StatusBar } from 'expo-status-bar';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { observer, useService } from '@rabjs/react';
@@ -43,7 +45,7 @@ import {
 } from '../../lib/reader-prefs.js';
 import { OfflineService } from '../../services/offline.service.js';
 import { PaperChoices } from './PaperChoices.js';
-import { ReadingSurface, useReaderTheme } from '../../theme/use-theme.js';
+import { ReadingSurface, useReaderTheme, useTheme } from '../../theme/use-theme.js';
 import { chapterCache } from './chapter-cache.js';
 import { ChapterScrubber } from './ChapterScrubber.js';
 import { InBookSearchSheet } from './InBookSearchSheet.js';
@@ -58,6 +60,8 @@ import { ReaderSettingsSheet } from './ReaderSettingsSheet.js';
 import { ScrollReaderView } from './ScrollReaderView.js';
 import { TranslationSheet } from '../settings/TranslationSheet.js';
 import { useChapterTranslation } from './use-chapter-translation.js';
+import type { ReadingAnchor } from './paginator.js';
+import type { VisibleWindow } from './visible-window.js';
 import { TocSheet } from './TocSheet.js';
 
 const KEEP_AWAKE_TAG = 'folio-reader';
@@ -90,7 +94,13 @@ export const ReaderScreen = observer(function ReaderScreen({
   const [searchOpen, setSearchOpen] = useState(false);
   const [word, setWord] = useState<string | null>(null);
   useEffect(() => setWord(null), [chapterIndex]);
-  const translation = useChapterTranslation(chapter);
+  const translation = useChapterTranslation(bookId, chapter, chapterLoading);
+  const [restoreAnchor, setRestoreAnchor] = useState<ReadingAnchor | undefined>();
+  const liveAnchor = useRef<ReadingAnchor | undefined>(undefined);
+  const visible = useCallback((window: VisibleWindow) => {
+    liveAnchor.current = { paragraphIndex: window.paragraphIndex, paragraphOffset: window.paragraphOffset };
+    translation.focus(window);
+  }, [translation.focus]);
   const [translationOpen, setTranslationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [highlightQuery, setHighlightQuery] = useState(initialQuery?.trim() ?? '');
@@ -105,6 +115,14 @@ export const ReaderScreen = observer(function ReaderScreen({
   const loadSeqRef = useRef(0);
 
   const rt = useReaderTheme(prefs.theme);
+  const appTheme = useTheme();
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android') return;
+    void NavigationBar.setButtonStyleAsync(rt.isDark ? 'light' : 'dark').catch(() => {});
+    return () => {
+      void NavigationBar.setButtonStyleAsync(appTheme.scheme === 'dark' ? 'light' : 'dark').catch(() => {});
+    };
+  }, [rt.isDark, appTheme.scheme]));
 
   useEffect(() => {
     if (translation.mode === 'translated') setHighlightQuery('');
@@ -163,6 +181,7 @@ export const ReaderScreen = observer(function ReaderScreen({
       const next = mergeReaderPrefs(prev, patch);
       if (patch.mode && patch.mode !== prev.mode) {
         setRestoreScrollRatio(currentRatioRef.current);
+        setRestoreAnchor(liveAnchor.current);
         setEnterAtEnd(false);
       }
       void saveReaderPrefs(next);
@@ -174,6 +193,7 @@ export const ReaderScreen = observer(function ReaderScreen({
     setPrefs((prev) => {
       if (prev.mode !== DEFAULT_READER_PREFS.mode) {
         setRestoreScrollRatio(currentRatioRef.current);
+        setRestoreAnchor(liveAnchor.current);
         setEnterAtEnd(false);
       }
       return { ...DEFAULT_READER_PREFS };
@@ -187,6 +207,7 @@ export const ReaderScreen = observer(function ReaderScreen({
       index: number,
       options?: {
         scrollRatio?: number;
+        anchor?: ReadingAnchor;
         enterAtEnd?: boolean;
         totalCount?: number;
         skipRecord?: boolean;
@@ -212,6 +233,8 @@ export const ReaderScreen = observer(function ReaderScreen({
         currentRatioRef.current = targetRatio;
         setEnterAtEnd(targetEnterAtEnd);
         setRestoreScrollRatio(targetRatio);
+        liveAnchor.current = options?.anchor;
+        setRestoreAnchor(options?.anchor);
         setLoading(false);
         setChapterLoading(false);
         chapterCache.prefetchNeighbors(bookId, clamped, total || memHit.totalChapters);
@@ -235,6 +258,8 @@ export const ReaderScreen = observer(function ReaderScreen({
         currentRatioRef.current = targetRatio;
         setEnterAtEnd(targetEnterAtEnd);
         setRestoreScrollRatio(targetRatio);
+        liveAnchor.current = options?.anchor;
+        setRestoreAnchor(options?.anchor);
         chapterCache.prefetchNeighbors(bookId, clamped, total || detail.totalChapters);
         if (!options?.skipRecord) {
           void recordReadingProgress(
@@ -282,6 +307,7 @@ export const ReaderScreen = observer(function ReaderScreen({
         const maxIdx = Math.max(0, toc.chapters.length - 1);
         let startIdx = 0;
         let startRatio = 0;
+        let anchor: ReadingAnchor | undefined;
 
         if (initialChapterIndex !== undefined) {
           startIdx = Math.max(0, Math.min(maxIdx, initialChapterIndex));
@@ -290,6 +316,9 @@ export const ReaderScreen = observer(function ReaderScreen({
           const resolved = resolveInitialProgress(detail?.readingProgress, localProgress);
           startIdx = Math.max(0, Math.min(maxIdx, resolved.chapterIndex));
           startRatio = resolved.scrollRatio;
+          if (resolved.paragraphIndex !== undefined) {
+            anchor = { paragraphIndex: resolved.paragraphIndex, paragraphOffset: resolved.paragraphOffset ?? 0 };
+          }
           if (resolved.shouldSyncToRemote) {
             void flushPendingProgress(bookId);
           }
@@ -297,6 +326,7 @@ export const ReaderScreen = observer(function ReaderScreen({
 
         await loadChapter(startIdx, {
           scrollRatio: startRatio,
+          anchor,
           totalCount: toc.chapters.length,
           skipRecord: initialChapterIndex === undefined,
         });
@@ -313,11 +343,13 @@ export const ReaderScreen = observer(function ReaderScreen({
   }, [bookId, initialChapterIndex, loadChapter]);
 
   const handleProgressChange = useCallback(
-    (ratio: number) => {
+    (ratio: number, anchor?: ReadingAnchor) => {
       currentRatioRef.current = ratio;
       void recordReadingProgress(bookId, {
         chapterIndex: currentChapterIndexRef.current,
         scrollRatio: ratio,
+        paragraphIndex: anchor?.paragraphIndex,
+        paragraphOffset: anchor?.paragraphOffset,
       });
     },
     [bookId],
@@ -391,25 +423,6 @@ export const ReaderScreen = observer(function ReaderScreen({
     >
       <StatusBar hidden={statusBarHidden} style={rt.isDark ? 'light' : 'dark'} />
 
-      {translation.pending && (
-        <View style={[styles.translationBar, { borderColor: rt.border }]}>
-          <Pressable style={styles.translationLabel} onPress={() => setTranslationOpen(true)}
-            accessibilityRole="button" accessibilityLabel="查看翻译选项">
-            <Languages size={14} color={rt.accent} />
-            <Text style={[styles.loadingToastText, { color: rt.muted, flexShrink: 1 }]} numberOfLines={1}>
-              {translation.error
-                ? `未译段落显示原文 · ${translation.error}`
-                : `正在翻译 ${translation.completed} / ${translation.total} 段 · 未译段落显示原文`}
-            </Text>
-          </Pressable>
-          {translation.error && (
-            <Pressable accessibilityRole="button" hitSlop={8} onPress={translation.retry}>
-              <Text style={{ color: rt.accent, fontWeight: '600' }}>重试</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-
       {loading && !chapter ? (
         <View style={[styles.center, { backgroundColor: rt.sheetBg }]}>
           <Spinner color={rt.accent} />
@@ -423,7 +436,11 @@ export const ReaderScreen = observer(function ReaderScreen({
       ) : chapter ? (
         prefs.mode === 'page' ? (
           <PagedReaderView
+            key={chapter.index}
             chapter={chapter}
+            initialAnchor={restoreAnchor}
+            onVisible={visible}
+            sourceLengths={translation.sourceLengths}
             paragraphs={translation.paragraphs}
             onWord={setWord}
             lookupTranslation={translation.direction?.targetLanguage === 'en'}
@@ -441,7 +458,11 @@ export const ReaderScreen = observer(function ReaderScreen({
           />
         ) : (
           <ScrollReaderView
+            key={chapter.index}
             chapter={chapter}
+            initialAnchor={restoreAnchor}
+            onVisible={visible}
+            sourceLengths={translation.sourceLengths}
             paragraphs={translation.paragraphs}
             onWord={setWord}
             lookupTranslation={translation.direction?.targetLanguage === 'en'}
@@ -458,6 +479,26 @@ export const ReaderScreen = observer(function ReaderScreen({
           />
         )
       ) : null}
+
+      {(translation.pending || translation.error) && !showTopChrome && !highlightQuery && (
+        <View style={[styles.translationBar, {
+          borderColor: rt.border, backgroundColor: rt.surface,
+          bottom: insets.bottom + 3,
+        }]}>
+          <Pressable style={styles.translationLabel} onPress={() => setTranslationOpen(true)}
+            accessibilityRole="button" accessibilityLabel="查看翻译选项">
+            <Languages size={13} color={rt.accent} />
+            <Text style={[styles.loadingToastText, { color: rt.muted, flexShrink: 1 }]} numberOfLines={1}>
+              {translation.error || `翻译中 · ${translation.completed}/${translation.total} 段`}
+            </Text>
+          </Pressable>
+          {translation.error && (
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={translation.retry}>
+              <Text style={{ color: rt.accent, fontWeight: '600' }}>重试</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
 
       {chapterLoading && chapter ? (
         <View
@@ -587,7 +628,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             styles.bottomChromeWrap,
             {
               paddingBottom: Math.max(insets.bottom, 10),
-              backgroundColor: rt.barBg,
+              backgroundColor: rt.sheetBg,
               borderTopColor: rt.border,
             },
           ]}
@@ -721,7 +762,7 @@ export const ReaderScreen = observer(function ReaderScreen({
           readerThemeId={prefs.theme}
           initialQuery={highlightQuery}
           onSelectMatch={(targetChapterIndex, query) => {
-            if (translation.mode === 'translated') translation.apply('bilingual');
+            if (translation.mode === 'translated') void translation.apply('bilingual');
             setHighlightQuery(query);
             void loadChapter(targetChapterIndex, { scrollRatio: 0, enterAtEnd: false });
           }}
@@ -785,19 +826,23 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   translationBar: {
+    position: 'absolute',
+    alignSelf: 'center',
+    maxWidth: '85%',
+    borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
     gap: 8,
-    minHeight: 36,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    minHeight: 25,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   translationLabel: {
-    flex: 1,
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingVertical: 8,
+    paddingVertical: 4,
   },
   loadingToast: {
     position: 'absolute',

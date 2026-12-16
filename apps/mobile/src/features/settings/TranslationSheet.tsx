@@ -21,6 +21,9 @@ import { canKeepKey, modelInput, type Direction, type ModelDraft } from './trans
 interface ReaderTranslation {
   mode: TranslationMode;
   error?: string;
+  completed: number;
+  total: number;
+  clear: (retranslate: boolean) => Promise<void>;
   direction: Direction | null;
   apply: (mode: TranslationMode, direction?: Direction) => void;
 }
@@ -77,6 +80,8 @@ export function TranslationSheet({ reader, onClose }: {
   const [error, setError] = useState('');
   const [canReset, setCanReset] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [confirm, setConfirm] = useState<'clear' | 'retranslate' | null>(null);
+  const [clearing, setClearing] = useState(false);
   const [editing, setEditing] = useState(!reader);
   const [mode, setMode] = useState<TranslationMode>(reader?.mode ?? 'original');
   const [initialDirection] = useState(reader?.direction);
@@ -104,16 +109,46 @@ export function TranslationSheet({ reader, onClose }: {
 
   return (
     <BottomSheet visible title={editing ? '翻译模型' : '段落翻译'} onClose={onClose}>
-      {saved === undefined ? (
+      {confirm && reader ? (
+        <View style={styles.stack}>
+          <Text style={{ color: t.fgPrimary }}>
+            清空本书所有语言的译文？当前账号的云端和本机译文都将删除，无法撤销。
+            {confirm === 'retranslate' ? '随后会按原来的翻译方向从当前屏开始重新翻译，可能产生费用。' : '清空后将切回原文。'}
+          </Text>
+          {!!error && <Text style={{ color: t.danger }}>{error}</Text>}
+          <View style={styles.row}>
+            <Button style={styles.flex} disabled={clearing} variant="secondary"
+              onPress={() => setConfirm(null)}>取消</Button>
+            <Button style={styles.flex} disabled={clearing} loading={clearing} variant="danger"
+              onPress={() => {
+                setClearing(true);
+                setError('');
+                void reader.clear(confirm === 'retranslate').then(() => {
+                  toast('本书译文已清空');
+                  onClose();
+                }).catch(err => {
+                  setClearing(false);
+                  setError(humanError(err, '清空译文失败'));
+                });
+              }}>{confirm === 'retranslate' ? '清空并重新翻译' : '确认清空'}</Button>
+          </View>
+        </View>
+      ) : saved === undefined ? (
         <View style={styles.stack}>
           {error ? (
             <>
               <Text style={{ color: t.danger }}>{error}</Text>
               {canReset && <Button onPress={() => {
-                reader?.apply('original');
                 setSaved(null);
                 setEditing(true);
               }}>重新设置模型与密钥</Button>}
+              {reader?.direction && !canReset && (
+                <Segments<TranslationMode> label="显示已缓存译文" value={mode} options={modes}
+                  onChange={next => {
+                    reader.apply(next);
+                    onClose();
+                  }} />
+              )}
               <Button variant="secondary" onPress={() => setAttempt(n => n + 1)}>重新加载</Button>
             </>
           ) : <Spinner color={t.accent} />}
@@ -126,8 +161,9 @@ export function TranslationSheet({ reader, onClose }: {
             toast('翻译模型已保存');
             return;
           }
+          if (reader.mode !== 'original') reader.apply(reader.mode, reader.direction ?? settings);
           setSaved(settings);
-          setPair(settings);
+          setPair(reader.direction ?? settings);
           setEditing(false);
           if (mode === 'original') setMode('bilingual');
         }} onDelete={() => {
@@ -144,13 +180,21 @@ export function TranslationSheet({ reader, onClose }: {
               {saved ? saved.model : '请先为当前账号设置翻译模型'}
             </Text>
             <Button size="sm" variant="secondary" onPress={() => {
-              reader.apply('original');
               setEditing(true);
             }}>{saved ? '编辑模型' : '设置模型'}</Button>
           </View>
           <Text style={[styles.hint, { color: t.fgSecondary }]}>
-            启用后，本章和接下来打开的章节会分批发送给所选模型服务商，可能产生费用。切回原文或退出阅读即可停止。
+            本书会记住语言和显示方式。优先翻译当前屏，翻到本章末尾就停。打开下一章后才继续。只把缺少译文的段落发送给模型服务商，可能产生费用。切回原文或离开阅读即可停止。
           </Text>
+          {reader.mode !== 'original' && <Text style={[styles.hint, { color: t.fgSecondary }]}>
+            本章已译 {reader.completed}/{reader.total} 段
+          </Text>}
+          <View style={styles.row}>
+            <Button style={styles.flex} variant="secondary" size="sm"
+              onPress={() => setConfirm('clear')}>清空本书译文</Button>
+            {reader.mode !== 'original' && saved && <Button style={styles.flex} variant="secondary" size="sm"
+              onPress={() => setConfirm('retranslate')}>重新翻译本书</Button>}
+          </View>
           <Button disabled={mode !== 'original' && !saved} onPress={() => {
             reader.apply(mode, pair);
             onClose();

@@ -3,6 +3,10 @@ import type {
   AuthResponse,
   Book,
   BookDetail,
+  BookTranslationPreference,
+  BookTranslationPreferenceInput,
+  CachedTranslations,
+  CachedTranslationsInput,
   BookListQuery,
   BookListResponse,
   CatalogCrawlState,
@@ -175,6 +179,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       body?: BodyInit;
       json?: unknown;
       skipAuthRefresh?: boolean;
+      keepalive?: boolean;
       signal?: AbortSignal;
     },
   ): Promise<T> {
@@ -191,6 +196,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         credentials: 'include',
         headers: Object.keys(headers).length > 0 ? headers : undefined,
         signal: opts?.signal,
+        keepalive: opts?.keepalive,
         body,
       });
 
@@ -275,6 +281,30 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     deleteTranslationSettings() {
       return request<void>('DELETE', '/api/me/translation');
+    },
+
+    async getBookTranslationPreference(bookId: string) {
+      return (await request<BookTranslationPreference | null>('GET',
+        '/api/books/' + encodeURIComponent(bookId) + '/translation')) ?? null;
+    },
+
+    saveBookTranslationPreference(bookId: string, input: BookTranslationPreferenceInput) {
+      return request<BookTranslationPreference>('PUT',
+        '/api/books/' + encodeURIComponent(bookId) + '/translation', { json: input });
+    },
+
+    clearBookTranslations(bookId: string) {
+      return request<void>('DELETE', '/api/books/' + encodeURIComponent(bookId) + '/translations');
+    },
+
+    getCachedTranslations(bookId: string, index: number,
+      { sourceLanguage, targetLanguage, chapterFingerprint }: CachedTranslationsInput,
+      signal?: AbortSignal,
+    ) {
+      return request<CachedTranslations>('POST',
+        '/api/books/' + encodeURIComponent(bookId) + '/chapters/' + index + '/translations',
+        { json: { sourceLanguage, targetLanguage, chapterFingerprint }, signal },
+      );
     },
 
     translateBatch(bookId: string, index: number, input: TranslationBatchInput, signal?: AbortSignal) {
@@ -435,7 +465,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       input: UpdateReadingProgressInput,
     ): Promise<ReadingProgress> {
       return request<ReadingProgress>('PUT', `/api/books/${encodeURIComponent(id)}/progress`, {
-        json: input,
+        json: input, keepalive: true,
       });
     },
 

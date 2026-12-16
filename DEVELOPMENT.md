@@ -110,7 +110,11 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 - `GET /api/me/translation` 返回当前用户配置或 `null`，密钥只返回是否已设置。`PUT` 保存，`DELETE` 清除。`POST /api/me/translation/test` 试译固定示例句，不保存草稿。
 - 配置包括 `providerId`、`model`、`apiKey`、`sourceLanguage`、`targetLanguage` 和可选的 `parameters`。自定义 OpenAI 兼容服务还需填写公网 HTTPS `baseUrl`。更换服务商或地址须重新提供密钥。可用参数见 [DTO](packages/dto/src/translation.ts)。
 - 服务端用 AES-256-GCM 加密整份配置，绑定用户 ID 后存入 `user_translation_settings`。请求模型时由服务器解密。请勿记录请求正文、完整配置、模型返回原文或鉴权头。
-- `POST /api/books/:id/chapters/:index/translate` 校验书籍归属、起始片段和原文。两端按 TXT 换行分段，跳过重复章名和空行，每批最多 24 个片段、1800 个 UTF-16 码元。超长段落分片翻译后拼回。译文只在进程内按用户、书章、原文和模型配置短暂复用，服务重启或缓存淘汰后重读可能再次计费。
+- `POST /api/books/:id/chapters/:index/translate` 校验书籍归属、起始片段和原文。两端按 TXT 换行分段，跳过重复章名和空行，每批最多 24 个片段、1800 个 UTF-16 码元。超长段落分片翻译后拼回。服务端按原文片段的 SHA-256 复用已持久化的译文。每次只提交当前章缺失的译文，首批以可见范围为限，之后按阅读方向补齐到本章结尾。
+- `GET /api/books/:id/translation` 和 `PUT` 读取、保存本书的模式及语言，未设置时使用原文。`POST /api/books/:id/chapters/:index/translations` 校验原文指纹后返回本章按段落对齐的译文，未完成的段落为 `null`。这个接口不会请求模型。
+- `book_translation_preferences` 只保存每用户每书一条偏好和归档信息。译文与文件清单使用 Zstd 9 压缩，首次创建时沿用书籍的存储驱动，路径为 `books/<userId>/<bookId>/translations/<cacheVersion>/`。保留正文对象之外的这个目录及对应元数据，避免从备份恢复时丢失译文。旧版本只在内存中保存的译文无法回填。
+- 译文按章节序号、翻译方向、模型服务、模型名、参数及提示词版本区分。单独更换 API 密钥不影响已有译文。修改模型提示词时同步更新 `profile()` 中的版本。`DELETE /api/books/:id/translations` 使整本书的旧译文失效，切回原文，并通过清理队列回收文件。模型密钥与译文分开管理。
+- 阅读进度保留 `scrollRatio`，同时支持原文段落序号 `paragraphIndex` 和段内 UTF-16 偏移 `paragraphOffset`。老客户端只提交比例时会清除旧段落位置。
 - 使用 `pnpm --filter @folio/server exec vitest run src/translation` 验证模拟模型和账号隔离。集成测试需要独立 PostgreSQL 测试库。
 
 ## 英文点词与发音
@@ -160,7 +164,7 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 - 封面继续使用 `ATTACHMENT_S3_*`。正文单独设置 `BOOK_S3_ENDPOINT`、`BOOK_S3_REGION`、`BOOK_S3_BUCKET`、`BOOK_S3_ACCESS_KEY_ID` 和 `BOOK_S3_SECRET_ACCESS_KEY`，真实值仅保存在部署机的 `.env`。为私有桶的 `books/` 前缀配置上传、读取、HEAD 和删除所需权限。
 - [阿里云 OSS 的 AWS SDK 接入说明](https://help.aliyun.com/zh/oss/developer-reference/use-aws-sdks-to-access-oss)适用于这里的 S3 接口。北京示例为 `https://s3.oss-cn-beijing.aliyuncs.com`、`cn-beijing`。保持 `BOOK_S3_FORCE_PATH_STYLE=false`，使用 virtual-hosted style。正文客户端的请求和响应校验和策略均为 `WHEN_REQUIRED`。
 - 容量配置按 1 GiB = 1024³ 字节计算。`BOOK_CACHE_MAX_GB` 默认 30，范围 1–500。超过上限后后台按最近使用时间淘汰到上限的 85%，正在使用的文件可暂时占用额外空间。
-- `CATALOG_MAX_STORAGE_GB` 留空表示关闭预算限制。设置正数后，统计全站当前 S3 版本的两个压缩对象之和，缺少有效大小时回退到正文原始字节数。该估算不含旧版本、待清理对象、封面或流量费用。另有 `SYNC_DISK_MIN_FREE_GB`（默认 15）保护本地数据卷。任一条件触发时暂停自动入队，已排队和运行中的任务仍会继续，手动同步也可继续。条件解除后自动恢复。
+- `CATALOG_MAX_STORAGE_GB` 留空表示关闭预算限制。设置正数后，统计全站当前 S3 版本的两个压缩对象之和，缺少有效大小时回退到正文原始字节数。该估算不含译文归档、旧版本、待清理对象、封面或流量费用。另有 `SYNC_DISK_MIN_FREE_GB`（默认 15）保护本地数据卷。任一条件触发时暂停自动入队，已排队和运行中的任务仍会继续，手动同步也可继续。条件解除后自动恢复。
 - `GET /api/sources/catalog/summary` 返回全局预算上限 `storageLimitBytes`、预算暂停状态 `storageBudgetPaused` 和磁盘暂停状态 `diskSafetyPaused`。`storageUsedBytes` 仅统计当前用户的 OSS 用量，`libraryLogicalBytes` 统计当前用户全部书籍的未压缩正文大小。
 
 ## 连载追更

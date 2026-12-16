@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ReadingProgress, UpdateReadingProgressInput } from '@folio/dto';
-import { client } from '../../lib/api';
+import { client } from '../../lib/api.js';
 
 export const LOCAL_PROGRESS_KEY_PREFIX = 'folio.reader.progress.v1.';
 export const DEFAULT_PROGRESS_DEBOUNCE_MS = 900;
@@ -8,6 +8,8 @@ export const DEFAULT_PROGRESS_DEBOUNCE_MS = 900;
 export interface LocalProgressRecord {
   chapterIndex: number;
   scrollRatio: number;
+  paragraphIndex?: number;
+  paragraphOffset?: number;
   updatedAt: string;
   dirty: boolean;
 }
@@ -15,6 +17,8 @@ export interface LocalProgressRecord {
 export interface ResolvedInitialProgress {
   chapterIndex: number;
   scrollRatio: number;
+  paragraphIndex?: number;
+  paragraphOffset?: number;
   source: 'remote' | 'local' | 'default';
   shouldSyncToRemote: boolean;
 }
@@ -37,7 +41,7 @@ export interface ProgressSyncManager {
   saveLocalProgress(bookId: string, record: LocalProgressRecord): Promise<void>;
   recordProgress(
     bookId: string,
-    input: { chapterIndex: number; scrollRatio: number },
+    input: UpdateReadingProgressInput,
     options?: { immediate?: boolean },
   ): Promise<LocalProgressRecord>;
   flushPendingProgress(bookId: string): Promise<boolean>;
@@ -56,6 +60,13 @@ function clampChapterIndex(value: number): number {
 function clampScrollRatio(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1, value));
+}
+
+function extractAnchor(value: { paragraphIndex?: number; paragraphOffset?: number }) {
+  const { paragraphIndex, paragraphOffset = 0 } = value;
+  if (paragraphIndex === undefined || !Number.isInteger(paragraphIndex) ||
+      paragraphIndex < 0 || !Number.isInteger(paragraphOffset) || paragraphOffset < 0) return {};
+  return { paragraphIndex, paragraphOffset };
 }
 
 function parseTimestamp(iso: string | null | undefined): number {
@@ -93,6 +104,7 @@ export function resolveInitialProgress(
     return {
       chapterIndex: clampChapterIndex(remoteProgress.chapterIndex),
       scrollRatio: clampScrollRatio(remoteProgress.scrollRatio),
+      ...extractAnchor(remoteProgress),
       source: 'remote',
       shouldSyncToRemote: false,
     };
@@ -102,6 +114,7 @@ export function resolveInitialProgress(
     return {
       chapterIndex: clampChapterIndex(localRecord.chapterIndex),
       scrollRatio: clampScrollRatio(localRecord.scrollRatio),
+      ...extractAnchor(localRecord),
       source: 'local',
       shouldSyncToRemote: localRecord.dirty,
     };
@@ -120,6 +133,7 @@ export function resolveInitialProgress(
     return {
       chapterIndex: clampChapterIndex(local.chapterIndex),
       scrollRatio: clampScrollRatio(local.scrollRatio),
+      ...extractAnchor(local),
       source: 'local',
       shouldSyncToRemote: local.dirty,
     };
@@ -128,6 +142,7 @@ export function resolveInitialProgress(
   return {
     chapterIndex: clampChapterIndex(remote.chapterIndex),
     scrollRatio: clampScrollRatio(remote.scrollRatio),
+    ...extractAnchor(remote),
     source: 'remote',
     shouldSyncToRemote: false,
   };
@@ -169,6 +184,7 @@ export function createProgressSync(deps: ProgressSyncDeps = {}): ProgressSyncMan
       const normalized: LocalProgressRecord = {
         chapterIndex: clampChapterIndex(parsed.chapterIndex),
         scrollRatio: clampScrollRatio(parsed.scrollRatio),
+        ...extractAnchor(parsed),
         updatedAt: parsed.updatedAt,
         dirty: parsed.dirty,
       };
@@ -183,6 +199,7 @@ export function createProgressSync(deps: ProgressSyncDeps = {}): ProgressSyncMan
     const normalized: LocalProgressRecord = {
       chapterIndex: clampChapterIndex(record.chapterIndex),
       scrollRatio: clampScrollRatio(record.scrollRatio),
+      ...extractAnchor(record),
       updatedAt: record.updatedAt,
       dirty: record.dirty,
     };
@@ -206,6 +223,7 @@ export function createProgressSync(deps: ProgressSyncDeps = {}): ProgressSyncMan
       await pushRemote(bookId, {
         chapterIndex: current.chapterIndex,
         scrollRatio: current.scrollRatio,
+        ...extractAnchor(current),
       });
       // Only clear dirty flag if no newer local write occurred while the request was in flight.
       if ((versions.get(bookId) ?? 0) === expectedVersion) {
@@ -222,12 +240,13 @@ export function createProgressSync(deps: ProgressSyncDeps = {}): ProgressSyncMan
 
   const recordProgress = async (
     bookId: string,
-    input: { chapterIndex: number; scrollRatio: number },
+    input: UpdateReadingProgressInput,
     options?: { immediate?: boolean },
   ): Promise<LocalProgressRecord> => {
     const record: LocalProgressRecord = {
       chapterIndex: clampChapterIndex(input.chapterIndex),
       scrollRatio: clampScrollRatio(input.scrollRatio),
+      ...extractAnchor(input),
       updatedAt: new Date(now()).toISOString(),
       dirty: true,
     };
@@ -275,7 +294,7 @@ export function loadLocalProgress(bookId: string): Promise<LocalProgressRecord |
 
 export function recordReadingProgress(
   bookId: string,
-  input: { chapterIndex: number; scrollRatio: number },
+  input: UpdateReadingProgressInput,
   options?: { immediate?: boolean },
 ): Promise<LocalProgressRecord> {
   return progressSync.recordProgress(bookId, input, options);

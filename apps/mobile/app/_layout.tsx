@@ -1,7 +1,8 @@
 import { StackHeader } from '../src/components/StackHeader.js';
 import { useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
-import { Stack } from 'expo-router';
+import { Platform, StyleSheet, View } from 'react-native';
+import * as NavigationBar from 'expo-navigation-bar';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { RSRoot } from '@rabjs/react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -18,6 +19,12 @@ registerMobileServices();
 
 function RootShell() {
   const t = useTheme();
+  const pathname = usePathname();
+  useEffect(() => {
+    if (Platform.OS === 'android' && !pathname.startsWith('/reader/')) {
+      void NavigationBar.setButtonStyleAsync(t.scheme === 'dark' ? 'light' : 'dark').catch(() => {});
+    }
+  }, [pathname, t.scheme]);
 
   useEffect(() => {
     themeService().start();

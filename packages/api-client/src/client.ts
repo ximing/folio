@@ -5,6 +5,10 @@ import type {
   BookDetail,
   BookListQuery,
   BookListResponse,
+  BookTranslationPreference,
+  BookTranslationPreferenceInput,
+  CachedTranslations,
+  CachedTranslationsInput,
   CategoryCount,
   ChangePasswordInput,
   ChapterDetail,
@@ -60,6 +64,10 @@ export interface FolioClient {
   saveTranslationSettings(input: TranslationSettingsInput): Promise<TranslationSettings>;
   testTranslationSettings(input: TranslationSettingsInput): Promise<{ translation: string }>;
   deleteTranslationSettings(): Promise<void>;
+  getBookTranslationPreference(id: string): Promise<BookTranslationPreference | null>;
+  saveBookTranslationPreference(id: string, input: BookTranslationPreferenceInput): Promise<BookTranslationPreference>;
+  clearBookTranslations(id: string): Promise<void>;
+  getCachedTranslations(id: string, index: number, input: CachedTranslationsInput, signal?: AbortSignal): Promise<CachedTranslations>;
   translateBatch(id: string, index: number, input: TranslationBatchInput, signal?: AbortSignal): Promise<TranslationBatchResult>;
 
   // --- Books ---
@@ -226,6 +234,28 @@ export function createFolioClient(options: FolioClientOptions): FolioClient {
 
     deleteTranslationSettings() {
       return http.request<void>('/api/me/translation', { method: 'DELETE' });
+    },
+
+    getBookTranslationPreference(id: string) {
+      return http.request<BookTranslationPreference | null>(`/api/books/${encodeURIComponent(id)}/translation`);
+    },
+
+    saveBookTranslationPreference(id: string, { mode, sourceLanguage, targetLanguage }: BookTranslationPreferenceInput) {
+      return http.request<BookTranslationPreference>(`/api/books/${encodeURIComponent(id)}/translation`, {
+        method: 'PUT', body: { mode, sourceLanguage, targetLanguage },
+      });
+    },
+
+    clearBookTranslations(id: string) {
+      return http.request<void>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'DELETE' });
+    },
+
+    getCachedTranslations(id: string, index: number, body: CachedTranslationsInput, signal?: AbortSignal) {
+      const { sourceLanguage, targetLanguage, chapterFingerprint } = body;
+      return http.request<CachedTranslations>(
+        `/api/books/${encodeURIComponent(id)}/chapters/${index}/translations`,
+        { method: 'POST', body: { sourceLanguage, targetLanguage, chapterFingerprint }, signal },
+      );
     },
 
     translateBatch(id: string, index: number, body: TranslationBatchInput, signal?: AbortSignal) {

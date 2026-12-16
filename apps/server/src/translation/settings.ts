@@ -5,7 +5,7 @@ import {
 } from '@folio/dto';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
-import { translationSettings } from '../db/schema.js';
+import { bookTranslationPreferences, translationSettings } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { ModelError, validateTranslationModel } from './model.js';
 
@@ -83,5 +83,9 @@ export async function saveSettings(userId: string, settings: Secrets) {
 }
 
 export async function deleteSettings(userId: string) {
-  await getDb().delete(translationSettings).where(eq(translationSettings.userId, userId));
+  await getDb().transaction(async tx => {
+    await tx.delete(translationSettings).where(eq(translationSettings.userId, userId));
+    await tx.update(bookTranslationPreferences).set({ mode: 'original', updatedAt: new Date() })
+      .where(eq(bookTranslationPreferences.userId, userId));
+  });
 }

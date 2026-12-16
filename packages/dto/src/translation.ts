@@ -44,6 +44,44 @@ const direction = { sourceLanguage: language, targetLanguage: language };
 const different = (v: { sourceLanguage: string; targetLanguage: string }) =>
   v.sourceLanguage !== v.targetLanguage;
 
+export const translationDirectionSchema = z.object(direction).strict()
+  .refine(different, '原文与译文语言不能相同');
+export type TranslationDirection = z.infer<typeof translationDirectionSchema>;
+
+export const bookTranslationPreferenceInputSchema = z.object({
+  ...direction,
+  mode: z.enum(['original', 'bilingual', 'translated']),
+}).strict().refine(different, '原文与译文语言不能相同');
+export type BookTranslationPreferenceInput = z.infer<typeof bookTranslationPreferenceInputSchema>;
+export interface BookTranslationPreference extends BookTranslationPreferenceInput { cacheKey: string }
+export const cachedTranslationsInputSchema = z.object({
+  ...direction,
+  chapterFingerprint: z.string().length(16).optional(),
+}).strict().refine(different, '原文与译文语言不能相同');
+export type CachedTranslationsInput = z.infer<typeof cachedTranslationsInputSchema>;
+
+// Cross-runtime drift check for offline copies. Authorization and exact checks
+// of every segment sent to a model are performed independently on the server.
+export function chapterFingerprint(content: string, title: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (const line of splitTranslationParagraphs(content, title)) {
+    for (let i = 0; i <= line.length; i++) {
+      const n = i === line.length ? 10 : line.charCodeAt(i);
+      a = Math.imul(a ^ n, 0x01000193);
+      b = Math.imul(b ^ n, 0x5bd1e995);
+      b ^= b >>> 13;
+    }
+  }
+  return [a, b].map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+export interface CachedTranslations { lines: (string | null)[]; cacheKey: string }
+
+export function joinTranslationParts(parts: string[], targetLanguage: string): string {
+  return parts.join(['zh', 'ja'].includes(targetLanguage) ? '' : ' ');
+}
+
 const parameters = z.object({
   temperature: z.number().min(0).max(2).optional(),
   top_p: z.number().min(0).max(1).optional(),
@@ -80,6 +118,7 @@ export const MAX_TRANSLATION_SEGMENTS = 24;
 export const MAX_TRANSLATION_CHARS = 1800;
 export const translationBatchInputSchema = z.object({
   ...direction,
+  cacheKey: z.string().min(1).max(128).optional(),
   start: z.number().int().min(0).max(100_000_000),
   paragraphs: z.array(z.string().min(1).max(MAX_TRANSLATION_CHARS)).min(1).max(MAX_TRANSLATION_SEGMENTS)
     .refine(lines => lines.join('').length <= MAX_TRANSLATION_CHARS),

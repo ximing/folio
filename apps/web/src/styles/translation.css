@@ -103,10 +103,34 @@
 .translation-config-link:hover {
   text-decoration: underline;
 }
+.translation-clear {
+  border-top: 1px solid var(--reader-border);
+  padding-top: 12px;
+}
+.translation-clear > div {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  justify-content: space-between;
+}
+.translation-clear > div button:last-child {
+  color: var(--accent);
+}
+/* Error messages must never push the reader to a different passage. */
 .translation-problem {
+  position: fixed;
+  inset: auto 50% 24px auto;
+  transform: translateX(50%);
+  width: max-content;
+  max-width: min(640px, 80vw);
+  z-index: 32;
+  border: 1px solid var(--reader-border);
+  padding: 8px 16px;
+  background: var(--reader-sheet-bg);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
   justify-content: center;
   flex-wrap: wrap;
-  margin: 0 0 24px;
   font-size: 13px;
   color: var(--reader-muted);
 }
@@ -127,8 +151,5 @@
   font-size: .96em;
 }
 .translation-pending {
-  color: transparent;
-  user-select: none;
-  border-radius: 4px;
-  background: var(--reader-surface);
+  color: var(--reader-muted);
 }

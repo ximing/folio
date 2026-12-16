@@ -305,7 +305,7 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       method: 'PUT',
       url: `/api/books/${book1.id}/progress`,
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { chapterIndex: 2, scrollRatio: 0.42 },
+      payload: { chapterIndex: 2, scrollRatio: 0.42, paragraphIndex: 0, paragraphOffset: 2 },
     });
     expect(progRes.statusCode).toBe(200);
     expect(progRes.json<ReadingProgress>()).toMatchObject({
@@ -318,7 +318,19 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
       url: `/api/books/${book1.id}`,
       headers: { authorization: `Bearer ${tokenA}` },
     });
-    expect(detailRes.json<Book>().readingProgress?.chapterIndex).toBe(2);
+    expect(detailRes.json<Book>().readingProgress).toMatchObject({
+      chapterIndex: 2, paragraphIndex: 0, paragraphOffset: 2,
+    });
+    // An older reader has no source anchor. It must not inherit a previous location.
+    const legacy = await app.inject({
+      method: 'PUT',
+      url: '/api/books/' + book1.id + '/progress',
+      headers: { authorization: 'Bearer ' + tokenA },
+      payload: { chapterIndex: 2, scrollRatio: 0.54 },
+    });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.json()).not.toHaveProperty('paragraphIndex');
+    expect(legacy.json()).not.toHaveProperty('paragraphOffset');
 
     const lastReadSort = await app.inject({
       method: 'GET',

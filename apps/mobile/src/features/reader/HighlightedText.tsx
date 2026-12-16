@@ -10,8 +10,10 @@ export function HighlightedText({
   style,
   numberOfLines,
   onWord,
+  onLayout,
 }: {
   onWord?: (word: string) => void;
+  onLayout?: (event: import('react-native').LayoutChangeEvent) => void;
   text: string;
   query: string;
   readerTheme: ReaderThemeTokens;
@@ -21,7 +23,7 @@ export function HighlightedText({
   const trimmed = query.trim();
   if (onWord && /[a-z]/i.test(text)) {
     return (
-      <Text style={style} numberOfLines={numberOfLines}>
+      <Text style={style} numberOfLines={numberOfLines} onLayout={onLayout}>
         {wordRuns(text, trimmed).map(({ word, token, parts }, i) => {
           const content = !trimmed ? token : parts.map((part, j) => part.marked
             ? <Text key={j} style={{ backgroundColor: readerTheme.markBg, color: readerTheme.markText }}>{part.text}</Text>
@@ -38,7 +40,7 @@ export function HighlightedText({
   }
   if (!trimmed) {
     return (
-      <Text style={style} numberOfLines={numberOfLines}>
+      <Text style={style} numberOfLines={numberOfLines} onLayout={onLayout}>
         {text}
       </Text>
     );
@@ -46,7 +48,7 @@ export function HighlightedText({
 
   const segments = splitHighlightSegments(text, trimmed);
   return (
-    <Text style={style} numberOfLines={numberOfLines}>
+    <Text style={style} numberOfLines={numberOfLines} onLayout={onLayout}>
       {segments.map((seg, idx) =>
         seg.highlight ? (
           <Text

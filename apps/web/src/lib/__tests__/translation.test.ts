@@ -6,7 +6,7 @@ import { ReadingParagraphs } from '../../components/ReadingParagraphs.js';
 import { createApiClient } from '../api.js';
 
 describe('Reading translation', () => {
-  const view = (mode: TranslationMode, lines?: string[], failed = false) =>
+  const view = (mode: TranslationMode, lines?: (string | null)[], failed = false) =>
     renderToStaticMarkup(h(ReadingParagraphs, {
       mode, lines, failed, target: 'en', paragraphs: ['雨停了。', '她翻开书。'], query: '雨',
     }));
@@ -48,6 +48,12 @@ describe('Reading translation', () => {
     expect(html).toContain('Rain stopped.');
     expect(html).toContain('她翻开书。');
     expect(html).not.toContain('translation-pending');
+  });
+
+  it('aligns sparse translations without shifting another paragraph into a gap', () => {
+    const html = plain(view('bilingual', [null, 'She opened a book.']));
+    expect(html).toContain('停了。</span></p><p>她翻开书。<span class="translated-text" lang="en">She opened a book.');
+    expect(html.match(/translated-text/g)).toHaveLength(1);
   });
 
   it('keeps settings private to the current session and passes cancellation to batch requests', async () => {

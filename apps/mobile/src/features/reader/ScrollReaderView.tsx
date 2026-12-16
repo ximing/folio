@@ -17,7 +17,9 @@ import type { ReaderPrefs } from '../../lib/reader-prefs.js';
 import { useReaderTheme } from '../../theme/use-theme.js';
 import { HighlightedText } from './HighlightedText.js';
 import type { ReadingParagraph } from './reading-paragraphs.js';
-import { getChapterTitleMetrics } from './paginator.js';
+import { visibleWindow, restoreOffset, type VisibleWindow, type ParagraphFrame } from './visible-window.js';
+import { useStableParagraphs } from './use-stable-paragraphs.js';
+import { getChapterTitleMetrics, type ReadingAnchor } from './paginator.js';
 
 export interface ScrollReaderViewProps {
   chapter: ChapterDetail;
@@ -30,7 +32,10 @@ export interface ScrollReaderViewProps {
   onWord: (word: string) => void;
   lookupTranslation: boolean;
   translatedOnly: boolean;
-  onScrollRatioChange: (ratio: number) => void;
+  initialAnchor?: ReadingAnchor;
+  sourceLengths: readonly number[];
+  onVisible: (window: VisibleWindow) => void;
+  onScrollRatioChange: (ratio: number, anchor?: ReadingAnchor) => void;
   onToggleChrome: () => void;
   onRequestPrevChapter: () => void;
   onRequestNextChapter: () => void;
@@ -48,6 +53,9 @@ export function ScrollReaderView({
   lookupTranslation,
   translatedOnly,
   onScrollRatioChange,
+  initialAnchor,
+  sourceLengths,
+  onVisible,
   onToggleChrome,
   onRequestPrevChapter,
   onRequestNextChapter,
@@ -57,9 +65,12 @@ export function ScrollReaderView({
 
   const layoutHeightRef = useRef(0);
   const contentHeightRef = useRef(0);
-  const pendingRestoreChapterRef = useRef<number | null>(chapter.index);
-  const pendingRestoreRatioRef = useRef(initialScrollRatio);
-  const isDraggingRef = useRef(false);
+  const { displayed, freeze, resume } = useStableParagraphs(paragraphs);
+  const frames = useRef<ParagraphFrame[]>([]);
+  const restored = useRef(false);
+  const dragging = useRef(false);
+  const offsetY = useRef(0);
+  const scheduled = useRef<number | null>(null);
   const pressStartRef = useRef({ x: 0, y: 0 });
 
   const titleMetrics = useMemo(
@@ -68,63 +79,55 @@ export function ScrollReaderView({
   );
   const lineHeightPx = Math.round(prefs.fontSize * prefs.lineHeight);
 
-  const tryRestoreScroll = useCallback(() => {
-    if (pendingRestoreChapterRef.current !== chapter.index) return;
-    const ratio = pendingRestoreRatioRef.current;
+  const report = useCallback((manual: boolean) => {
+    const window = visibleWindow(frames.current, sourceLengths, offsetY.current, layoutHeightRef.current);
+    if (!window) return;
+    onVisible(window);
+    if (!manual) return;
+    const maxScroll = Math.max(0, contentHeightRef.current - layoutHeightRef.current);
+    const ratio = maxScroll ? Math.max(0, Math.min(1, offsetY.current / maxScroll)) : 0;
+    onScrollRatioChange(ratio, window);
+  }, [onScrollRatioChange, onVisible, sourceLengths]);
 
-    if (ratio <= 0) {
-      scrollRef.current?.scrollTo({ y: 0, animated: false });
-      pendingRestoreChapterRef.current = null;
-      return;
-    }
+  // Wait for the whole initial native layout. Reflow and translation updates
+  // must never repeat the one-time restore or write synthetic reading progress.
+  const scheduleReport = useCallback(() => {
+    if (scheduled.current !== null) return;
+    scheduled.current = requestAnimationFrame(() => {
+      scheduled.current = null;
+      if (!layoutHeightRef.current || !contentHeightRef.current ||
+          frames.current.length !== sourceLengths.length) return;
+      if (!restored.current) {
+        if (sourceLengths.some((_, i) => !frames.current[i]?.height)) return;
+        restored.current = true;
+        const max = Math.max(0, contentHeightRef.current - layoutHeightRef.current);
+        const y = restoreOffset(initialAnchor, frames.current, sourceLengths, max, initialScrollRatio);
+        offsetY.current = y;
+        if (y > 0) scrollRef.current?.scrollTo({ y, animated: false });
+      }
+      report(false);
+    });
+  }, [initialAnchor, initialScrollRatio, report, sourceLengths]);
+  useEffect(() => () => {
+    if (scheduled.current !== null) cancelAnimationFrame(scheduled.current);
+    scheduled.current = null;
+  }, []);
 
-    const maxScroll = contentHeightRef.current - layoutHeightRef.current;
-    if (maxScroll <= 0) return;
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    layoutHeightRef.current = event.nativeEvent.layout.height;
+    scheduleReport();
+  }, [scheduleReport]);
 
-    const targetY = Math.max(0, Math.min(maxScroll, ratio * maxScroll));
-    scrollRef.current?.scrollTo({ y: targetY, animated: false });
-    pendingRestoreChapterRef.current = null;
-  }, [chapter.index]);
+  const handleContentSizeChange = useCallback((_width: number, height: number) => {
+    contentHeightRef.current = height;
+    scheduleReport();
+  }, [scheduleReport]);
 
-  useEffect(() => {
-    pendingRestoreChapterRef.current = chapter.index;
-    pendingRestoreRatioRef.current = initialScrollRatio;
-    if (initialScrollRatio <= 0) {
-      scrollRef.current?.scrollTo({ y: 0, animated: false });
-      pendingRestoreChapterRef.current = null;
-    } else {
-      tryRestoreScroll();
-    }
-  }, [chapter.index, initialScrollRatio, tryRestoreScroll]);
-
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      layoutHeightRef.current = event.nativeEvent.layout.height;
-      tryRestoreScroll();
-    },
-    [tryRestoreScroll],
-  );
-
-  const handleContentSizeChange = useCallback(
-    (_width: number, height: number) => {
-      contentHeightRef.current = height;
-      tryRestoreScroll();
-    },
-    [tryRestoreScroll],
-  );
-
-  const handleScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (pendingRestoreChapterRef.current === chapter.index) return;
-      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      contentHeightRef.current = contentSize.height;
-      layoutHeightRef.current = layoutMeasurement.height;
-      const maxScroll = Math.max(0, contentSize.height - layoutMeasurement.height);
-      const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, contentOffset.y / maxScroll)) : 0;
-      onScrollRatioChange(ratio);
-    },
-    [chapter.index, onScrollRatioChange],
-  );
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!restored.current) return;
+    offsetY.current = event.nativeEvent.contentOffset.y;
+    report(dragging.current);
+  }, [report]);
 
   const handlePressIn = useCallback((event: GestureResponderEvent) => {
     pressStartRef.current = {
@@ -135,7 +138,7 @@ export function ScrollReaderView({
 
   const handleBodyPress = useCallback(
     (event: GestureResponderEvent) => {
-      if (isDraggingRef.current) return;
+      if (dragging.current) return;
       const dx = Math.abs(event.nativeEvent.pageX - pressStartRef.current.x);
       const dy = Math.abs(event.nativeEvent.pageY - pressStartRef.current.y);
       if (dx > 12 || dy > 12) return;
@@ -161,13 +164,22 @@ export function ScrollReaderView({
       onContentSizeChange={handleContentSizeChange}
       onScroll={handleScroll}
       onScrollBeginDrag={() => {
-        isDraggingRef.current = true;
+        restored.current = dragging.current = true;
+        freeze();
       }}
-      onScrollEndDrag={() => {
-        isDraggingRef.current = false;
+      onScrollEndDrag={event => {
+        handleScroll(event);
+        dragging.current = false;
+        resume(120);
       }}
-      onMomentumScrollEnd={() => {
-        isDraggingRef.current = false;
+      onMomentumScrollBegin={() => {
+        dragging.current = true;
+        freeze();
+      }}
+      onMomentumScrollEnd={event => {
+        handleScroll(event);
+        dragging.current = false;
+        resume();
       }}
       scrollEventThrottle={120}
       showsVerticalScrollIndicator={false}
@@ -191,15 +203,24 @@ export function ScrollReaderView({
         </Text>
       </Pressable>
 
-      {paragraphs.map(({ text, parallel }, idx) => (
+      {displayed.map(({ text, parallel }, idx) => (
         <Pressable
           key={chapter.index + '-' + idx}
+          onLayout={event => {
+            const { y, height } = event.nativeEvent.layout;
+            frames.current[idx] = { ...frames.current[idx], y, height };
+            scheduleReport();
+          }}
           onPressIn={handlePressIn}
           onPress={handleBodyPress}
           style={{ paddingBottom: prefs.paragraphSpacing }}
         >
           <HighlightedText
             text={'\u3000\u3000' + text}
+            onLayout={event => {
+              const frame = frames.current[idx] ?? { y: 0, height: 0 };
+              frames.current[idx] = { ...frame, textHeight: event.nativeEvent.layout.height };
+            }}
             query={highlightQuery}
             onWord={!translatedOnly || lookupTranslation ? onWord : undefined}
             readerTheme={rt}

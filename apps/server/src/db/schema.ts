@@ -209,6 +209,21 @@ export const bookChapters = pgTable(
 
 export type BookChapterRow = typeof bookChapters.$inferSelect;
 
+export const bookTranslationPreferences = pgTable(
+  'book_translation_preferences',
+  {
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id').notNull().references(() => books.id, { onDelete: 'cascade' }),
+    mode: varchar('mode', { length: 16 }).notNull().default('original'),
+    sourceLanguage: varchar('source_language', { length: 16 }).notNull().default('zh'),
+    targetLanguage: varchar('target_language', { length: 16 }).notNull().default('en'),
+    cacheVersion: uuid('cache_version').notNull().defaultRandom(),
+    storageDriver: varchar('storage_driver', { length: 16 }).notNull().default('local'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.bookId] })],
+);
+
 export const readingProgress = pgTable(
   'reading_progress',
   {
@@ -219,6 +234,8 @@ export const readingProgress = pgTable(
       .notNull()
       .references(() => books.id, { onDelete: 'cascade' }),
     chapterIndex: integer('chapter_index').notNull().default(0),
+    paragraphIndex: integer('paragraph_index'),
+    paragraphOffset: integer('paragraph_offset'),
     scrollRatio: doublePrecision('scroll_ratio').notNull().default(0),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

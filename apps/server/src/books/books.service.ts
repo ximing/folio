@@ -65,7 +65,7 @@ import {
 } from '../db/schema.js';
 import { AppError } from '../errors.js';
 import { readChapterSlice } from '../storage/local-books.js';
-import { enqueueBlobCleanup, runBlobCleanup, scheduleRetainedCleanup } from '../storage/blob-cleanup.js';
+import { enqueueBlobCleanup, enqueueTranslationCleanup, runBlobCleanup, scheduleRetainedCleanup } from '../storage/blob-cleanup.js';
 import { revisionMatches } from '../storage/book-revision.js';
 import { openLocalBook, planBookBlobs, readBookChapters, writeBookBlobs } from '../storage/book-store.js';
 import {
@@ -164,6 +164,10 @@ function toReadingProgressDto(row: ReadingProgressRow | undefined): ReadingProgr
   return {
     chapterIndex: row.chapterIndex,
     scrollRatio: row.scrollRatio,
+    ...(row.paragraphIndex != null && {
+      paragraphIndex: row.paragraphIndex,
+      paragraphOffset: row.paragraphOffset ?? 0,
+    }),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -434,11 +438,7 @@ async function loadProgressForBooks(
     .from(readingProgress)
     .where(and(eq(readingProgress.userId, userId), inArray(readingProgress.bookId, bookIds)));
   for (const row of rows) {
-    map.set(row.bookId, {
-      chapterIndex: row.chapterIndex,
-      scrollRatio: row.scrollRatio,
-      updatedAt: row.updatedAt.toISOString(),
-    });
+    map.set(row.bookId, toReadingProgressDto(row)!);
   }
   return map;
 }
@@ -1198,7 +1198,8 @@ function revisionConflict(): AppError {
 }
 
 export async function deleteBook(userId: string, bookId: string): Promise<void> {
-  const { row, cleanupId } = await getDb().transaction(async (tx) => {
+  const { row, cleanupId, archiveJob } = await getDb().transaction(async (tx) => {
+    const archiveJob = await enqueueTranslationCleanup(tx, userId, bookId);
     const [row] = await tx
       .delete(books)
       .where(and(eq(books.id, bookId), eq(books.userId, userId)))
@@ -1206,9 +1207,10 @@ export async function deleteBook(userId: string, bookId: string): Promise<void> 
     if (!row) throw AppError.of(404, 'BOOK_NOT_FOUND');
     await scheduleRetainedCleanup(tx, bookId);
     const cleanupId = await enqueueBlobCleanup(tx, row, 0);
-    return { row, cleanupId };
+    return { row, cleanupId, archiveJob };
   });
   await runBlobCleanup(cleanupId);
+  if (archiveJob) await runBlobCleanup(archiveJob);
   if (row.coverKey) {
     await deleteObject(row.coverKey).catch(() => undefined);
   }
@@ -1408,22 +1410,24 @@ export async function upsertReadingProgress(
   }
   const now = new Date();
   const db = getDb();
+  // A ratio-only update from an older app must also discard the previous anchor.
+  const position = {
+    chapterIndex: input.chapterIndex,
+    scrollRatio: input.scrollRatio,
+    paragraphIndex: input.paragraphIndex ?? null,
+    paragraphOffset: input.paragraphIndex == null ? null : input.paragraphOffset ?? 0,
+    updatedAt: now,
+  };
   const write = (tx: Pick<typeof db, 'insert'>) => tx
     .insert(readingProgress)
     .values({
       userId,
       bookId,
-      chapterIndex: input.chapterIndex,
-      scrollRatio: input.scrollRatio,
-      updatedAt: now,
+      ...position,
     })
     .onConflictDoUpdate({
       target: [readingProgress.userId, readingProgress.bookId],
-      set: {
-        chapterIndex: input.chapterIndex,
-        scrollRatio: input.scrollRatio,
-        updatedAt: now,
-      },
+      set: position,
     })
     .returning();
 
@@ -1552,7 +1556,7 @@ export async function deduplicateUserBooks(userId: string): Promise<DedupBooksRe
     const now = new Date();
 
     for (const dup of duplicates) {
-      const cleanupId = await db.transaction(async (tx) => {
+      const { cleanupId, archiveJob } = await db.transaction(async (tx) => {
         // Dedup compares snapshots. Do not merge away an intervening sync.
         const locked = await tx
           .select({ id: books.id })
@@ -1661,14 +1665,16 @@ export async function deduplicateUserBooks(userId: string): Promise<DedupBooksRe
           );
 
         // 5. Delete duplicate book row
+        const archiveJob = await enqueueTranslationCleanup(tx, userId, dup.id);
         await tx
           .delete(books)
           .where(and(eq(books.id, dup.id), eq(books.userId, userId)));
         await scheduleRetainedCleanup(tx, dup.id);
-        return enqueueBlobCleanup(tx, dup, 0);
+        return { cleanupId: await enqueueBlobCleanup(tx, dup, 0), archiveJob };
       });
 
       await runBlobCleanup(cleanupId);
+      if (archiveJob) await runBlobCleanup(archiveJob);
       if (dup.coverKey) {
         await deleteObject(dup.coverKey).catch(() => undefined);
       }
