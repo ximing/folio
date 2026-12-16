@@ -113,6 +113,12 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 - `POST /api/books/:id/chapters/:index/translate` 校验书籍归属、起始片段和原文。两端按 TXT 换行分段，跳过重复章名和空行，每批最多 24 个片段、1800 个 UTF-16 码元。超长段落分片翻译后拼回。译文只在进程内按用户、书章、原文和模型配置短暂复用，服务重启或缓存淘汰后重读可能再次计费。
 - 使用 `pnpm --filter @folio/server exec vitest run src/translation` 验证模拟模型和账号隔离。集成测试需要独立 PostgreSQL 测试库。
 
+## 英文点词与发音
+
+[词库目录](packages/api-client/dictionary) 包含从 [ECDICT 固定版本](https://github.com/skywind3000/ECDICT/tree/39cfb9672c0906b63569e0453c2e6abfb9ab182a) 提取的英汉词条、词形和 [MIT 许可](packages/api-client/dictionary/LICENSE)。构建仅使用仓库中的压缩数据，不请求词典服务。Web 按首字母加载静态资源，Android 由 Metro 打包。两端都在本地检索，不向翻译接口提交查词请求。
+
+如需重新生成精简词库，下载上述版本的 `ecdict.csv`，运行 `python3 packages/api-client/dictionary/extract.py /path/to/ecdict.csv`。脚本校验源文件的 SHA-256。运行 `pnpm --filter @folio/api-client build` 生成前端使用的分片与许可说明。更新数据时一起核对来源、哈希和许可。发音由浏览器 Web Speech API 与 Android 的 Expo Speech 提供。
+
 ## 自行配置书源
 
 公开版不提供书源。默认书源列表为空，上传 TXT、阅读、检索和下载自己的书籍不依赖书源。搜书、网址导入、巡航、追更和补章依赖服务器上已启用的规则。书源配置对该实例的用户生效，请仅安装可信且获准使用的规则。

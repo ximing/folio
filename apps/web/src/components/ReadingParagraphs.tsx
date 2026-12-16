@@ -1,6 +1,6 @@
 import { Component, createRef } from 'react';
 import type { TranslationMode } from '@folio/dto';
-import { splitHighlightSegments } from '../lib/format.js';
+import { wordText } from './WordCard.js';
 
 interface Props {
   paragraphs: string[];
@@ -40,15 +40,13 @@ export class ReadingParagraphs extends Component<Props> {
           const translated = mode === 'original' ? undefined : lines?.[index];
           const showOriginal = mode !== 'translated' || (!translated && failed);
           const match = query && para.toLowerCase().includes(query.toLowerCase());
+          const rendered = translated && target === 'en' ? wordText(translated) : translated;
           return (
             <p key={index} className={match ? 'matched-paragraph' : undefined}>
-              {showOriginal && (match
-                ? splitHighlightSegments(para, query).map((seg, i) =>
-                  seg.matched ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>)
-                : para)}
+              {showOriginal && wordText(para, match ? query : '')}
               {translated && (
                 <span className="translated-text" lang={target}>
-                  {match && !showOriginal ? <mark>{translated}</mark> : translated}
+                  {match && !showOriginal ? <mark>{rendered}</mark> : rendered}
                 </span>
               )}
               {!showOriginal && !translated && <span className="translation-pending" aria-hidden="true">{para}</span>}

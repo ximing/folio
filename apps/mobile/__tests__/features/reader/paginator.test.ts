@@ -11,7 +11,7 @@ import {
   splitHighlightSegments,
   splitParagraphs,
   wrapTextToLines,
-} from '../../../src/features/reader/paginator';
+} from '../../../src/features/reader/paginator.js';
 
 describe('paginator', () => {
   describe('splitParagraphs', () => {
@@ -36,6 +36,15 @@ describe('paginator', () => {
   });
 
   describe('character width and wrapping', () => {
+    it('keeps English word targets intact across line breaks where they fit', () => {
+      for (const word of ['beautiful', 'well-known', 'wouldn’t']) {
+        const text = 'It ' + word + ' is';
+        const lines = wrapTextToLines(text, 115, 18);
+        expect(lines.join('')).toBe(text);
+        expect(lines.some(line => line.includes(word))).toBe(true);
+      }
+    });
+
     it('weights CJK/fullwidth at 1.0*fontSize and ASCII at 0.55*fontSize', () => {
       const fontSize = 20;
       expect(measureCharWidth('中', fontSize)).toBe(20);

@@ -1,6 +1,7 @@
+import { wordRuns } from '@folio/api-client';
 import { Text, type StyleProp, type TextStyle } from 'react-native';
-import type { ReaderThemeTokens } from '../../theme/palette';
-import { splitHighlightSegments } from './paginator';
+import type { ReaderThemeTokens } from '../../theme/palette.js';
+import { splitHighlightSegments } from './paginator.js';
 
 export function HighlightedText({
   text,
@@ -8,7 +9,9 @@ export function HighlightedText({
   readerTheme,
   style,
   numberOfLines,
+  onWord,
 }: {
+  onWord?: (word: string) => void;
   text: string;
   query: string;
   readerTheme: ReaderThemeTokens;
@@ -16,6 +19,23 @@ export function HighlightedText({
   numberOfLines?: number;
 }) {
   const trimmed = query.trim();
+  if (onWord && /[a-z]/i.test(text)) {
+    return (
+      <Text style={style} numberOfLines={numberOfLines}>
+        {wordRuns(text, trimmed).map(({ word, token, parts }, i) => {
+          const content = !trimmed ? token : parts.map((part, j) => part.marked
+            ? <Text key={j} style={{ backgroundColor: readerTheme.markBg, color: readerTheme.markText }}>{part.text}</Text>
+            : part.text);
+          return word ? (
+            <Text key={i} accessibilityRole="button" onPress={event => {
+              event.stopPropagation();
+              onWord(token);
+            }}>{content}</Text>
+          ) : content;
+        })}
+      </Text>
+    );
+  }
   if (!trimmed) {
     return (
       <Text style={style} numberOfLines={numberOfLines}>

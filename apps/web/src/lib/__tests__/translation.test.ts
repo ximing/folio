@@ -12,19 +12,31 @@ describe('Reading translation', () => {
     }));
 
   it('keeps original-only reading free of translations and marks the original match', () => {
-    const html = view('original', ['Rain stopped.']);
+    const html = plain(view('original', ['Rain stopped.']));
     expect(html).toContain('<mark>雨</mark><span>停了。</span>');
     expect(html).not.toContain('Rain');
   });
 
+  const plain = (html: string) => html.replace(/<span role="button"[^>]*>([^<]+)<\/span>/g, '$1');
+
+  it('exposes English words without making non-English translations clickable', () => {
+    const html = view('bilingual', ['Rain stopped.']);
+    expect(html).toContain('data-word="Rain"');
+    expect(html).toContain('data-word="stopped"');
+    const other = renderToStaticMarkup(h(ReadingParagraphs, {
+      mode: 'bilingual', lines: ['La pluie.'], target: 'fr', failed: false, query: '', paragraphs: ['雨'],
+    }));
+    expect(other).not.toContain('data-word');
+  });
+
   it('pairs translations by paragraph and escapes model output', () => {
-    const html = view('bilingual', ['Rain stopped.', '<i>She opened a book.</i>']);
+    const html = plain(view('bilingual', ['Rain stopped.', '<i>She opened a book.</i>']));
     expect(html).toContain('停了。</span><span class="translated-text" lang="en">Rain stopped.</span></p>');
     expect(html).toContain('她翻开书。<span class="translated-text" lang="en">&lt;i&gt;She opened a book.&lt;/i&gt;');
   });
 
   it('anchors searches to the matching source paragraph in translation-only mode', () => {
-    const html = view('translated', ['Rain stopped.', 'She opened a book.']);
+    const html = plain(view('translated', ['Rain stopped.', 'She opened a book.']));
     expect(html).not.toContain('雨');
     expect(html).not.toContain('她');
     expect(html).toContain('<mark>Rain stopped.</mark>');
@@ -32,7 +44,7 @@ describe('Reading translation', () => {
 
   it('retains completed translations and restores missing text after interruption', () => {
     expect(view('translated', ['Rain stopped.'])).toContain('translation-pending');
-    const html = view('translated', ['Rain stopped.'], true);
+    const html = plain(view('translated', ['Rain stopped.'], true));
     expect(html).toContain('Rain stopped.');
     expect(html).toContain('她翻开书。');
     expect(html).not.toContain('translation-pending');

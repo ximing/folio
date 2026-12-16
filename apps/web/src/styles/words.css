@@ -1,0 +1,89 @@
+.reader-word {
+  cursor: pointer;
+  border-radius: 3px;
+  user-select: text;
+}
+.reader-word:hover, .reader-word:focus-visible {
+  background: var(--accent-soft);
+  text-decoration: underline dotted;
+  text-underline-offset: .18em;
+}
+.reader-word.word-selected {
+  color: var(--reader-mark-text);
+  background: var(--reader-mark-bg);
+}
+.reader-dictionary {
+  position: fixed;
+  z-index: 80;
+  width: min(350px, calc(100vw - 24px));
+  max-height: min(440px, calc(100vh - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px;
+  background: var(--reader-sheet-bg);
+  border: 1px solid var(--reader-border);
+  border-radius: 14px;
+  box-shadow: 0 10px 36px rgb(0 0 0 / .15);
+  color: var(--reader-text);
+  font: 15px/1.7 var(--font-sans);
+  letter-spacing: normal;
+  text-align: left;
+  text-indent: 0;
+}
+.word-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.word-row strong {
+  font: 600 23px/1.3 Georgia, var(--font-serif);
+  overflow-wrap: anywhere;
+}
+.word-row .word-license,
+.word-row:first-child button {
+  margin-left: auto;
+}
+.reader-dictionary small, .word-row span {
+  color: var(--reader-muted);
+}
+.reader-dictionary button {
+  border: 0;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--reader-surface);
+  color: var(--accent);
+  font: 14px/1.4 var(--font-sans);
+}
+.reader-dictionary button:hover {
+  background: var(--accent-soft);
+}
+.word-row:first-child button {
+  padding: 5px;
+  background: transparent;
+  color: var(--reader-muted);
+}
+.word-lemma {
+  border-top: 1px solid var(--reader-border);
+  margin-top: 12px;
+  padding-top: 10px;
+}
+.reader-dictionary .word-license {
+  padding-inline: 0;
+  background: transparent;
+  color: var(--reader-muted);
+  font-size: 12px;
+}
+.word-notice {
+  display: block;
+  margin-top: 12px;
+  white-space: pre-line;
+}
+.word-lemma b {
+  color: var(--accent);
+  margin-left: 4px;
+}

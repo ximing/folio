@@ -7,6 +7,7 @@ import './styles/workspace.css';
 import './styles/controls.css';
 import './styles/reading.css';
 import './styles/translation.css';
+import './styles/words.css';
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

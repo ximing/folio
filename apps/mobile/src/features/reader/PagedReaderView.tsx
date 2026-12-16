@@ -43,6 +43,9 @@ export interface PagedReaderViewProps {
   initialScrollRatio: number;
   enterAtEnd: boolean;
   highlightQuery: string;
+  onWord: (word: string) => void;
+  lookupTranslation: boolean;
+  translatedOnly: boolean;
   onPageRatioChange: (ratio: number, pageIndex: number, totalPages: number) => void;
   onToggleChrome: () => void;
   onRequestPrevChapter: () => void;
@@ -58,6 +61,9 @@ export function PagedReaderView({
   initialScrollRatio,
   enterAtEnd,
   highlightQuery,
+  onWord,
+  lookupTranslation,
+  translatedOnly,
   onPageRatioChange,
   onToggleChrome,
   onRequestPrevChapter,
@@ -331,6 +337,7 @@ export function PagedReaderView({
               <HighlightedText
                 key={`${chapter.index}-${item.pageIndex}-${block.paragraphIndex}-${idx}`}
                 text={block.text}
+                onWord={(!block.parallel && !translatedOnly) || lookupTranslation ? onWord : undefined}
                 query={block.parallel ? '' : highlightQuery}
                 readerTheme={rt}
                 style={{
@@ -364,6 +371,9 @@ export function PagedReaderView({
       handlePagePress,
       handlePagePressIn,
       highlightQuery,
+      onWord,
+      lookupTranslation,
+      translatedOnly,
       lineHeightPx,
       prefs.fontSize,
       prefs.horizontalPadding,

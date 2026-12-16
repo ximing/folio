@@ -27,6 +27,9 @@ export interface ScrollReaderViewProps {
   prefs: ReaderPrefs;
   initialScrollRatio: number;
   highlightQuery: string;
+  onWord: (word: string) => void;
+  lookupTranslation: boolean;
+  translatedOnly: boolean;
   onScrollRatioChange: (ratio: number) => void;
   onToggleChrome: () => void;
   onRequestPrevChapter: () => void;
@@ -41,6 +44,9 @@ export function ScrollReaderView({
   prefs,
   initialScrollRatio,
   highlightQuery,
+  onWord,
+  lookupTranslation,
+  translatedOnly,
   onScrollRatioChange,
   onToggleChrome,
   onRequestPrevChapter,
@@ -195,16 +201,18 @@ export function ScrollReaderView({
           <HighlightedText
             text={'\u3000\u3000' + text}
             query={highlightQuery}
+            onWord={!translatedOnly || lookupTranslation ? onWord : undefined}
             readerTheme={rt}
             style={{ color: rt.text, fontSize: prefs.fontSize, lineHeight: lineHeightPx }}
           />
           {parallel ? (
-            <Text style={{
-              color: rt.accent,
-              fontSize: prefs.fontSize,
-              lineHeight: lineHeightPx,
-              marginTop: 4,
-            }}>{'\u3000\u3000' + parallel}</Text>
+            <HighlightedText
+              text={'\u3000\u3000' + parallel}
+              query=""
+              readerTheme={rt}
+              onWord={lookupTranslation ? onWord : undefined}
+              style={{ color: rt.accent, fontSize: prefs.fontSize, lineHeight: lineHeightPx, marginTop: 4 }}
+            />
           ) : null}
         </Pressable>
       ))}

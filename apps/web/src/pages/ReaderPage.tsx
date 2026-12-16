@@ -1,3 +1,4 @@
+import { WordLayer } from '../components/WordCard.js';
 import { splitTranslationParagraphs } from '@folio/dto';
 import { TranslationMenu, useReaderTranslation } from '../components/TranslationMenu.js';
 import { ReadingParagraphs } from '../components/ReadingParagraphs.js';
@@ -709,14 +710,16 @@ export function ReaderPage() {
               className="reader-article" ref={article} data-typeface={typeface}
               style={{ fontSize: `${prefs.fontSize}px`, lineHeight: prefs.lineHeight }}
             >
-              <ReadingParagraphs
-                paragraphs={paragraphs}
-                mode={translation.mode}
-                lines={translation.lines}
-                query={highlightQuery}
-                target={translation.pair.targetLanguage}
-                failed={Boolean(translation.error)}
-              />
+              <WordLayer context={chapter.index + translation.mode + translation.pair.targetLanguage}>
+                <ReadingParagraphs
+                  paragraphs={paragraphs}
+                  mode={translation.mode}
+                  lines={translation.lines}
+                  query={highlightQuery}
+                  target={translation.pair.targetLanguage}
+                  failed={Boolean(translation.error)}
+                />
+              </WordLayer>
             </div>
 
             <nav className="reader-footer-nav" aria-label="章节切换">

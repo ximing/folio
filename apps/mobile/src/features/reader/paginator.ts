@@ -126,11 +126,11 @@ export function wrapTextToLines(text: string, maxWidth: number, fontSize: number
     const w = measureCharWidth(ch, fontSize);
 
     if (current.length > 0 && currentWidth + w > safeMaxWidth) {
-      // Soft word-wrap for ASCII words when a space exists in the latter portion of the line.
+      // Keep contractions and hyphenated words together when a page breaks.
       let breakIndex = -1;
-      if (isAsciiWordChar(ch)) {
+      if (isAsciiWordChar(ch) || /['’\u2010\u2011-]/.test(ch)) {
         const lastSpace = current.lastIndexOf(' ');
-        if (lastSpace > 0 && lastSpace >= Math.floor(current.length * 0.55)) {
+        if (lastSpace > 0) {
           breakIndex = lastSpace;
         }
       }

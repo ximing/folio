@@ -1,3 +1,4 @@
+import { WordSheet } from './WordSheet.js';
 import { Spinner } from '../../components/Spinner.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -87,6 +88,8 @@ export const ReaderScreen = observer(function ReaderScreen({
   const [chromeVisible, setChromeVisible] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [word, setWord] = useState<string | null>(null);
+  useEffect(() => setWord(null), [chapterIndex]);
   const translation = useChapterTranslation(chapter);
   const [translationOpen, setTranslationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -422,6 +425,9 @@ export const ReaderScreen = observer(function ReaderScreen({
           <PagedReaderView
             chapter={chapter}
             paragraphs={translation.paragraphs}
+            onWord={setWord}
+            lookupTranslation={translation.direction?.targetLanguage === 'en'}
+            translatedOnly={translation.mode === 'translated'}
             chaptersCount={chapters.length}
             chapterIndex={chapterIndex}
             prefs={prefs}
@@ -437,6 +443,9 @@ export const ReaderScreen = observer(function ReaderScreen({
           <ScrollReaderView
             chapter={chapter}
             paragraphs={translation.paragraphs}
+            onWord={setWord}
+            lookupTranslation={translation.direction?.targetLanguage === 'en'}
+            translatedOnly={translation.mode === 'translated'}
             chaptersCount={chapters.length}
             chapterIndex={chapterIndex}
             prefs={prefs}
@@ -692,6 +701,7 @@ export const ReaderScreen = observer(function ReaderScreen({
       ) : null}
 
       <ReadingSurface.Provider value={prefs.theme}>
+        {word && <WordSheet key={word} word={word} onClose={() => setWord(null)} />}
         {translationOpen && (
           <TranslationSheet reader={translation} onClose={() => setTranslationOpen(false)} />
         )}
