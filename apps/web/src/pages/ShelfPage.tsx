@@ -25,14 +25,20 @@ import {
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { AppShell } from '../components/AppShell.js';
 import { BookCover } from '../components/BookCover.js';
 import { ApiError, api } from '../lib/api.js';
 import { formatRelativeTime, formatWordCount } from '../lib/format.js';
+import { parseShelfPage, shelfColumns, shelfPage } from '../lib/shelf-pagination.js';
 
-const PAGE_SIZE = 24;
+function subscribeToResize(onResize: () => void) {
+  window.addEventListener('resize', onResize);
+  return () => window.removeEventListener('resize', onResize);
+}
+
+const getColumns = () => shelfColumns(window.innerWidth);
 
 const SORT_OPTIONS: Array<{ value: BookSort; label: string }> = [
   { value: 'updated_desc', label: '最近更新' },
@@ -106,7 +112,9 @@ function Collection() {
       alive = false;
     };
   }, [onlyMissingChapters, recent]);
-  const [offset, setOffset] = useState(0);
+  const columns = useSyncExternalStore(subscribeToResize, getColumns, () => 6);
+  const [anchor, setAnchor] = useState(0);
+  const { pageSize, offset, currentPage } = shelfPage(layout, columns, anchor);
 
   const [uploadOpen, setUploadOpen] = useState(false);
 
@@ -153,10 +161,15 @@ function Collection() {
         serialStatus: serialStatus || undefined,
         hasMissingChapters: onlyMissingChapters ? true : undefined,
         sort,
-        limit: PAGE_SIZE,
+        limit: pageSize,
         offset,
       });
       if (request !== bookRequest.current) return;
+      if (offset > 0 && offset >= res.total) {
+        // A concurrent deletion can remove the last page.
+        setAnchor(Math.max(0, res.total - 1));
+        return;
+      }
       setBooks(res.items);
       setTotal(res.total);
     } catch (err) {
@@ -174,6 +187,7 @@ function Collection() {
     serialStatus,
     onlyMissingChapters,
     sort,
+    pageSize,
     offset,
   ]);
 
@@ -188,7 +202,7 @@ function Collection() {
 
   const applySearch = (e?: FormEvent) => {
     e?.preventDefault();
-    setOffset(0);
+    setAnchor(0);
     setQueryQ(qInput.trim());
     setQueryTitle(titleInput.trim());
     setQueryAuthor(authorInput.trim());
@@ -206,24 +220,24 @@ function Collection() {
     setSelectedCategory('');
     setSerialStatus('');
     if (onlyMissingChapters) setSearchParams({}, { replace: true });
-    setOffset(0);
+    setAnchor(0);
   };
 
   const toggleTag = (tagName: string) => {
-    setOffset(0);
+    setAnchor(0);
     setSelectedTags((prev) =>
       prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName],
     );
   };
 
   const selectCategory = (cat: CategoryFilterValue) => {
-    setOffset(0);
+    setAnchor(0);
     setSelectedCategory((prev) => (prev === cat ? '' : cat));
   };
 
   const handleBookUploaded = () => {
-    setOffset(0);
-    void loadBooks();
+    setAnchor(0);
+    if (offset === 0) void loadBooks();
     void loadTags();
     void loadCategories();
   };
@@ -232,12 +246,11 @@ function Collection() {
   const visibleTags = tagQuery ? tags.filter(({ name }) => name.toLowerCase().includes(tagQuery)) : tags;
   const advancedCount = selectedTags.length + Number(Boolean(queryTitle)) + Number(Boolean(queryAuthor));
   const existingTagNames = useMemo(() => tags.map((t) => t.name), [tags]);
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const changePage = (direction: -1 | 1) => {
-    setOffset((prev) => Math.max(0, prev + direction * PAGE_SIZE));
+  const totalPages = Math.ceil(total / pageSize);
+  const changePage = (page: number) => {
+    setAnchor((page - 1) * pageSize);
     window.scrollTo(0, 0);
   };
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
     <AppShell
@@ -268,7 +281,7 @@ function Collection() {
                 setQInput(e.target.value);
                 if (!e.target.value && queryQ) {
                   setQueryQ('');
-                  setOffset(0);
+                  setAnchor(0);
                 }
               }}
             />
@@ -289,7 +302,7 @@ function Collection() {
                     aria-pressed={active}
                     className={`segmented-pill ${active ? 'active' : ''}`}
                     onClick={() => {
-                      setOffset(0);
+                      setAnchor(0);
                       setSerialStatus(opt.value);
                     }}
                   >
@@ -305,7 +318,7 @@ function Collection() {
               aria-label="书籍分类"
               value={selectedCategory}
               onValueChange={(value) => {
-                setOffset(0);
+                setAnchor(0);
                 setSelectedCategory(value as CategoryFilterValue);
               }}
             >
@@ -339,7 +352,7 @@ function Collection() {
               className="select"
               value={sort}
               onValueChange={(value) => {
-                setOffset(0);
+                setAnchor(0);
                 if (recent) setSearchParams({ sort: value }, { replace: true });
                 else setSort(value as BookSort);
               }}
@@ -497,7 +510,10 @@ function Collection() {
         </div>
       ) : (
         <>
-          <div className={`book-grid view-${layout}`}>
+          <div
+            className={`book-grid view-${layout}`}
+            style={layout === 'grid' ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
+          >
             {books.map((book) => {
               const progress = book.readingProgress;
               const readChapter = progress ? progress.chapterIndex + 1 : 0;
@@ -630,39 +646,72 @@ function Collection() {
           </div>
 
           {totalPages > 1 && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 12,
-                marginTop: 28,
-              }}
-            >
-              <Button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={offset <= 0}
-                onClick={() => changePage(-1)}
-              >
-                上一页
-              </Button>
-              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                第 {currentPage} / {totalPages} 页
-              </span>
-              <Button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={offset + PAGE_SIZE >= total}
-                onClick={() => changePage(1)}
-              >
-                下一页
-              </Button>
-            </div>
+            <ShelfPagination currentPage={currentPage} totalPages={totalPages} onPage={changePage} />
           )}
         </>
       )}
     </AppShell>
+  );
+}
+
+function ShelfPagination({
+  currentPage, totalPages, onPage,
+}: {
+  currentPage: number;
+  totalPages: number;
+  onPage: (page: number) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const [invalid, setInvalid] = useState(false);
+
+  const jump = (event: FormEvent) => {
+    event.preventDefault();
+    const page = parseShelfPage(draft, totalPages);
+    if (page === null) {
+      setInvalid(true);
+      return;
+    }
+    setDraft('');
+    onPage(page);
+  };
+
+  return (
+    <nav className="shelf-pagination" aria-label="书架分页">
+      <Button
+        className="btn btn-secondary btn-sm"
+        disabled={currentPage === 1}
+        onClick={() => onPage(currentPage - 1)}
+      >
+        <ChevronLeft size={14} /> 上一页
+      </Button>
+      <span aria-current="page">第 {currentPage} / {totalPages} 页</span>
+      <Button
+        className="btn btn-secondary btn-sm"
+        disabled={currentPage === totalPages}
+        onClick={() => onPage(currentPage + 1)}
+      >
+        下一页 <ChevronRight size={14} />
+      </Button>
+      <form onSubmit={jump}>
+        <Input
+          aria-label="跳转页码"
+          aria-invalid={invalid}
+          aria-describedby={invalid ? 'page-error' : undefined}
+          inputMode="numeric"
+          enterKeyHint="go"
+          placeholder="页码"
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setInvalid(false);
+          }}
+        />
+        <Button type="submit" className="btn btn-primary btn-sm">跳转</Button>
+        {invalid && (
+          <span id="page-error" role="alert">请输入 1 至 {totalPages} 之间的整数</span>
+        )}
+      </form>
+    </nav>
   );
 }
 

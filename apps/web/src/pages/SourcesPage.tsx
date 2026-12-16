@@ -573,6 +573,17 @@ export function SourcesPage() {
           </Link>
         )}
       </div>
+      {(creating || showCatalog) && (
+        <Disclosure
+          className="source-notice"
+          summary="书源与免责声明 · 请自行获取合法书源，仅同步有权保存的作品"
+        >
+          <p>
+            Folio 不提供小说资源或第三方站点的访问授权。站点解析规则仅用于识别目录和章节。
+            请遵守来源站点的使用条款，未经授权请勿抓取或传播作品。第三方内容的完整性和可用性可能发生变化。
+          </p>
+        </Disclosure>
+      )}
       {showCatalog && (
         <section className="card catalog-card">
           <div className="card-body">

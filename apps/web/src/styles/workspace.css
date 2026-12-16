@@ -320,23 +320,38 @@
   display: grid;
   gap: 32px clamp(22px, 2.3vw, 44px);
 }
-.view-grid {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+.shelf-pagination,
+.shelf-pagination form {
+  display: flex;
+  align-items: center;
 }
-@media (max-width: 1260px) {
-  .view-grid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
+.shelf-pagination {
+  justify-content: center;
+  gap: 16px;
+  margin-top: 32px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
-@media (max-width: 1040px) {
-  .view-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
+.shelf-pagination form {
+  position: relative;
+  gap: 8px;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
 }
-@media (min-width: 1610px) {
-  .view-grid {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
+.shelf-pagination .input {
+  width: 72px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: inherit;
+  text-align: center;
+}
+.shelf-pagination [role='alert'] {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 16px;
+  white-space: nowrap;
+  color: var(--danger);
 }
 .book-card,
 .cover-target {
@@ -548,6 +563,17 @@
 }
 
 /* Account and source management */
+.source-notice {
+  margin: -12px 0 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.source-notice p {
+  margin: 6px 0 0 21px;
+  max-width: 68em;
+  line-height: 1.8;
+}
+
 .auth-page {
   min-height: 100vh;
   display: grid;
