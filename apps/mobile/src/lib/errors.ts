@@ -1,5 +1,9 @@
 import { ApiError } from '@folio/api-client';
 
+export function isOfflineError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 0 || err.code === 'NETWORK_ERROR');
+}
+
 export function humanError(err: unknown, fallback = '操作失败，请稍后重试'): string {
   if (err instanceof ApiError) {
     if (err.status === 0 || err.code === 'NETWORK_ERROR') {

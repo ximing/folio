@@ -15,6 +15,8 @@ import type {
   CatalogFeedInfo,
   CatalogFeedListResponse,
   CatalogSummary,
+  CharacterGraph,
+  CharacterViewQuery,
   CategoryCount,
   ChangePasswordInput,
   ChapterDetail,
@@ -23,11 +25,18 @@ import type {
   CreateAccessTokenResponse,
   CreateSyncBatchInput,
   CreateSyncJobInput,
+  ExtractCharactersInput,
   InBookSearchResponse,
   LoginInput,
   OidcAccount,
   OidcStatus,
+  ReadingCalendar,
+  ReadingDay,
   ReadingProgress,
+  ReadingSessionBatchResult,
+  ReadingSessionInput,
+  ReadingSummary,
+  ReadingYear,
   RegisterInput,
   RetrySyncJobInput,
   SourceInfo,
@@ -52,6 +61,14 @@ import type {
   UpdateProfileInput,
   UpdateReadingProgressInput,
   User,
+} from '@folio/dto';
+import {
+  characterGraphSchema,
+  readingCalendarSchema,
+  readingDaySchema,
+  readingSessionBatchResultSchema,
+  readingSummarySchema,
+  readingYearSchema,
 } from '@folio/dto';
 
 export type CreateSyncBatchRequest = Omit<CreateSyncBatchInput, 'duplicatePolicy'> & {
@@ -134,6 +151,21 @@ const NO_REFRESH_PATHS = new Set([
   '/api/auth/logout',
   '/api/auth/oidc/status',
 ]);
+
+function withQuery(path: string, query: Record<string, string | number | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+function parseContract<T>(schema: { safeParse: (data: unknown) => { success: true; data: T } | { success: false } }, data: unknown, message: string): T {
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) throw new ApiError(422, 'BAD_RESPONSE', message);
+  return parsed.data;
+}
 
 function unwrapUser(data: User | { user: User }): User {
   if (data && typeof data === 'object' && 'user' in data && data.user) {
@@ -467,6 +499,53 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return request<ReadingProgress>('PUT', `/api/books/${encodeURIComponent(id)}/progress`, {
         json: input, keepalive: true,
       });
+    },
+
+    async submitReadingSessions(input: { sessions: ReadingSessionInput[] }): Promise<ReadingSessionBatchResult> {
+      const data = await request<unknown>('POST', '/api/reading/sessions', {
+        json: { sessions: input.sessions },
+        keepalive: true,
+      });
+      return parseContract(readingSessionBatchResultSchema, data, '阅读记录响应无法识别');
+    },
+
+    async getReadingSummary(timeZone: string): Promise<ReadingSummary> {
+      const data = await request<unknown>('GET', withQuery('/api/reading/summary', { timeZone }));
+      return parseContract(readingSummarySchema, data, '阅读统计响应无法识别');
+    },
+
+    async getReadingCalendar(year: number, month: number, timeZone: string): Promise<ReadingCalendar> {
+      const data = await request<unknown>('GET', withQuery('/api/reading/calendar', { year, month, timeZone }));
+      return parseContract(readingCalendarSchema, data, '阅读日历响应无法识别');
+    },
+
+    async getReadingDay(date: string, timeZone: string): Promise<ReadingDay> {
+      const data = await request<unknown>('GET', withQuery(`/api/reading/days/${encodeURIComponent(date)}`, { timeZone }));
+      return parseContract(readingDaySchema, data, '当日阅读响应无法识别');
+    },
+
+    async getReadingYear(year: number, timeZone: string): Promise<ReadingYear> {
+      const data = await request<unknown>('GET', withQuery(`/api/reading/years/${encodeURIComponent(String(year))}`, { timeZone }));
+      return parseContract(readingYearSchema, data, '年度报告响应无法识别');
+    },
+
+    async getCharacterGraph(id: string, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>('GET', withQuery(
+        `/api/books/${encodeURIComponent(id)}/characters`,
+        { chapterIndex: query.chapterIndex, paragraphIndex: query.paragraphIndex },
+      ));
+      return parseContract(characterGraphSchema, data, '人物关系响应无法识别');
+    },
+
+    async extractCharacters(id: string, input: ExtractCharactersInput): Promise<CharacterGraph> {
+      const body: ExtractCharactersInput = {};
+      if (input.chapterIndex !== undefined) body.chapterIndex = input.chapterIndex;
+      if (input.paragraphIndex !== undefined) body.paragraphIndex = input.paragraphIndex;
+      if (input.refresh) body.refresh = true;
+      const data = await request<unknown>('POST', `/api/books/${encodeURIComponent(id)}/characters/extract`, {
+        json: body,
+      });
+      return parseContract(characterGraphSchema, data, '人物整理响应无法识别');
     },
 
     // --- Book Sources & Sync Jobs ---

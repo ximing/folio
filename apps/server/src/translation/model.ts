@@ -140,3 +140,41 @@ export async function translateParagraphs(
     throw new ModelError('无法连接翻译模型，请检查网络与模型配置后重试。');
   }
 }
+
+export async function generateModelText(
+  settings: Settings,
+  system: string,
+  user: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const model = bind(settings);
+  try {
+    const result = await model.generate({
+      signal,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    });
+    if (result.finishReason === 'length') throw new ModelError('模型输出被截断，请调高输出长度上限。');
+    if (result.finishReason === 'content_filter') throw new ModelError('模型未能处理这部分内容。');
+    if (result.toolCalls.length || (settings.apiKey.length >= 8 && result.text.includes(settings.apiKey))) {
+      throw new ModelError('模型输出异常，请重试。');
+    }
+    const text = result.text.trim();
+    if (!text) throw new ModelError('模型没有返回内容，请重试。');
+    return text;
+  } catch (error) {
+    if (error instanceof ModelError) throw error;
+    if (signal?.aborted) throw new ModelError('人物整理已取消。');
+    if (error instanceof ProviderError) {
+      if (error.code === 'timeout') throw new ModelError('模型响应超时，请重试。');
+      if (error.statusCode === 401 || error.statusCode === 403) throw new ModelError('模型鉴权失败，请检查密钥与模型权限。');
+      if (error.statusCode === 429) throw new ModelError('模型调用受限，请稍后重试或检查额度。');
+      if (error.code === 'invalid_request' || error.statusCode === 400 || error.statusCode === 404) {
+        throw new ModelError('请检查模型名称、接口地址和调用参数。');
+      }
+    }
+    throw new ModelError('无法连接模型，请检查网络与模型配置后重试。');
+  }
+}

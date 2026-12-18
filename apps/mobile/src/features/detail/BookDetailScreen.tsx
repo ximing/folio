@@ -17,6 +17,7 @@ import {
   Edit3,
   Globe,
   Trash2,
+  Users,
 } from 'lucide-react-native';
 import { BookCover } from '../../components/BookCover.js';
 import { Button } from '../../components/Button.js';
@@ -161,6 +162,17 @@ export const BookDetailScreen = observer(function BookDetailScreen({
             {progress
               ? `继续阅读（第 ${progress.chapterIndex + 1} 章 · ${percent}%）`
               : '开始阅读'}
+          </Button>
+          <Button
+            variant="secondary"
+            icon={<Users size={16} color={t.accent} />}
+            onPress={() => {
+              const chapter = progress?.chapterIndex ?? 0;
+              const paragraph = progress?.paragraphIndex ?? 0;
+              router.push(`/characters/${book.id}?chapter=${String(chapter)}&paragraph=${String(paragraph)}&title=${encodeURIComponent(book.title)}`);
+            }}
+          >
+            人物关系
           </Button>
 
           <View style={styles.secondaryRow}>

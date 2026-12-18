@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Search,
   Type,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -34,7 +35,10 @@ import {
   type FormEvent,
 } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { useAuth } from '../context/AuthContext.js';
 import { ApiError, api } from '../lib/api.js';
+import { rememberReadingPlace } from '../lib/reading-log.js';
+import { useReadingActivity } from '../lib/use-reading-activity.js';
 import { formatWordCount, splitHighlightSegments } from '../lib/format.js';
 import {
   DEFAULT_READER_PREFS,
@@ -89,6 +93,10 @@ function BookReader() {
   const { id, chapterIndex: chapterParam } = useParams<{ id: string; chapterIndex?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const noteReading = useReadingActivity(user?.id ?? null);
+  const paragraphRef = useRef(0);
+  const appliedJump = useRef<string | null>(null);
 
   const highlightQuery = searchParams.get('q') ?? '';
 
@@ -136,6 +144,8 @@ function BookReader() {
   const pendingSave = useRef<(() => void) | null>(null);
   const progressTimerRef = useRef<number | null>(null);
   const lastSavedRef = useRef<UpdateReadingProgressInput | null>(null);
+  const readerIdRef = useRef(user?.id ?? null);
+  readerIdRef.current = user?.id ?? null;
 
   const updatePrefs = useCallback((patch: Partial<ReaderPrefs>) => {
     setPrefs((prev) => saveReaderPrefs({ ...prev, ...patch }));
@@ -147,6 +157,7 @@ function BookReader() {
       if (!id) return;
       const clampedRatio = Math.min(1, Math.max(0, Math.round(scrollRatio * 1000) / 1000));
 
+      const ownerAtNote = readerIdRef.current;
       const flush = () => {
         pendingSave.current = null;
         progressTimerRef.current = null;
@@ -160,6 +171,12 @@ function BookReader() {
           return;
         }
         lastSavedRef.current = { chapterIndex, scrollRatio: clampedRatio, paragraphIndex, paragraphOffset };
+        if (ownerAtNote && readerIdRef.current === ownerAtNote) {
+          rememberReadingPlace(ownerAtNote, id, {
+            chapterIndex,
+            paragraphIndex: paragraphIndex ?? 0,
+          });
+        }
         void api.updateReadingProgress(id, lastSavedRef.current).catch(() => {
           // Best-effort progress sync
         });
@@ -284,10 +301,21 @@ function BookReader() {
     if (!body) return;
     const saved = pendingPosition.current;
     pendingPosition.current = null;
-    restoreReadingPosition(body, paragraphs,
-      saved?.chapterIndex === chapter.index ? saved : { scrollRatio: 0 });
-    persistProgress({ chapterIndex: chapter.index, ...readingPosition(body, paragraphs) }, true);
-  }, [activeIndex, chapter, loadingChapter, paragraphs, persistProgress]);
+    const paragraphJump = searchParams.get('p');
+    const jumped = paragraphJump !== null && /^\d+$/.test(paragraphJump) ? Number(paragraphJump) : null;
+    const jumpId = jumped === null ? null : `${chapter.index}:${jumped}`;
+    if (jumpId && appliedJump.current !== jumpId && body.children.item(jumped!) instanceof HTMLElement) {
+      body.children.item(jumped!)?.scrollIntoView({ block: 'center' });
+      appliedJump.current = jumpId;
+    } else if (!jumpId) {
+      restoreReadingPosition(body, paragraphs,
+        saved?.chapterIndex === chapter.index ? saved : { scrollRatio: 0 });
+    }
+    const position = readingPosition(body, paragraphs);
+    paragraphRef.current = position.paragraphIndex ?? 0;
+    if (id) noteReading.current(id, chapter.index, paragraphRef.current, book?.title);
+    persistProgress({ chapterIndex: chapter.index, ...position }, true);
+  }, [activeIndex, book?.title, chapter, id, loadingChapter, noteReading, paragraphs, persistProgress, searchParams]);
 
   // Search navigation also takes precedence over the initial translation window.
   useLayoutEffect(() => {
@@ -299,11 +327,27 @@ function BookReader() {
     if (activeIndex === null || loadingChapter || chapter?.index !== activeIndex) return;
     const onScroll = () => {
       const body = article.current?.querySelector('.reading-paragraphs');
-      if (body) persistProgress({ chapterIndex: activeIndex, ...readingPosition(body, paragraphs) });
+      if (!body || !id) return;
+      const position = readingPosition(body, paragraphs);
+      paragraphRef.current = position.paragraphIndex ?? 0;
+      noteReading.current(id, activeIndex, paragraphRef.current, book?.title);
+      persistProgress({ chapterIndex: activeIndex, ...position });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, [activeIndex, chapter, loadingChapter, paragraphs, persistProgress]);
+  }, [activeIndex, book?.title, chapter, id, loadingChapter, noteReading, paragraphs, persistProgress]);
+
+  useEffect(() => {
+    if (!id || activeIndex === null || loadingChapter || chapter?.index !== activeIndex) return;
+    const ping = () => noteReading.current(id, activeIndex, paragraphRef.current, book?.title);
+    ping();
+    window.addEventListener('pointerdown', ping, { passive: true });
+    window.addEventListener('keydown', ping);
+    return () => {
+      window.removeEventListener('pointerdown', ping);
+      window.removeEventListener('keydown', ping);
+    };
+  }, [activeIndex, book?.title, chapter, id, loadingChapter, noteReading]);
 
   const goToChapter = useCallback(
     (index: number, queryToHighlight?: string) => {
@@ -460,6 +504,20 @@ function BookReader() {
           >
             <List size={15} />
             <span>目录</span>
+          </Button>
+          <Button
+            type="button"
+            className="reader-btn"
+            onClick={() => {
+              if (!id || activeIndex === null) return;
+              const params = new URLSearchParams();
+              params.set('chapter', String(activeIndex));
+              params.set('paragraph', String(paragraphRef.current));
+              navigate(`/books/${id}/people?${params.toString()}`);
+            }}
+          >
+            <Users size={15} />
+            <span>人物</span>
           </Button>
           <Button
             type="button"

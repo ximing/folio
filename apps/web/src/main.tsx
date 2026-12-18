@@ -8,6 +8,7 @@ import './styles/controls.css';
 import './styles/reading.css';
 import './styles/translation.css';
 import './styles/words.css';
+import './styles/insights.css';
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

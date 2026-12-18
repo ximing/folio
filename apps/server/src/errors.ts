@@ -28,6 +28,9 @@ export const ERROR_MESSAGES = {
   BOOK_TOO_LARGE: '书籍文件超出大小限制',
   DUPLICATE_BOOK: '书架中已存在相同内容的书籍',
   CHAPTER_NOT_FOUND: '章节不存在',
+  CHARACTER_MODEL_MISSING: '请先在设置中配置翻译模型。人物整理只会使用这份配置，并且需要你手动开始。',
+  CHARACTER_NOTHING_READ: '请先阅读这本书。人物和关系只根据已读内容生成。',
+  CHARACTER_MODEL_FAILED: '人物整理失败，请稍后重试。',
 
   SOURCE_NOT_FOUND: '书源不存在或未启用',
   SOURCE_NOT_SEARCHABLE: '该书源不支持关键词搜索',

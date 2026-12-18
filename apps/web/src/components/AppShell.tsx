@@ -7,6 +7,7 @@ import {
   Cloud,
   BookDashed,
   BookOpen,
+  CalendarDays,
   ChevronDown,
   Compass,
   KeyRound,
@@ -59,6 +60,7 @@ export function AppShell({
           active: pathname === '/' && recent && !missing,
         },
         { to: '/?missing=1', title: '缺章书籍', Icon: BookDashed, active: pathname === '/' && missing },
+        { to: '/reading', title: '阅读统计', Icon: CalendarDays, active: pathname === '/reading' },
       ],
     },
     {

@@ -12,6 +12,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { observer, useService } from '@rabjs/react';
 import {
   BookType,
+  CalendarRange,
   Languages,
   ChevronRight,
   Download,
@@ -110,6 +111,25 @@ export const SettingsHome = observer(function SettingsHome() {
           </Text>
           <Text selectable style={styles.serverText} numberOfLines={1}>{auth.serverUrl}</Text>
         </View>
+      </View>
+
+      <Text style={styles.groupTitle}>阅读记录</Text>
+      <View style={styles.card}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="我的阅读"
+          onPress={() => router.push('/reading')}
+          style={({ pressed }) => [styles.rowBetween, pressed && styles.pressed]}
+        >
+          <View style={styles.cardHeader}>
+            <CalendarRange size={18} color={t.accent} />
+            <View style={styles.rowText}>
+              <Text style={styles.cardTitle}>我的阅读</Text>
+              <Text style={styles.cardSub}>统计、阅读日历和年度报告</Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color={t.fgSecondary} />
+        </Pressable>
       </View>
 
       <Text style={styles.groupTitle}>外观与阅读</Text>

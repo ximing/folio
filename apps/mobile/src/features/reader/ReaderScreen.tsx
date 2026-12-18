@@ -26,6 +26,7 @@ import {
   ScrollText,
   Search,
   SlidersHorizontal,
+  Users,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -63,6 +64,9 @@ import { useChapterTranslation } from './use-chapter-translation.js';
 import type { ReadingAnchor } from './paginator.js';
 import type { VisibleWindow } from './visible-window.js';
 import { TocSheet } from './TocSheet.js';
+import { useReadingCapture } from '../reading/use-reading-capture.js';
+import { rememberCharacterCeiling } from '../characters/runtime.js';
+import { useAuth } from '../../services/auth.service.js';
 
 const KEEP_AWAKE_TAG = 'folio-reader';
 
@@ -97,10 +101,26 @@ export const ReaderScreen = observer(function ReaderScreen({
   const translation = useChapterTranslation(bookId, chapter, chapterLoading);
   const [restoreAnchor, setRestoreAnchor] = useState<ReadingAnchor | undefined>();
   const liveAnchor = useRef<ReadingAnchor | undefined>(undefined);
+  const currentChapterIndexRef = useRef(0);
+  const visibleCursor = useRef<{ chapterIndex: number; paragraphIndex: number } | null>(null);
+  const noteReading = useReadingCapture();
+  const readerId = useAuth().user?.id ?? null;
+  const readerIdRef = useRef(readerId);
+  readerIdRef.current = readerId;
+  const noteCeiling = useCallback((chapterIndex: number, paragraphIndex?: number) => {
+    const id = readerIdRef.current;
+    if (!id) return;
+    void rememberCharacterCeiling(id, bookId, {
+      chapterIndex,
+      paragraphIndex: paragraphIndex ?? 0,
+    });
+  }, [bookId]);
   const visible = useCallback((window: VisibleWindow) => {
     liveAnchor.current = { paragraphIndex: window.paragraphIndex, paragraphOffset: window.paragraphOffset };
+    visibleCursor.current = { chapterIndex: currentChapterIndexRef.current, paragraphIndex: window.last };
+    noteReading(bookId, currentChapterIndexRef.current, window.last);
     translation.focus(window);
-  }, [translation.focus]);
+  }, [bookId, noteReading, translation.focus]);
   const [translationOpen, setTranslationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [highlightQuery, setHighlightQuery] = useState(initialQuery?.trim() ?? '');
@@ -110,7 +130,6 @@ export const ReaderScreen = observer(function ReaderScreen({
   const [enterAtEnd, setEnterAtEnd] = useState(false);
 
   const currentRatioRef = useRef(0);
-  const currentChapterIndexRef = useRef(0);
   const chaptersLengthRef = useRef(0);
   const loadSeqRef = useRef(0);
 
@@ -244,6 +263,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             { chapterIndex: clamped, scrollRatio: targetRatio },
             { immediate: true },
           );
+          noteCeiling(clamped, options?.anchor?.paragraphIndex);
         }
         return;
       }
@@ -267,6 +287,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             { chapterIndex: clamped, scrollRatio: targetRatio },
             { immediate: true },
           );
+          noteCeiling(clamped, options?.anchor?.paragraphIndex);
         }
       } catch (err) {
         if (loadSeqRef.current !== seq) return;
@@ -278,7 +299,7 @@ export const ReaderScreen = observer(function ReaderScreen({
         }
       }
     },
-    [bookId],
+    [bookId, noteCeiling],
   );
 
   // Initial book & TOC load (supports full offline mode when cached)
@@ -351,8 +372,9 @@ export const ReaderScreen = observer(function ReaderScreen({
         paragraphIndex: anchor?.paragraphIndex,
         paragraphOffset: anchor?.paragraphOffset,
       });
+      noteCeiling(currentChapterIndexRef.current, anchor?.paragraphIndex);
     },
-    [bookId],
+    [bookId, noteCeiling],
   );
 
   const handleToggleChrome = useCallback(() => {
@@ -384,6 +406,20 @@ export const ReaderScreen = observer(function ReaderScreen({
     void flushPendingProgress(bookId);
     router.back();
   }, [bookId]);
+
+  useEffect(() => {
+    if (!chapter || loading) return;
+    noteReading(bookId, chapter.index, visibleCursor.current?.chapterIndex === chapter.index
+      ? visibleCursor.current.paragraphIndex
+      : 0);
+  }, [bookId, chapter, loading, noteReading]);
+
+  const openCharacters = useCallback(() => {
+    const seen = visibleCursor.current;
+    const paragraph = seen && seen.chapterIndex === currentChapterIndexRef.current ? seen.paragraphIndex : 0;
+    setChromeVisible(false);
+    router.push(`/characters/${bookId}?chapter=${String(currentChapterIndexRef.current)}&paragraph=${String(paragraph)}&title=${encodeURIComponent(bookTitle)}`);
+  }, [bookId, bookTitle]);
 
   const offlineMeta = offline.getMeta(bookId);
   const downloadStage = offline.downloading[bookId];
@@ -721,6 +757,21 @@ export const ReaderScreen = observer(function ReaderScreen({
               </Pressable>
 
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="人物关系"
+                onPress={openCharacters}
+                style={[
+                  styles.modeBtn,
+                  {
+                    backgroundColor: rt.surface,
+                    borderColor: rt.border,
+                  },
+                ]}
+              >
+                <Users size={15} color={rt.text} />
+                <Text style={[styles.modeBtnText, { color: rt.text }]}>人物</Text>
+              </Pressable>
+              <Pressable
                 onPress={() => {
                   setChromeVisible(false);
                   setSettingsOpen(true);
@@ -940,8 +991,11 @@ const styles = StyleSheet.create({
   },
   actionGroup: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 6,
+    flexShrink: 1,
   },
   modeBtn: {
     minHeight: 40,

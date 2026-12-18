@@ -2,8 +2,10 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import { ToastProvider } from './components/Toast.js';
 import { AuthProvider, RequireAuth } from './context/AuthContext.js';
 import { BookDetailPage } from './pages/BookDetailPage.js';
+import { CharactersPage } from './pages/CharactersPage.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { ReaderPage } from './pages/ReaderPage.js';
+import { ReadingStatsPage } from './pages/ReadingStatsPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { ShelfPage } from './pages/ShelfPage.js';
 import { SourcesPage } from './pages/SourcesPage.js';
@@ -20,6 +22,22 @@ export function App() {
               element={
                 <RequireAuth>
                   <ShelfPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/reading"
+              element={
+                <RequireAuth>
+                  <ReadingStatsPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/books/:id/people"
+              element={
+                <RequireAuth>
+                  <CharactersPage />
                 </RequireAuth>
               }
             />

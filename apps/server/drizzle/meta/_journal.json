@@ -71,6 +71,13 @@
       "when": 1797428612395,
       "tag": "0009_flowery_blazing_skull",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797582780858,
+      "tag": "0010_reading_stats_and_characters",
+      "breakpoints": true
     }
   ]
 }

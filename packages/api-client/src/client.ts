@@ -14,12 +14,21 @@ import type {
   ChapterDetail,
   ChapterListResponse,
   CreateSyncJobInput,
+  CharacterGraph,
+  CharacterViewQuery,
+  ExtractCharactersInput,
   InBookSearchResponse,
   LoginInput,
   OidcAccount,
   OidcMobileExchangeInput,
   OidcStatus,
+  ReadingCalendar,
+  ReadingDay,
   ReadingProgress,
+  ReadingSessionBatch,
+  ReadingSessionBatchResult,
+  ReadingSummary,
+  ReadingYear,
   RegisterInput,
   RetrySyncJobInput,
   SourceInfo,
@@ -82,6 +91,13 @@ export interface FolioClient {
   getChapter(id: string, index: number): Promise<ChapterDetail>;
   searchInBook(id: string, q: string, limit?: number): Promise<InBookSearchResponse>;
   updateReadingProgress(id: string, input: UpdateReadingProgressInput): Promise<ReadingProgress>;
+  submitReadingSessions(input: ReadingSessionBatch): Promise<ReadingSessionBatchResult>;
+  getReadingSummary(timeZone: string): Promise<ReadingSummary>;
+  getReadingCalendar(year: number, month: number, timeZone: string): Promise<ReadingCalendar>;
+  getReadingDay(date: string, timeZone: string): Promise<ReadingDay>;
+  getReadingYear(year: number, timeZone: string): Promise<ReadingYear>;
+  getCharacterGraph(id: string, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  extractCharacters(id: string, input: ExtractCharactersInput): Promise<CharacterGraph>;
   getBookDownloadUrl(id: string): string;
   getAuthHeaders(): Promise<Record<string, string>>;
 
@@ -327,6 +343,51 @@ export function createFolioClient(options: FolioClientOptions): FolioClient {
     updateReadingProgress(id: string, input: UpdateReadingProgressInput): Promise<ReadingProgress> {
       return http.request<ReadingProgress>(`/api/books/${encodeURIComponent(id)}/progress`, {
         method: 'PUT',
+        body: input,
+      });
+    },
+
+    submitReadingSessions(input: ReadingSessionBatch): Promise<ReadingSessionBatchResult> {
+      return http.request<ReadingSessionBatchResult>('/api/reading/sessions', {
+        method: 'POST',
+        body: input,
+      });
+    },
+
+    getReadingSummary(timeZone: string): Promise<ReadingSummary> {
+      return http.request<ReadingSummary>('/api/reading/summary', { query: { timeZone } });
+    },
+
+    getReadingCalendar(year: number, month: number, timeZone: string): Promise<ReadingCalendar> {
+      return http.request<ReadingCalendar>('/api/reading/calendar', {
+        query: { year, month, timeZone },
+      });
+    },
+
+    getReadingDay(date: string, timeZone: string): Promise<ReadingDay> {
+      return http.request<ReadingDay>(`/api/reading/days/${encodeURIComponent(date)}`, {
+        query: { timeZone },
+      });
+    },
+
+    getReadingYear(year: number, timeZone: string): Promise<ReadingYear> {
+      return http.request<ReadingYear>(`/api/reading/years/${encodeURIComponent(String(year))}`, {
+        query: { timeZone },
+      });
+    },
+
+    getCharacterGraph(id: string, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`/api/books/${encodeURIComponent(id)}/characters`, {
+        query: {
+          chapterIndex: query?.chapterIndex,
+          paragraphIndex: query?.paragraphIndex,
+        },
+      });
+    },
+
+    extractCharacters(id: string, input: ExtractCharactersInput): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`/api/books/${encodeURIComponent(id)}/characters/extract`, {
+        method: 'POST',
         body: input,
       });
     },

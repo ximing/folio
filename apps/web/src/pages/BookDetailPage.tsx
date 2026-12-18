@@ -20,6 +20,7 @@ import {
   List,
   ListRestart,
   BookOpen,
+  CalendarDays,
   Check,
   Download,
   ExternalLink,
@@ -29,6 +30,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Users,
   Trash2,
   Wrench,
   X,
@@ -654,6 +656,14 @@ function BookDetailContent({ id }: { id?: string }) {
                   >
                     <BookOpen size={15} />
                     <span>{book.readingProgress ? '继续阅读' : '开始阅读'}</span>
+                  </Link>
+                  <Link to={`/books/${book.id}/people`} className="btn btn-secondary">
+                    <Users size={15} />
+                    <span>人物关系</span>
+                  </Link>
+                  <Link to="/reading" className="btn btn-secondary">
+                    <CalendarDays size={15} />
+                    <span>阅读统计</span>
                   </Link>
 
                 </aside>

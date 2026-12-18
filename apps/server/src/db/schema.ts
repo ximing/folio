@@ -418,3 +418,130 @@ export const catalogEntries = pgTable(
 );
 
 export type CatalogEntryRow = typeof catalogEntries.$inferSelect;
+
+// One clientEventId can cross local midnight. dedupKey is the retry identity of each stored piece.
+export const readingSessions = pgTable(
+  'reading_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    clientEventId: varchar('client_event_id', { length: 36 }).notNull(),
+    dedupKey: varchar('dedup_key', { length: 64 }).notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }).notNull(),
+    timeZone: varchar('time_zone', { length: 64 }).notNull(),
+    localDate: varchar('local_date', { length: 10 }).notNull(),
+    activeSeconds: integer('active_seconds').notNull(),
+    chapterIndex: integer('chapter_index').notNull(),
+    paragraphIndex: integer('paragraph_index'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('reading_sessions_user_dedup_uidx').on(t.userId, t.dedupKey),
+    index('reading_sessions_user_day_idx').on(t.userId, t.localDate),
+    index('reading_sessions_user_book_day_idx').on(t.userId, t.bookId, t.localDate),
+  ],
+);
+
+export type ReadingSessionRow = typeof readingSessions.$inferSelect;
+
+export const characterExtracts = pgTable(
+  'character_extracts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    chapterIndex: integer('chapter_index').notNull(),
+    paragraphStart: integer('paragraph_start').notNull(),
+    paragraphEnd: integer('paragraph_end').notNull(),
+    contentSha256: varchar('content_sha256', { length: 64 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('character_extracts_span_uidx').on(
+      t.userId,
+      t.bookId,
+      t.chapterIndex,
+      t.paragraphStart,
+      t.paragraphEnd,
+      t.contentSha256,
+    ),
+    index('character_extracts_user_book_idx').on(t.userId, t.bookId, t.chapterIndex),
+  ],
+);
+
+export type CharacterExtractRow = typeof characterExtracts.$inferSelect;
+
+export const characterMentions = pgTable(
+  'character_mentions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    extractId: uuid('extract_id')
+      .notNull()
+      .references(() => characterExtracts.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    chapterIndex: integer('chapter_index').notNull(),
+    paragraphIndex: integer('paragraph_index').notNull(),
+    name: varchar('name', { length: 40 }).notNull(),
+    aliases: jsonb('aliases').$type<string[]>().notNull().default([]),
+    summary: text('summary').notNull().default(''),
+    excerpts: jsonb('excerpts').$type<{ paragraphIndex: number; text: string }[]>().notNull().default([]),
+  },
+  (t) => [
+    index('character_mentions_user_book_pos_idx').on(
+      t.userId,
+      t.bookId,
+      t.chapterIndex,
+      t.paragraphIndex,
+    ),
+  ],
+);
+
+export type CharacterMentionRow = typeof characterMentions.$inferSelect;
+
+export const characterRelations = pgTable(
+  'character_relations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    extractId: uuid('extract_id')
+      .notNull()
+      .references(() => characterExtracts.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    chapterIndex: integer('chapter_index').notNull(),
+    paragraphIndex: integer('paragraph_index').notNull(),
+    fromName: varchar('from_name', { length: 40 }).notNull(),
+    toName: varchar('to_name', { length: 40 }).notNull(),
+    label: varchar('label', { length: 40 }).notNull(),
+    description: text('description').notNull().default(''),
+    excerpt: text('excerpt').notNull().default(''),
+  },
+  (t) => [
+    index('character_relations_user_book_pos_idx').on(
+      t.userId,
+      t.bookId,
+      t.chapterIndex,
+      t.paragraphIndex,
+    ),
+  ],
+);
+
+export type CharacterRelationRow = typeof characterRelations.$inferSelect;

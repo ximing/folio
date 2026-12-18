@@ -370,4 +370,51 @@ describe('@folio/api-client', () => {
       ],
     );
   });
+
+  it('routes reading stats and character graph endpoints', async () => {
+    const store = makeMemoryStore({ accessToken: 'jwt-access-1', refreshToken: 'jwt-refresh-1' });
+    const seen: Array<{ method: string; url: string; body?: unknown }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      seen.push({ method, url, body });
+      return jsonResponse(200, {});
+    };
+    const client = createFolioClient({
+      baseUrl: 'https://folio.example.com',
+      authMode: 'bearer',
+      tokenStore: store,
+      fetchImpl,
+    });
+    const bookId = '11111111-1111-4111-8111-111111111111';
+    await client.submitReadingSessions({
+      sessions: [{
+        clientEventId: '22222222-2222-4222-8222-222222222222',
+        bookId,
+        startedAt: '2026-12-18T15:00:00.000Z',
+        endedAt: '2026-12-18T15:00:10.000Z',
+        timeZone: 'Asia/Shanghai',
+        activeSeconds: 10,
+        chapterIndex: 0,
+      }],
+    });
+    await client.getReadingSummary('Asia/Shanghai');
+    await client.getReadingCalendar(2026, 12, 'Asia/Shanghai');
+    await client.getReadingDay('2026-12-18', 'Asia/Shanghai');
+    await client.getReadingYear(2026, 'Asia/Shanghai');
+    await client.getCharacterGraph(bookId, { chapterIndex: 1, paragraphIndex: 2 });
+    await client.extractCharacters(bookId, { chapterIndex: 1, paragraphIndex: 2, refresh: true });
+    expect(seen.map((call) => `${call.method} ${call.url.replace('https://folio.example.com', '')}`)).toEqual([
+      'POST /api/reading/sessions',
+      'GET /api/reading/summary?timeZone=Asia%2FShanghai',
+      'GET /api/reading/calendar?year=2026&month=12&timeZone=Asia%2FShanghai',
+      'GET /api/reading/days/2026-12-18?timeZone=Asia%2FShanghai',
+      'GET /api/reading/years/2026?timeZone=Asia%2FShanghai',
+      'GET /api/books/11111111-1111-4111-8111-111111111111/characters?chapterIndex=1&paragraphIndex=2',
+      'POST /api/books/11111111-1111-4111-8111-111111111111/characters/extract',
+    ]);
+    expect(seen[0]?.body).toMatchObject({ sessions: [{ clientEventId: '22222222-2222-4222-8222-222222222222' }] });
+    expect(seen[6]?.body).toEqual({ chapterIndex: 1, paragraphIndex: 2, refresh: true });
+  });
 });

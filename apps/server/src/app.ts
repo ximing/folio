@@ -9,10 +9,12 @@ import { oidcReqSerializer } from './auth/oidc-logic.js';
 import { registerOidcRoutes } from './auth/oidc.routes.js';
 import { logOidcStartup } from './auth/oidc.service.js';
 import { registerBookRoutes } from './books/books.routes.js';
+import { registerCharacterRoutes } from './characters/characters.routes.js';
 import { config } from './config.js';
 import { getDb, setDb, type Database } from './db/index.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
 import { registerSourceRoutes } from './sources/sources.routes.js';
+import { registerReadingRoutes } from './reading/reading.routes.js';
 import { registerTranslationRoutes } from './translation/translation.routes.js';
 import './types.js';
 import { registerUserRoutes } from './users/users.routes.js';
@@ -62,6 +64,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   registerAppReleaseRoutes(app);
   registerUserRoutes(app);
   registerBookRoutes(app);
+  registerReadingRoutes(app);
+  registerCharacterRoutes(app);
   registerTranslationRoutes(app);
 
   registerSourceRoutes(app);

@@ -1,6 +1,6 @@
 import { DEFAULT_TRANSLATION_SETTINGS, TRANSLATION_PROVIDERS } from '@folio/dto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ModelError, translateParagraphs, validateTranslationModel } from './model.js';
+import { ModelError, generateModelText, translateParagraphs, validateTranslationModel } from './model.js';
 import { modelFetch, publicLookup } from './transport.js';
 
 const { dispatch, lookup } = vi.hoisted(() => ({ dispatch: vi.fn(), lookup: vi.fn() }));
@@ -61,6 +61,20 @@ describe('translation provider', () => {
     await expect(translateParagraphs(settings, ['甲'])).rejects.toThrow('无法连接翻译模型，请检查网络与模型配置后重试。');
     await expect(translateParagraphs(settings, ['甲'], AbortSignal.abort())).rejects.toThrow('已取消');
     expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns character text from the same adapter and strips credential echoes', async () => {
+    dispatch.mockResolvedValueOnce(reply('{"characters":[]}'));
+    await expect(generateModelText(custom, '整理已读人物', '{"paragraphs":[{"paragraphIndex":0,"text":"林夏"}]}'))
+      .resolves.toBe('{"characters":[]}');
+    const payload = JSON.parse(dispatch.mock.calls[0]![1].body);
+    expect(payload.messages[1].content).toContain('林夏');
+    expect(payload.messages[1].content).not.toContain('后文');
+    dispatch.mockResolvedValueOnce(reply('key ' + custom.apiKey));
+    await expect(generateModelText(custom, '整理', '片段')).rejects.toThrow('模型输出异常');
+    dispatch.mockResolvedValueOnce(reply('  '));
+    await expect(generateModelText(custom, '整理', '片段')).rejects.toThrow('没有返回内容');
+    await expect(generateModelText(custom, '整理', '片段', AbortSignal.abort())).rejects.toThrow('人物整理已取消');
   });
 });
 

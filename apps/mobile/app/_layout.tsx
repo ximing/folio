@@ -49,6 +49,8 @@ function RootShell() {
           <Stack.Screen name="register" options={{ title: '注册账号' }} />
           <Stack.Screen name="auth/callback" options={{ headerShown: false }} />
           <Stack.Screen name="book/[id]" options={{ title: '书籍详情' }} />
+          <Stack.Screen name="reading/index" options={{ title: '我的阅读' }} />
+          <Stack.Screen name="characters/[bookId]" options={{ title: '人物关系' }} />
           <Stack.Screen
             name="reader/[id]"
             options={{ headerShown: false, animation: 'fade' }}
