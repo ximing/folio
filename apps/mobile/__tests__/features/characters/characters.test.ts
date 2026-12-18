@@ -1,7 +1,6 @@
 import {
   CHARACTER_FULL_PARAGRAPH,
   characterCacheKey,
-  chunkReadText,
   type CharacterEdge,
   type CharacterGraph,
   type CharacterProfile,
@@ -22,12 +21,7 @@ import {
   recallGraph,
   rememberGraph,
 } from '../../../src/features/characters/cache.js';
-import {
-  CharacterGenerationError,
-  generateFromReadPosition,
-  loadCharacterGraph,
-  type CharacterClient,
-} from '../../../src/features/characters/generate.js';
+import { loadCharacterGraph, type CharacterClient } from '../../../src/features/characters/load.js';
 import { layoutGraph, shortLabel } from '../../../src/features/characters/layout.js';
 
 const BOOK = '22222222-2222-4222-8222-222222222222';
@@ -39,9 +33,9 @@ function view(chapterIndex: number, paragraphIndex: number, fullChapter = false,
 function person(partial: Partial<CharacterProfile> & Pick<CharacterProfile, 'id' | 'name'>): CharacterProfile {
   return {
     aliases: [],
+    note: '',
     firstChapterIndex: 0,
     firstParagraphIndex: 0,
-    summaries: [],
     excerpts: [],
     ...partial,
   };
@@ -52,7 +46,9 @@ function edge(partial: Partial<CharacterEdge> & Pick<CharacterEdge, 'id' | 'from
     fromName: partial.fromId,
     toName: partial.toId,
     label: '相识',
-    descriptions: [],
+    note: '',
+    chapterIndex: 0,
+    paragraphIndex: 0,
     ...partial,
   };
 }
@@ -63,7 +59,6 @@ function graph(overrides: Partial<CharacterGraph> = {}): CharacterGraph {
     bookId: BOOK,
     title: '测试书',
     cacheKey: characterCacheKey(BOOK, nextView),
-    modelConfigured: true,
     blocked: null,
     atProgress: true,
     progress: { chapterIndex: 0, paragraphIndex: 0 },
@@ -71,9 +66,6 @@ function graph(overrides: Partial<CharacterGraph> = {}): CharacterGraph {
     chapters: nextView ? [{ index: nextView.chapterIndex, title: nextView.chapterTitle }] : [],
     characters: [],
     relations: [],
-    coveredChunks: 0,
-    remainingChunks: 0,
-    generatedChunks: 0,
   };
   return {
     ...base,
@@ -127,7 +119,7 @@ describe('character spoiler boundary', () => {
     expect(presentGraph(laterChapter, requested)).toBeNull();
   });
 
-  it('removes a later person, chapter title, excerpt and alias that the kept text never uses', () => {
+  it('removes a later person, chapter title, excerpt and relation', () => {
     const shown = presentGraph(graph({
       view: view(0, 2, false, '开篇'),
       chapters: [
@@ -138,24 +130,21 @@ describe('character spoiler boundary', () => {
         person({
           id: 'a',
           name: '张小凡',
-          aliases: ['小凡', '韩立'],
-          summaries: [{ chapterIndex: 0, paragraphIndex: 1, text: '青云门弟子' }],
+          aliases: ['小凡'],
           excerpts: [
-            { chapterIndex: 0, paragraphIndex: 1, text: '张小凡低头' },
-            { chapterIndex: 8, paragraphIndex: 0, text: '后文里的称呼' },
+            { id: 'e1', chapterIndex: 0, paragraphIndex: 1, text: '张小凡低头' },
+            { id: 'e2', chapterIndex: 8, paragraphIndex: 0, text: '后文里的称呼' },
           ],
         }),
         person({
           id: 'c',
           name: '田不易',
-          firstParagraphIndex: 1,
-          summaries: [{ chapterIndex: 0, paragraphIndex: 1, text: '师尊' }],
+          excerpts: [{ id: 'e3', chapterIndex: 0, paragraphIndex: 1, text: '师尊站着' }],
         }),
         person({
           id: 'b',
           name: '韩立',
-          firstChapterIndex: 8,
-          summaries: [{ chapterIndex: 8, paragraphIndex: 0, text: '飞升' }],
+          excerpts: [{ id: 'e4', chapterIndex: 8, paragraphIndex: 0, text: '飞升' }],
         }),
       ],
       relations: [
@@ -166,18 +155,17 @@ describe('character spoiler boundary', () => {
           fromName: '韩立',
           toName: '田不易',
           label: '师徒',
-          descriptions: [
-            { chapterIndex: 0, paragraphIndex: 1, text: '拜入门下', excerpt: '张小凡行礼' },
-            { chapterIndex: 8, paragraphIndex: 0, text: '飞升之后', excerpt: '后文' },
-          ],
+          note: '拜入门下',
+          chapterIndex: 0,
+          paragraphIndex: 1,
         }),
         edge({
           id: 'late',
           fromId: 'b',
           toId: 'a',
-          fromName: '韩立',
-          toName: '张小凡',
-          descriptions: [{ chapterIndex: 8, paragraphIndex: 0, text: '飞升', excerpt: '后文' }],
+          label: '后来',
+          chapterIndex: 8,
+          paragraphIndex: 0,
         }),
       ],
     }), { chapterIndex: 0, paragraphIndex: 2 });
@@ -191,23 +179,7 @@ describe('character spoiler boundary', () => {
     expect(shown?.characters[0]?.excerpts).toHaveLength(1);
     expect(shown?.chapters.map((item) => item.title)).toEqual(['开篇']);
     expect(shown?.relations).toEqual([
-      expect.objectContaining({ fromName: '张小凡', toName: '田不易', label: '师徒' }),
-    ]);
-    expect(shown?.relations[0]?.descriptions).toHaveLength(1);
-  });
-
-  it('keeps already-read paragraphs and drops the unread paragraph and the next chapter', () => {
-    const chunks = chunkReadText([
-      { chapterIndex: 0, paragraphs: ['张小凡走进大竹峰。', '田不易站在门口。'] },
-      { chapterIndex: 1, paragraphs: ['韩立在乱星海修炼。', '飞升之后再无踪迹。'] },
-    ], { chapterIndex: 0, paragraphIndex: 0 });
-    const text = JSON.stringify(chunks);
-    expect(text).toContain('张小凡');
-    expect(text).not.toContain('田不易');
-    expect(text).not.toContain('韩立');
-    expect(text).not.toContain('飞升');
-    expect(chunks).toEqual([
-      expect.objectContaining({ chapterIndex: 0, paragraphStart: 0, paragraphEnd: 0 }),
+      expect.objectContaining({ fromName: '张小凡', toName: '田不易', label: '师徒', note: '拜入门下' }),
     ]);
   });
 });
@@ -221,8 +193,17 @@ describe('character cache', () => {
         { index: 9, title: '飞升' },
       ],
       characters: [
-        person({ id: 'a', name: '张小凡', firstChapterIndex: 1 }),
-        person({ id: 'b', name: '韩立', firstChapterIndex: 9, summaries: [{ chapterIndex: 9, paragraphIndex: 0, text: '飞升' }] }),
+        person({
+          id: 'a',
+          name: '张小凡',
+          firstChapterIndex: 1,
+          excerpts: [{ id: 'early', chapterIndex: 1, paragraphIndex: 0, text: '张小凡' }],
+        }),
+        person({
+          id: 'b',
+          name: '韩立',
+          excerpts: [{ id: 'late', chapterIndex: 9, paragraphIndex: 0, text: '飞升' }],
+        }),
       ],
     });
     const later = graph({ view: view(4, 6, false, '第五章') });
@@ -291,106 +272,11 @@ describe('character cache', () => {
   });
 });
 
-describe('character generation', () => {
-  function client(extract: CharacterClient['extractCharacters']): CharacterClient {
-    return {
-      getCharacterGraph: vi.fn(async () => graph()),
-      extractCharacters: extract,
-    };
-  }
-
-  it('loads with a position query and does not extract', async () => {
-    const api = client(vi.fn());
+describe('character loading', () => {
+  it('loads with a position query', async () => {
+    const api: CharacterClient = { getCharacterGraph: vi.fn(async () => graph()) };
     await loadCharacterGraph(api, BOOK, { chapterIndex: 2, paragraphIndex: 4 });
     expect(api.getCharacterGraph).toHaveBeenCalledWith(BOOK, { chapterIndex: 2, paragraphIndex: 4 });
-    expect(api.extractCharacters).not.toHaveBeenCalled();
-  });
-
-  it('refuses to call the model unless the reader asks and a model is configured', async () => {
-    const extract = vi.fn(async () => graph());
-    const api = client(extract);
-    const requested = { chapterIndex: 1, paragraphIndex: 2 };
-    await expect(generateFromReadPosition({
-      client: api,
-      bookId: BOOK,
-      requested,
-      userTriggered: false,
-    })).rejects.toBeInstanceOf(CharacterGenerationError);
-    await expect(generateFromReadPosition({
-      client: api,
-      bookId: BOOK,
-      requested,
-      userTriggered: true,
-      modelConfigured: false,
-    })).rejects.toMatchObject({ code: 'model_missing' });
-    expect(extract).not.toHaveBeenCalled();
-  });
-
-  it('repeats the same early ceiling and stops when the reader cancels', async () => {
-    const bodies: unknown[] = [];
-    let calls = 0;
-    const extract = vi.fn(async (_bookId: string, input: unknown) => {
-      bodies.push(input);
-      calls += 1;
-      return graph({
-        progress: { chapterIndex: 20, paragraphIndex: 80 },
-        remainingChunks: calls < 3 ? 4 : 0,
-        generatedChunks: calls < 3 ? 2 : 0,
-      });
-    });
-    const requested = { chapterIndex: 1, paragraphIndex: 2 };
-    let continueReading = true;
-    const once = await generateFromReadPosition({
-      client: client(extract),
-      bookId: BOOK,
-      requested,
-      userTriggered: true,
-      shouldContinue: () => continueReading,
-      onProgress: () => {
-        continueReading = false;
-      },
-    });
-    expect(once.remainingChunks).toBe(4);
-    expect(bodies).toEqual([{ chapterIndex: 1, paragraphIndex: 2 }]);
-
-    const refreshed = await generateFromReadPosition({
-      client: client(extract),
-      bookId: BOOK,
-      requested,
-      userTriggered: true,
-      refresh: true,
-    });
-    expect(refreshed.generatedChunks).toBe(2);
-    expect(bodies.at(-1)).toEqual({ chapterIndex: 1, paragraphIndex: 2, refresh: true });
-    expect(extract).toHaveBeenCalledTimes(2);
-  });
-
-  it('stops when a window produces nothing and caps a long continuation', async () => {
-    let calls = 0;
-    const stalled = vi.fn(async () => {
-      calls += 1;
-      return graph({ remainingChunks: 5, generatedChunks: 0 });
-    });
-    await generateFromReadPosition({
-      client: client(stalled),
-      bookId: BOOK,
-      requested: { chapterIndex: 0, paragraphIndex: 0 },
-      userTriggered: true,
-    });
-    expect(calls).toBe(1);
-
-    let continued = 0;
-    const endless = vi.fn(async () => {
-      continued += 1;
-      return graph({ remainingChunks: 1, generatedChunks: 1 });
-    });
-    await generateFromReadPosition({
-      client: client(endless),
-      bookId: BOOK,
-      requested: { chapterIndex: 0, paragraphIndex: 0 },
-      userTriggered: true,
-    });
-    expect(continued).toBe(41);
   });
 });
 

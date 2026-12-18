@@ -1,3 +1,4 @@
+import { CharacterMark } from '../components/CharacterMark.js';
 import { WordLayer } from '../components/WordCard.js';
 import { splitTranslationParagraphs } from '@folio/dto';
 import { readingPosition, restoreReadingPosition } from '../lib/reader-viewport.js';
@@ -779,6 +780,30 @@ function BookReader() {
                   failed={Boolean(translation.error)}
                 />
               </WordLayer>
+              {id && (
+                <CharacterMark
+                  bookId={id}
+                  chapterIndex={chapter.index}
+                  paragraphs={paragraphs}
+                  container={article}
+                  onPrepare={async (paragraphIndex) => {
+                    const body = article.current?.querySelector('.reading-paragraphs');
+                    const position = body ? readingPosition(body, paragraphs) : { scrollRatio: 0 };
+                    const saved = lastSavedRef.current;
+                    const ahead = !saved
+                      || chapter.index > saved.chapterIndex
+                      || (chapter.index === saved.chapterIndex && paragraphIndex > (saved.paragraphIndex ?? 0));
+                    if (!ahead) return;
+                    const input = {
+                      chapterIndex: chapter.index,
+                      paragraphIndex,
+                      scrollRatio: position.scrollRatio,
+                    };
+                    lastSavedRef.current = input;
+                    await api.updateReadingProgress(id, input);
+                  }}
+                />
+              )}
             </div>
 
             <nav className="reader-footer-nav" aria-label="章节切换">

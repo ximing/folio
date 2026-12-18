@@ -10,7 +10,7 @@ export function emptyCharacterCache(): CharacterCacheFile {
 }
 
 export function characterStoreKey(userId: string): string {
-  return `folio.characters.graphs.v1.${userId}`;
+  return `folio.characters.graphs.v2.${userId}`;
 }
 
 export function characterProgressKey(userId: string, bookId: string): string {

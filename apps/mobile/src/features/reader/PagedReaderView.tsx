@@ -59,6 +59,7 @@ export interface PagedReaderViewProps {
   onToggleChrome: () => void;
   onRequestPrevChapter: () => void;
   onRequestNextChapter: () => void;
+  onMarkParagraph?: (paragraphIndex: number) => void;
 }
 
 // Keep the same native view and transform graph for the incoming page.
@@ -104,6 +105,7 @@ export function PagedReaderView({
   onToggleChrome,
   onRequestPrevChapter,
   onRequestNextChapter,
+  onMarkParagraph,
 }: PagedReaderViewProps) {
   const rt = useReaderTheme(prefs.theme);
   const { displayed, freeze, resume } = useStableParagraphs(paragraphs);
@@ -312,19 +314,26 @@ export function PagedReaderView({
             ) : null}
 
             {item.paragraphs.map((block, idx) => (
-              <HighlightedText
+              <Pressable
                 key={`${chapter.index}-${block.paragraphIndex}-${idx}`}
-                text={block.text}
-                onWord={(!block.parallel && !translatedOnly) || lookupTranslation ? onWord : undefined}
-                query={block.parallel ? '' : highlightQuery}
-                readerTheme={rt}
-                style={{
-                  color: block.parallel ? rt.accent : rt.text,
-                  fontSize: prefs.fontSize,
-                  lineHeight: lineHeightPx,
-                  marginBottom: idx < item.paragraphs.length - 1 ? prefs.paragraphSpacing : 0,
+                delayLongPress={350}
+                onLongPress={() => {
+                  if (!block.parallel) onMarkParagraph?.(block.paragraphIndex);
                 }}
-              />
+              >
+                <HighlightedText
+                  text={block.text}
+                  onWord={(!block.parallel && !translatedOnly) || lookupTranslation ? onWord : undefined}
+                  query={block.parallel ? '' : highlightQuery}
+                  readerTheme={rt}
+                  style={{
+                    color: block.parallel ? rt.accent : rt.text,
+                    fontSize: prefs.fontSize,
+                    lineHeight: lineHeightPx,
+                    marginBottom: idx < item.paragraphs.length - 1 ? prefs.paragraphSpacing : 0,
+                  }}
+                />
+              </Pressable>
             ))}
           </View>
 
@@ -349,6 +358,7 @@ export function PagedReaderView({
       handlePagePress,
       handlePagePressIn,
       highlightQuery,
+      onMarkParagraph,
       onWord,
       lookupTranslation,
       translatedOnly,

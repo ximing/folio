@@ -7,7 +7,6 @@ import {
   positionAtMost,
   type CharacterGraph,
   type CharacterViewQuery,
-  type ExtractCharactersInput,
   type TextPosition,
 } from '@folio/dto';
 import type { KeyValueStore } from './reading-log.js';
@@ -23,15 +22,6 @@ export function characterQueryFromParams(params: URLSearchParams): CharacterView
 
 export function characterQueryKey(query: CharacterViewQuery): string {
   return `${query.chapterIndex ?? 'progress'}:${query.paragraphIndex ?? 'progress'}`;
-}
-
-/** The request sent to the model route. It never includes chapter text. */
-export function extractInput(query: CharacterViewQuery, refresh = false): ExtractCharactersInput {
-  const input: ExtractCharactersInput = {};
-  if (query.chapterIndex !== undefined) input.chapterIndex = query.chapterIndex;
-  if (query.paragraphIndex !== undefined) input.paragraphIndex = query.paragraphIndex;
-  if (refresh) input.refresh = true;
-  return input;
 }
 
 function ceilingOf(graph: CharacterGraph): TextPosition | null {
@@ -58,14 +48,13 @@ export function graphWithinCeiling(graph: CharacterGraph): CharacterGraph | null
       paragraphIndex: character.firstParagraphIndex,
     };
     if (!positionAtMost(introduced, ceiling)) return null;
-    for (const source of [...character.summaries, ...character.excerpts]) {
+    if (character.excerpts.length === 0) return null;
+    for (const source of character.excerpts) {
       if (!positionAtMost(source, ceiling)) return null;
     }
   }
   for (const relation of graph.relations) {
-    for (const source of relation.descriptions) {
-      if (!positionAtMost(source, ceiling)) return null;
-    }
+    if (!positionAtMost(relation, ceiling)) return null;
   }
   return graph;
 }
@@ -77,7 +66,7 @@ interface CharacterCacheFile {
 }
 
 function cacheKey(userId: string, bookId: string): string {
-  return `folio.web.characters.v1:${userId}:${bookId}`;
+  return `folio.web.characters.v2:${userId}:${bookId}`;
 }
 
 function readFile(store: KeyValueStore, userId: string, bookId: string): CharacterCacheFile {
@@ -174,24 +163,16 @@ export function filterCharacterGraph(graph: CharacterGraph, query: string): Char
   };
 }
 
-const CHARACTER_OUTCOMES = new Set([
-  'CHARACTER_MODEL_FAILED',
-  'CHARACTER_MODEL_MISSING',
-  'CHARACTER_NOTHING_READ',
-]);
-
 export function isNetworkFailure(error: unknown): boolean {
   if (error instanceof TypeError) return true;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   return false;
 }
 
-/** A gateway or transport failure. A character-model 502 is a finished answer, not an outage. */
+/** A gateway or transport failure. A 4xx answer from the character routes is finished. */
 export function isServiceOutage(error: unknown): boolean {
   if (isNetworkFailure(error)) return true;
   if (!error || typeof error !== 'object') return false;
   const status = (error as { status?: unknown }).status;
-  const code = (error as { code?: unknown }).code;
-  if (typeof status !== 'number' || status < 502) return false;
-  return typeof code !== 'string' || !CHARACTER_OUTCOMES.has(code);
+  return typeof status === 'number' && status >= 502;
 }

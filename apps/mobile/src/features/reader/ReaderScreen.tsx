@@ -1,3 +1,4 @@
+import { CharacterMarkSheet } from './CharacterMarkSheet.js';
 import { WordSheet } from './WordSheet.js';
 import { Spinner } from '../../components/Spinner.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -30,7 +31,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ChapterDetail, ChapterSummary } from '@folio/dto';
+import { splitTranslationParagraphs, type ChapterDetail, type ChapterSummary } from '@folio/dto';
 import { Button } from '../../components/Button.js';
 import { toast } from '../../components/toast.js';
 import { client } from '../../lib/api.js';
@@ -89,6 +90,10 @@ export const ReaderScreen = observer(function ReaderScreen({
   const [chapters, setChapters] = useState<ChapterSummary[]>([]);
   const [chapterIndex, setChapterIndex] = useState(0);
   const [chapter, setChapter] = useState<ChapterDetail | null>(null);
+  const sourceParagraphs = useMemo(
+    () => (chapter ? splitTranslationParagraphs(chapter.content, chapter.title) : []),
+    [chapter],
+  );
   const [loading, setLoading] = useState(true);
   const [chapterLoading, setChapterLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +102,11 @@ export const ReaderScreen = observer(function ReaderScreen({
   const [tocOpen, setTocOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [word, setWord] = useState<string | null>(null);
-  useEffect(() => setWord(null), [chapterIndex]);
+  const [markIndex, setMarkIndex] = useState<number | null>(null);
+  useEffect(() => {
+    setWord(null);
+    setMarkIndex(null);
+  }, [chapterIndex]);
   const translation = useChapterTranslation(bookId, chapter, chapterLoading);
   const [restoreAnchor, setRestoreAnchor] = useState<ReadingAnchor | undefined>();
   const liveAnchor = useRef<ReadingAnchor | undefined>(undefined);
@@ -491,6 +500,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             onToggleChrome={handleToggleChrome}
             onRequestPrevChapter={() => handlePrevChapter(true)}
             onRequestNextChapter={handleNextChapter}
+            onMarkParagraph={setMarkIndex}
           />
         ) : (
           <ScrollReaderView
@@ -512,6 +522,7 @@ export const ReaderScreen = observer(function ReaderScreen({
             onToggleChrome={handleToggleChrome}
             onRequestPrevChapter={() => handlePrevChapter(false)}
             onRequestNextChapter={handleNextChapter}
+            onMarkParagraph={setMarkIndex}
           />
         )
       ) : null}
@@ -794,6 +805,33 @@ export const ReaderScreen = observer(function ReaderScreen({
 
       <ReadingSurface.Provider value={prefs.theme}>
         {word && <WordSheet key={word} word={word} onClose={() => setWord(null)} />}
+        {markIndex !== null && chapter && sourceParagraphs[markIndex] ? (
+          <CharacterMarkSheet
+            bookId={bookId}
+            chapterIndex={chapter.index}
+            paragraphIndex={markIndex}
+            paragraph={sourceParagraphs[markIndex]}
+            onPrepare={async () => {
+              const local = await loadLocalProgress(bookId);
+              const laterChapter = local !== null && local.chapterIndex > chapter.index;
+              const laterParagraph = local !== null
+                && local.chapterIndex === chapter.index
+                && (local.paragraphIndex ?? 0) > markIndex;
+              if (laterChapter || laterParagraph) return;
+              await recordReadingProgress(bookId, {
+                chapterIndex: chapter.index,
+                paragraphIndex: markIndex,
+                scrollRatio: currentRatioRef.current,
+              });
+              await flushPendingProgress(bookId);
+            }}
+            onClose={() => setMarkIndex(null)}
+            onSaved={(name) => {
+              toast(`已记下「${name}」`);
+              setMarkIndex(null);
+            }}
+          />
+        ) : null}
         {translationOpen && (
           <TranslationSheet reader={translation} onClose={() => setTranslationOpen(false)} />
         )}

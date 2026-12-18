@@ -9,7 +9,7 @@
 
 - `app/`：仅放置 Expo Router 路由入口与布局壳，不写业务逻辑与复杂样式。
 - `src/features/<domain>/`：领域视图（`auth`、`shelf`、`detail`、`reader`、`discover`、`settings`、`reading`、`characters`）。
-- 阅读统计从阅读器采集前台有效时长，经 `@folio/api-client` 的 `ReadingTracker` 写入 `/api/reading/*`。离线队列按 `clientEventId` 去重。人物关系从阅读器和书籍详情进入，查询和生成都带当前章节与段落；缓存只在 `cacheKey` 与该边界一致时显示。生成必须由用户按下按钮触发。
+- 阅读统计从阅读器采集前台有效时长，经 `@folio/api-client` 的 `ReadingTracker` 写入 `/api/reading/*`。离线队列按 `clientEventId` 去重。人物关系从阅读器和书籍详情进入。查询带当前章节与段落；缓存只在 `cacheKey` 与该边界一致时显示。长按段落把原文记成卡片，关系在人物页手动连接。打开页面不会请求模型。
 - 安装包运行时走这两个共享包的 `dist`。`dist` 尚未导出新增的阅读与人物接口时，真机包要等共享包重新构建后才能联调。单测用 Vitest 别名直接引用它们的源码，类型检查仍走包的 `types` 入口。
 - `src/services/`：基于 `@rabjs/react` 的状态服务（`auth`、`shelf`、`book-detail`、`discover`、`offline`、`app-update`）。
 - `src/theme/`：语义色与主题切换。所有原始色值只允许定义在 `src/theme/palette.ts`。

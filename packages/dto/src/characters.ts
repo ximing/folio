@@ -2,10 +2,10 @@ import { z } from 'zod';
 
 /** Inclusive paragraph ceiling meaning “the whole chapter already read”. */
 export const CHARACTER_FULL_PARAGRAPH = 2_147_483_647;
-export const CHARACTER_WINDOW_PARAGRAPHS = 8;
-export const CHARACTER_CHUNK_CHARS = 4_000;
-export const CHARACTER_PARAGRAPH_CHARS = 6_000;
-export const CHARACTER_MAX_CHUNKS_PER_REQUEST = 3;
+export const CHARACTER_NAME_MAX = 40;
+export const CHARACTER_NOTE_MAX = 240;
+export const CHARACTER_EXCERPT_MAX = 200;
+export const CHARACTER_ALIAS_LIMIT = 8;
 
 export interface TextPosition {
   chapterIndex: number;
@@ -26,113 +26,68 @@ export function normCharacterName(name: string): string {
   return name.trim().replace(/\s+/g, '');
 }
 
-export function paragraphForExtraction(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return '';
-  return trimmed.length > CHARACTER_PARAGRAPH_CHARS ? trimmed.slice(0, CHARACTER_PARAGRAPH_CHARS) : trimmed;
+/** A name the reader typed. Empty and punctuation-only values are unusable. */
+export function cleanCharacterName(value: string): string | null {
+  const trimmed = value.trim().replace(/\s+/g, ' ');
+  if (trimmed.length < 1 || trimmed.length > CHARACTER_NAME_MAX) return null;
+  if (!/[\p{L}\p{N}]/u.test(trimmed)) return null;
+  return trimmed;
 }
 
-export interface TextChunk {
-  chapterIndex: number;
-  paragraphStart: number;
-  paragraphEnd: number;
-  paragraphs: { index: number; text: string }[];
-}
-
-/**
- * Windows of already-read paragraphs. Later chapters are omitted.
- * Windows before the ceiling stay put when the reader moves forward; only the tail window shrinks.
- */
-export function chunkReadText(
-  chapters: readonly { chapterIndex: number; paragraphs: readonly string[] }[],
-  ceiling: TextPosition,
-): TextChunk[] {
-  const chunks: TextChunk[] = [];
-  for (const chapter of chapters) {
-    if (chapter.chapterIndex > ceiling.chapterIndex) continue;
-    const last = chapter.chapterIndex < ceiling.chapterIndex
-      ? chapter.paragraphs.length - 1
-      : Math.min(ceiling.paragraphIndex, chapter.paragraphs.length - 1);
-    if (last < 0) continue;
-    for (let windowStart = 0; windowStart <= last; windowStart += CHARACTER_WINDOW_PARAGRAPHS) {
-      const windowEnd = Math.min(windowStart + CHARACTER_WINDOW_PARAGRAPHS - 1, last);
-      let current: TextChunk | null = null;
-      let chars = 0;
-      for (let index = windowStart; index <= windowEnd; index += 1) {
-        const text = paragraphForExtraction(chapter.paragraphs[index] ?? '');
-        if (!text) continue;
-        if (current && chars + text.length > CHARACTER_CHUNK_CHARS) {
-          chunks.push(current);
-          current = null;
-          chars = 0;
-        }
-        if (!current) {
-          current = {
-            chapterIndex: chapter.chapterIndex,
-            paragraphStart: index,
-            paragraphEnd: index,
-            paragraphs: [],
-          };
-        }
-        current.paragraphs.push({ index, text });
-        current.paragraphEnd = index;
-        chars += text.length;
-      }
-      if (current) chunks.push(current);
-    }
+export function cleanCharacterAliases(values: readonly string[], name: string): string[] {
+  const seen = new Set<string>([normCharacterName(name)]);
+  const aliases: string[] = [];
+  for (const value of values) {
+    const cleaned = cleanCharacterName(value);
+    if (!cleaned) continue;
+    const key = normCharacterName(cleaned);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    aliases.push(cleaned);
+    if (aliases.length >= CHARACTER_ALIAS_LIMIT) break;
   }
-  return chunks;
+  return aliases;
 }
 
-export interface RawCharacterMention {
-  chapterIndex: number;
-  paragraphIndex: number;
-  name: string;
-  aliases: string[];
-  summary: string;
-  excerpts: { paragraphIndex: number; text: string }[];
+export function cleanCharacterNote(value: string): string {
+  return value.trim().slice(0, CHARACTER_NOTE_MAX);
 }
 
-export interface RawCharacterRelation {
-  chapterIndex: number;
-  paragraphIndex: number;
-  fromName: string;
-  toName: string;
-  label: string;
-  description: string;
-  excerpt: string;
+/** The highlighted words must be a contiguous piece of one paragraph. */
+export function cleanCharacterExcerpt(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > CHARACTER_EXCERPT_MAX) return null;
+  return trimmed;
 }
 
-const sourceSchema = z.object({
+const characterExcerptSchema = z.object({
+  id: z.string().min(1),
   chapterIndex: z.number().int().nonnegative(),
   paragraphIndex: z.number().int().nonnegative(),
   text: z.string(),
 });
 
 export const characterProfileSchema = z.object({
-  id: z.string(),
+  id: z.string().min(1),
   name: z.string(),
   aliases: z.array(z.string()),
+  note: z.string(),
   firstChapterIndex: z.number().int().nonnegative(),
   firstParagraphIndex: z.number().int().nonnegative(),
-  summaries: z.array(sourceSchema),
-  excerpts: z.array(sourceSchema),
+  excerpts: z.array(characterExcerptSchema),
 });
 export type CharacterProfile = z.infer<typeof characterProfileSchema>;
 
 export const characterEdgeSchema = z.object({
-  id: z.string(),
-  fromId: z.string(),
-  toId: z.string(),
+  id: z.string().min(1),
+  fromId: z.string().min(1),
+  toId: z.string().min(1),
   fromName: z.string(),
   toName: z.string(),
   label: z.string(),
-  descriptions: z.array(z.object({
-    chapterIndex: z.number().int().nonnegative(),
-    paragraphIndex: z.number().int().nonnegative(),
-    text: z.string(),
-    excerpt: z.string(),
-  })),
+  note: z.string(),
+  chapterIndex: z.number().int().nonnegative(),
+  paragraphIndex: z.number().int().nonnegative(),
 });
 export type CharacterEdge = z.infer<typeof characterEdgeSchema>;
 
@@ -148,8 +103,7 @@ export const characterGraphSchema = z.object({
   bookId: z.string().uuid(),
   title: z.string(),
   cacheKey: z.string(),
-  modelConfigured: z.boolean(),
-  blocked: z.enum(['nothing_read', 'model_missing']).nullable(),
+  blocked: z.enum(['nothing_read']).nullable(),
   atProgress: z.boolean(),
   progress: z.object({
     chapterIndex: z.number().int().nonnegative(),
@@ -162,9 +116,6 @@ export const characterGraphSchema = z.object({
   })),
   characters: z.array(characterProfileSchema),
   relations: z.array(characterEdgeSchema),
-  coveredChunks: z.number().int().nonnegative(),
-  remainingChunks: z.number().int().nonnegative(),
-  generatedChunks: z.number().int().nonnegative(),
 });
 export type CharacterGraph = z.infer<typeof characterGraphSchema>;
 
@@ -174,12 +125,37 @@ export const characterViewQuerySchema = z.object({
 });
 export type CharacterViewQuery = z.infer<typeof characterViewQuerySchema>;
 
-export const extractCharactersInputSchema = z.object({
-  chapterIndex: z.number().int().min(0).optional(),
-  paragraphIndex: z.number().int().min(0).max(CHARACTER_FULL_PARAGRAPH).optional(),
-  refresh: z.boolean().optional(),
+export const createCharacterCardSchema = z.object({
+  name: z.string(),
+  note: z.string().optional(),
+  aliases: z.array(z.string()).max(CHARACTER_ALIAS_LIMIT).optional(),
+  chapterIndex: z.number().int().min(0),
+  paragraphIndex: z.number().int().min(0),
+  excerpt: z.string(),
 });
-export type ExtractCharactersInput = z.infer<typeof extractCharactersInputSchema>;
+export type CreateCharacterCardInput = z.infer<typeof createCharacterCardSchema>;
+
+export const updateCharacterCardSchema = z.object({
+  name: z.string().optional(),
+  note: z.string().optional(),
+  aliases: z.array(z.string()).max(CHARACTER_ALIAS_LIMIT).optional(),
+});
+export type UpdateCharacterCardInput = z.infer<typeof updateCharacterCardSchema>;
+
+export const addCharacterExcerptSchema = z.object({
+  chapterIndex: z.number().int().min(0),
+  paragraphIndex: z.number().int().min(0),
+  excerpt: z.string(),
+});
+export type AddCharacterExcerptInput = z.infer<typeof addCharacterExcerptSchema>;
+
+export const createCharacterLinkSchema = z.object({
+  fromId: z.string().uuid(),
+  toId: z.string().uuid(),
+  label: z.string(),
+  note: z.string().optional(),
+});
+export type CreateCharacterLinkInput = z.infer<typeof createCharacterLinkSchema>;
 
 /** The same ceiling the server uses for a saved progress and an optional lookback query. */
 export function resolveCharacterView(
@@ -212,174 +188,78 @@ export function cachedGraphMatches<T extends { cacheKey: string }>(cached: T | n
   return cached;
 }
 
-const IDENTITY_LABELS = new Set(['同一人', '本名']);
+export interface NotebookCard {
+  id: string;
+  name: string;
+  aliases: readonly string[];
+  note: string;
+  excerpts: readonly {
+    id: string;
+    chapterIndex: number;
+    paragraphIndex: number;
+    text: string;
+  }[];
+}
 
-export function projectCharacters(
-  mentions: readonly RawCharacterMention[],
-  relations: readonly RawCharacterRelation[],
+export interface NotebookLink {
+  id: string;
+  fromId: string;
+  toId: string;
+  label: string;
+  note: string;
+  chapterIndex: number;
+  paragraphIndex: number;
+}
+
+/** Cards and links the reader has passed. A later highlight stays out of an earlier lookback. */
+export function visibleCharacterNotebook(
+  cards: readonly NotebookCard[],
+  links: readonly NotebookLink[],
   ceiling: TextPosition,
 ): { characters: CharacterProfile[]; relations: CharacterEdge[] } {
-  const visibleMentions = mentions.filter((mention) => positionAtMost(mention, ceiling));
-  const visibleRelations = relations.filter((relation) => positionAtMost(relation, ceiling));
-  const parent = new Map<string, string>();
-
-  const find = (key: string): string => {
-    let root = key;
-    while (parent.get(root) !== root) {
-      const next = parent.get(root);
-      if (!next) return root;
-      root = next;
-    }
-    let cursor = key;
-    while (cursor !== root) {
-      const next = parent.get(cursor);
-      parent.set(cursor, root);
-      if (!next || next === cursor) break;
-      cursor = next;
-    }
-    return root;
-  };
-  const ensure = (name: string): string => {
-    const key = normCharacterName(name);
-    if (!key) return '';
-    if (!parent.has(key)) parent.set(key, key);
-    return key;
-  };
-  const union = (left: string, right: string) => {
-    if (!left || !right) return;
-    const a = find(left);
-    const b = find(right);
-    if (a !== b) parent.set(b, a);
-  };
-
-  for (const mention of visibleMentions) {
-    const key = ensure(mention.name);
-    for (const alias of mention.aliases) union(key, ensure(alias));
-  }
-  for (const relation of visibleRelations) {
-    const from = ensure(relation.fromName);
-    const to = ensure(relation.toName);
-    if (IDENTITY_LABELS.has(relation.label.trim())) union(from, to);
-    else {
-      ensure(relation.fromName);
-      ensure(relation.toName);
-    }
-  }
-
-  interface Group {
-    name: string;
-    position: TextPosition;
-    aliases: Set<string>;
-    summaries: CharacterProfile['summaries'];
-    excerpts: CharacterProfile['excerpts'];
-  }
-  const groups = new Map<string, Group>();
-  const rootOf = (name: string): string => {
-    const key = normCharacterName(name);
-    if (!key || !parent.has(key)) return '';
-    return find(key);
-  };
-  const groupFor = (name: string, position: TextPosition): Group | null => {
-    const root = rootOf(name);
-    if (!root) return null;
-    const trimmed = name.trim();
-    let group = groups.get(root);
-    if (!group) {
-      group = { name: trimmed, position, aliases: new Set(), summaries: [], excerpts: [] };
-      groups.set(root, group);
-      return group;
-    }
-    if (positionBefore(position, group.position)) {
-      if (normCharacterName(group.name) !== normCharacterName(trimmed)) group.aliases.add(group.name);
-      group.name = trimmed;
-      group.position = position;
-    } else if (normCharacterName(trimmed) !== normCharacterName(group.name)) {
-      group.aliases.add(trimmed);
-    }
-    return group;
-  };
-
-  for (const mention of visibleMentions) {
-    const group = groupFor(mention.name, mention);
-    if (!group) continue;
-    for (const alias of mention.aliases) {
-      const trimmed = alias.trim();
-      if (trimmed && normCharacterName(trimmed) !== normCharacterName(group.name)) group.aliases.add(trimmed);
-    }
-    const summary = mention.summary.trim();
-    if (summary) {
-      group.summaries.push({
-        chapterIndex: mention.chapterIndex,
-        paragraphIndex: mention.paragraphIndex,
-        text: summary,
+  const characters = cards.flatMap((card) => {
+    const excerpts = card.excerpts
+      .filter((excerpt) => positionAtMost(excerpt, ceiling))
+      .slice()
+      .sort((a, b) => {
+        if (a.chapterIndex !== b.chapterIndex) return a.chapterIndex - b.chapterIndex;
+        if (a.paragraphIndex !== b.paragraphIndex) return a.paragraphIndex - b.paragraphIndex;
+        return a.text.localeCompare(b.text, 'zh');
       });
-    }
-    for (const excerpt of mention.excerpts) {
-      const text = excerpt.text.trim();
-      if (!text) continue;
-      if (!positionAtMost({ chapterIndex: mention.chapterIndex, paragraphIndex: excerpt.paragraphIndex }, ceiling)) continue;
-      group.excerpts.push({
-        chapterIndex: mention.chapterIndex,
-        paragraphIndex: excerpt.paragraphIndex,
-        text,
-      });
-    }
-  }
-  for (const relation of visibleRelations) {
-    groupFor(relation.fromName, relation);
-    groupFor(relation.toName, relation);
-  }
+    const first = excerpts[0];
+    if (!first) return [];
+    return [{
+      id: card.id,
+      name: card.name,
+      aliases: [...card.aliases],
+      note: card.note,
+      firstChapterIndex: first.chapterIndex,
+      firstParagraphIndex: first.paragraphIndex,
+      excerpts,
+    }];
+  }).sort((a, b) => {
+    if (a.firstChapterIndex !== b.firstChapterIndex) return a.firstChapterIndex - b.firstChapterIndex;
+    if (a.firstParagraphIndex !== b.firstParagraphIndex) return a.firstParagraphIndex - b.firstParagraphIndex;
+    return a.name.localeCompare(b.name, 'zh');
+  });
 
-  const characters = [...groups.values()]
-    .map((group) => ({
-      id: normCharacterName(group.name),
-      name: group.name,
-      aliases: [...group.aliases]
-        .filter((alias) => normCharacterName(alias) !== normCharacterName(group.name))
-        .sort((a, b) => a.localeCompare(b, 'zh'))
-        .slice(0, 12),
-      firstChapterIndex: group.position.chapterIndex,
-      firstParagraphIndex: group.position.paragraphIndex,
-      summaries: group.summaries.slice(0, 12),
-      excerpts: group.excerpts.slice(0, 8),
-    }))
-    .sort((a, b) => {
-      if (a.firstChapterIndex !== b.firstChapterIndex) return a.firstChapterIndex - b.firstChapterIndex;
-      if (a.firstParagraphIndex !== b.firstParagraphIndex) return a.firstParagraphIndex - b.firstParagraphIndex;
-      return a.name.localeCompare(b.name, 'zh');
-    });
-
-  const idByName = new Map<string, string>();
-  for (const [root, group] of groups) idByName.set(root, normCharacterName(group.name));
-  const nameById = new Map(characters.map((character) => [character.id, character.name]));
-  const edges = new Map<string, CharacterEdge>();
-  for (const relation of visibleRelations) {
-    const label = relation.label.trim();
-    if (!label || IDENTITY_LABELS.has(label)) continue;
-    const fromId = idByName.get(rootOf(relation.fromName)) ?? '';
-    const toId = idByName.get(rootOf(relation.toName)) ?? '';
-    if (!fromId || !toId || fromId === toId) continue;
-    const key = `${fromId}|${toId}|${label}`;
-    let edge = edges.get(key);
-    if (!edge) {
-      edge = {
-        id: key,
-        fromId,
-        toId,
-        fromName: nameById.get(fromId) ?? relation.fromName.trim(),
-        toName: nameById.get(toId) ?? relation.toName.trim(),
-        label,
-        descriptions: [],
-      };
-      edges.set(key, edge);
-    }
-    edge.descriptions.push({
-      chapterIndex: relation.chapterIndex,
-      paragraphIndex: relation.paragraphIndex,
-      text: relation.description.trim(),
-      excerpt: relation.excerpt.trim(),
-    });
-  }
-
-  return { characters, relations: [...edges.values()] };
+  const names = new Map(characters.map((character) => [character.id, character.name]));
+  const relations = links.flatMap((link) => {
+    if (!positionAtMost(link, ceiling)) return [];
+    const fromName = names.get(link.fromId);
+    const toName = names.get(link.toId);
+    if (!fromName || !toName || link.fromId === link.toId) return [];
+    return [{
+      id: link.id,
+      fromId: link.fromId,
+      toId: link.toId,
+      fromName,
+      toName,
+      label: link.label,
+      note: link.note,
+      chapterIndex: link.chapterIndex,
+      paragraphIndex: link.paragraphIndex,
+    }];
+  });
+  return { characters, relations };
 }

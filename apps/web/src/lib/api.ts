@@ -15,8 +15,11 @@ import type {
   CatalogFeedInfo,
   CatalogFeedListResponse,
   CatalogSummary,
+  AddCharacterExcerptInput,
   CharacterGraph,
   CharacterViewQuery,
+  CreateCharacterCardInput,
+  CreateCharacterLinkInput,
   CategoryCount,
   ChangePasswordInput,
   ChapterDetail,
@@ -25,7 +28,7 @@ import type {
   CreateAccessTokenResponse,
   CreateSyncBatchInput,
   CreateSyncJobInput,
-  ExtractCharactersInput,
+  UpdateCharacterCardInput,
   InBookSearchResponse,
   LoginInput,
   OidcAccount,
@@ -151,6 +154,13 @@ const NO_REFRESH_PATHS = new Set([
   '/api/auth/logout',
   '/api/auth/oidc/status',
 ]);
+
+function characterUrl(id: string, query: CharacterViewQuery = {}, suffix = ''): string {
+  return withQuery(`/api/books/${encodeURIComponent(id)}/characters${suffix}`, {
+    chapterIndex: query.chapterIndex,
+    paragraphIndex: query.paragraphIndex,
+  });
+}
 
 function withQuery(path: string, query: Record<string, string | number | undefined>): string {
   const params = new URLSearchParams();
@@ -530,22 +540,50 @@ export function createApiClient(options: ApiClientOptions = {}) {
     },
 
     async getCharacterGraph(id: string, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
-      const data = await request<unknown>('GET', withQuery(
-        `/api/books/${encodeURIComponent(id)}/characters`,
-        { chapterIndex: query.chapterIndex, paragraphIndex: query.paragraphIndex },
-      ));
+      const data = await request<unknown>('GET', characterUrl(id, query));
       return parseContract(characterGraphSchema, data, '人物关系响应无法识别');
     },
 
-    async extractCharacters(id: string, input: ExtractCharactersInput): Promise<CharacterGraph> {
-      const body: ExtractCharactersInput = {};
-      if (input.chapterIndex !== undefined) body.chapterIndex = input.chapterIndex;
-      if (input.paragraphIndex !== undefined) body.paragraphIndex = input.paragraphIndex;
-      if (input.refresh) body.refresh = true;
-      const data = await request<unknown>('POST', `/api/books/${encodeURIComponent(id)}/characters/extract`, {
-        json: body,
-      });
-      return parseContract(characterGraphSchema, data, '人物整理响应无法识别');
+    async createCharacterCard(id: string, input: CreateCharacterCardInput, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>('POST', characterUrl(id, query), { json: input });
+      return parseContract(characterGraphSchema, data, '人物卡片响应无法识别');
+    },
+
+    async updateCharacterCard(id: string, cardId: string, input: UpdateCharacterCardInput, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>('PATCH', characterUrl(id, query, `/${encodeURIComponent(cardId)}`), { json: input });
+      return parseContract(characterGraphSchema, data, '人物卡片响应无法识别');
+    },
+
+    async deleteCharacterCard(id: string, cardId: string, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>('DELETE', characterUrl(id, query, `/${encodeURIComponent(cardId)}`));
+      return parseContract(characterGraphSchema, data, '人物卡片响应无法识别');
+    },
+
+    async addCharacterExcerpt(id: string, cardId: string, input: AddCharacterExcerptInput, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>(
+        'POST',
+        characterUrl(id, query, `/${encodeURIComponent(cardId)}/excerpts`),
+        { json: input },
+      );
+      return parseContract(characterGraphSchema, data, '人物卡片响应无法识别');
+    },
+
+    async deleteCharacterExcerpt(id: string, cardId: string, excerptId: string, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>(
+        'DELETE',
+        characterUrl(id, query, `/${encodeURIComponent(cardId)}/excerpts/${encodeURIComponent(excerptId)}`),
+      );
+      return parseContract(characterGraphSchema, data, '人物卡片响应无法识别');
+    },
+
+    async createCharacterLink(id: string, input: CreateCharacterLinkInput, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>('POST', characterUrl(id, query, '/relations'), { json: input });
+      return parseContract(characterGraphSchema, data, '人物关系响应无法识别');
+    },
+
+    async deleteCharacterLink(id: string, linkId: string, query: CharacterViewQuery = {}): Promise<CharacterGraph> {
+      const data = await request<unknown>('DELETE', characterUrl(id, query, `/relations/${encodeURIComponent(linkId)}`));
+      return parseContract(characterGraphSchema, data, '人物关系响应无法识别');
     },
 
     // --- Book Sources & Sync Jobs ---

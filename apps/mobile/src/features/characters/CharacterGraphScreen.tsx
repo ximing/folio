@@ -10,16 +10,15 @@ import { Screen } from '../../components/Screen.js';
 import { Segments } from '../../components/Segments.js';
 import { humanError, isOfflineError } from '../../lib/errors.js';
 import { useAuth } from '../../services/auth.service.js';
-import { TranslationSheet } from '../settings/TranslationSheet.js';
 import type { ThemeTokens } from '../../theme/palette.js';
 import { useTheme } from '../../theme/use-theme.js';
+import { client } from '../../lib/api.js';
+import { Field } from '../../components/Field.js';
 import { presentGraph } from './boundary.js';
-import { CharacterGenerationError } from './generate.js';
 import { GraphCanvas } from './GraphCanvas.js';
 import {
   cachedCharacterGraph,
   fetchCharacterGraph,
-  generateCharacterGraph,
   storeCharacterGraph,
 } from './runtime.js';
 
@@ -30,43 +29,26 @@ const MODES: readonly { value: Mode; label: string }[] = [
   { value: 'people', label: '人物' },
 ];
 
-function failureText(error: unknown): { message: string; offline: boolean; modelMissing: boolean; nothingRead: boolean } {
-  if (error instanceof CharacterGenerationError) {
-    return {
-      message: error.message,
-      offline: false,
-      modelMissing: error.code === 'model_missing',
-      nothingRead: error.code === 'nothing_read',
-    };
-  }
-  if (error instanceof ApiError) {
-    if (error.code === 'CHARACTER_MODEL_MISSING') {
-      return { message: '请先在设置里保存翻译模型。生成使用这份已保存的模型。', offline: false, modelMissing: true, nothingRead: false };
-    }
-    if (error.code === 'CHARACTER_NOTHING_READ') {
-      return { message: '还没有阅读进度。先读过一段，人物图才有边界。', offline: false, modelMissing: false, nothingRead: true };
-    }
-    if (error.code === 'CHARACTER_MODEL_FAILED') {
-      return { message: error.message || '模型没有返回可用的人物结果', offline: false, modelMissing: false, nothingRead: false };
-    }
+function failureText(error: unknown): { message: string; offline: boolean; nothingRead: boolean } {
+  if (error instanceof ApiError && error.code === 'CHARACTER_NOTHING_READ') {
+    return { message: '还没有阅读进度。先读过一段，再把句子记成人物。', offline: false, nothingRead: true };
   }
   return {
     message: humanError(error, '人物关系暂时不可用'),
     offline: isOfflineError(error),
-    modelMissing: false,
     nothingRead: false,
   };
 }
 
-function boundaryText(graph: CharacterGraph | null, requested: TextPosition): string {
+function boundaryText(graph: CharacterGraph | null): string {
   const view = graph?.view;
-  if (!view) return '还没有可读进度。人物和关系停在当前读到的位置。';
+  if (!view) return '还没有可读进度。先读过一段，划线记下的人物才会出现。';
   const chapter = graph.chapters.find((item) => item.index === view.chapterIndex);
   const title = chapter?.title ? `「${chapter.title}」` : '';
   if (view.fullChapter) {
-    return `正在回看第 ${view.chapterIndex + 1} 章${title}。这里是这一章和更早章节里已经读到的人物、关系和别名。`;
+    return `正在回看第 ${view.chapterIndex + 1} 章${title}。这里只显示到这一章为止记下的人物和关系。`;
   }
-  return `范围到第 ${view.chapterIndex + 1} 章${title}第 ${view.paragraphIndex + 1} 段。人物、关系和别名都来自这一位置之前的正文。`;
+  return `范围到第 ${view.chapterIndex + 1} 章${title}第 ${view.paragraphIndex + 1} 段。更晚的划线和关系先藏起来。`;
 }
 
 function placeLabel(chapters: CharacterGraph['chapters'], chapterIndex: number, paragraphIndex: number): string {
@@ -96,11 +78,10 @@ export function CharacterGraphScreen({
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error' | 'offline'>('loading');
   const [stale, setStale] = useState(false);
   const [message, setMessage] = useState('');
-  const [modelMissing, setModelMissing] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [generating, setGenerating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const generation = useRef(0);
+  const [label, setLabel] = useState('');
+  const [otherId, setOtherId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const requestSeq = useRef(0);
 
   const apply = useCallback((next: CharacterGraph | null) => {
@@ -122,7 +103,6 @@ export function CharacterGraphScreen({
     if (!userId) return;
     setPhase('loading');
     setMessage('');
-    setModelMissing(false);
     const cached = await cachedCharacterGraph(userId, bookId, progress, requested);
     if (requestSeq.current !== token) return;
     if (cached) {
@@ -138,7 +118,6 @@ export function CharacterGraphScreen({
       if (!apply(remote)) return;
       setPhase('ready');
       setStale(false);
-      setModelMissing(remote.modelConfigured === false);
       await storeCharacterGraph(userId, remote);
     } catch (error) {
       if (requestSeq.current !== token) return;
@@ -151,56 +130,15 @@ export function CharacterGraphScreen({
         setStale(true);
       }
       setMessage(described.message);
-      setModelMissing(described.modelMissing);
     }
   }, [apply, bookId, progress, requested, userId]);
 
   useEffect(() => {
     const token = ++requestSeq.current;
-    generation.current += 1;
     setGraph(null);
     setSelectedId(null);
     void load(token);
-    return () => {
-      generation.current += 1;
-    };
   }, [load]);
-
-  const runGenerate = (refresh: boolean) => {
-    if (!userId || generating) return;
-    const token = ++generation.current;
-    setGenerating(true);
-    setMessage('');
-    void generateCharacterGraph({
-      bookId,
-      requested,
-      userTriggered: true,
-      refresh,
-      modelConfigured: graph?.modelConfigured === false ? false : undefined,
-      shouldContinue: () => generation.current === token,
-      onProgress: (next) => {
-        if (generation.current !== token) return;
-        if (apply(next)) void storeCharacterGraph(userId, next);
-      },
-    }).then((next) => {
-      if (generation.current !== token) return;
-      if (apply(next)) {
-        setPhase('ready');
-        setStale(false);
-        setModelMissing(next.modelConfigured === false);
-        return storeCharacterGraph(userId, next);
-      }
-      return undefined;
-    }).catch((error: unknown) => {
-      if (generation.current !== token) return;
-      const described = failureText(error);
-      setMessage(described.message);
-      setModelMissing(described.modelMissing);
-      if (!graph) setPhase(described.offline ? 'offline' : 'error');
-    }).finally(() => {
-      if (generation.current === token) setGenerating(false);
-    });
-  };
 
   const people = graph?.characters ?? [];
   const selected = people.find((person) => person.id === selectedId) ?? null;
@@ -212,40 +150,21 @@ export function CharacterGraphScreen({
     <Screen edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.heading} numberOfLines={2}>{title}</Text>
-        <Text style={styles.lead}>{boundaryText(graph, requested)}</Text>
+        <Text style={styles.lead}>{boundaryText(graph)}</Text>
         {stale ? <Text style={styles.note}>网络不可用，显示的是这份阅读位置已缓存的人物。</Text> : null}
         {message ? <Text style={styles.note}>{message}</Text> : null}
 
-        <View style={styles.actions}>
-          {modelMissing ? (
-            <Button onPress={() => setSettingsOpen(true)}>配置翻译模型</Button>
-          ) : (
-            <Button
-              loading={generating}
-              disabled={graph?.blocked === 'nothing_read'}
-              onPress={() => runGenerate(false)}
-            >
-              {graph && graph.remainingChunks > 0 ? `继续整理已读内容（剩 ${graph.remainingChunks} 段）` : '根据已读内容生成'}
-            </Button>
-          )}
-          {graph?.view && !modelMissing ? (
-            <Button variant="secondary" disabled={generating} onPress={() => runGenerate(true)}>重算当前这一段</Button>
-          ) : null}
-          {generating ? (
-            <Button variant="ghost" onPress={() => { generation.current += 1; setGenerating(false); }}>停止</Button>
-          ) : null}
-        </View>
-        <Text style={styles.note}>打开页面读取已经生成的结果。按下按钮后，模型整理当前进度内的正文。</Text>
+        <Text style={styles.note}>在正文里长按一段，把那句原文记成人物。关系在这里亲手连接。</Text>
 
         {phase === 'loading' && !graph ? <Loading label="正在读取人物..." /> : null}
         {phase === 'offline' && !graph ? (
-          <EmptyState title="离线，没有这份进度的人物缓存" description="连上服务器后，可以读取或生成当前进度内的人物。" action={<Button onPress={() => void load(++requestSeq.current)}>重试</Button>} />
+          <EmptyState title="离线，没有这份进度的人物缓存" description="连上服务器后，可以读取当前进度里记下的人物。" action={<Button onPress={() => void load(++requestSeq.current)}>重试</Button>} />
         ) : null}
         {phase === 'error' && !graph ? (
           <EmptyState title="人物关系没有载入" description={message || '请稍后重试'} action={<Button onPress={() => void load(++requestSeq.current)}>重试</Button>} />
         ) : null}
         {graph?.blocked === 'nothing_read' ? (
-          <EmptyState title="还没有可读的进度" description="先在正文里读过一段。人物图的边界就是你的阅读位置。" />
+          <EmptyState title="还没有可读的进度" description="先在正文里读过一段，再长按句子，记成人物。" />
         ) : null}
 
         {graph && graph.blocked !== 'nothing_read' ? (
@@ -254,9 +173,7 @@ export function CharacterGraphScreen({
             {people.length === 0 ? (
               <EmptyState
                 title="这个位置还没有人物"
-                description={graph.remainingChunks > 0
-                  ? '已读正文还有片段没整理。按下按钮后，继续整理当前进度内的正文。'
-                  : '可以按已读内容生成。留下来的名字都带有已读出处。'}
+                description="回到正文，长按一段，把那句原文记成人物卡片。"
               />
             ) : mode === 'graph' ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.canvasWrap}>
@@ -301,13 +218,55 @@ export function CharacterGraphScreen({
               </View>
             ) : null}
 
-            {selected ? <Profile styles={styles} person={selected} graph={graph} /> : people.length > 0 ? (
-              <Text style={styles.note}>点一个人物，查看目前已经读到的记述和出处。</Text>
+            {selected ? (
+              <Profile
+                styles={styles}
+                person={selected}
+                graph={graph}
+                label={label}
+                otherId={otherId}
+                others={people.filter((person) => person.id !== selected.id)}
+                saving={saving}
+                onLabel={setLabel}
+                onOther={setOtherId}
+                onLink={() => {
+                  if (!otherId || !label.trim() || saving) return;
+                  setSaving(true);
+                  void client.createCharacterLink(bookId, {
+                    fromId: selected.id,
+                    toId: otherId,
+                    label: label.trim(),
+                  }, {
+                    chapterIndex: graph.view?.chapterIndex ?? requested.chapterIndex,
+                    paragraphIndex: graph.view?.paragraphIndex ?? requested.paragraphIndex,
+                  }).then(async (next) => {
+                    if (apply(next) && userId) await storeCharacterGraph(userId, next);
+                    setLabel('');
+                    setMessage('关系已记下。');
+                  }).catch((error: unknown) => {
+                    setMessage(humanError(error, '关系没有记下。'));
+                  }).finally(() => setSaving(false));
+                }}
+                onDelete={() => {
+                  if (saving) return;
+                  setSaving(true);
+                  void client.deleteCharacterCard(bookId, selected.id, {
+                    chapterIndex: requested.chapterIndex,
+                    paragraphIndex: requested.paragraphIndex,
+                  }).then(async (next) => {
+                    if (apply(next) && userId) await storeCharacterGraph(userId, next);
+                    setMessage('人物卡片已删除。');
+                  }).catch((error: unknown) => {
+                    setMessage(humanError(error, '人物卡片没有删除。'));
+                  }).finally(() => setSaving(false));
+                }}
+              />
+            ) : people.length > 0 ? (
+              <Text style={styles.note}>点一个人物，查看划线和关系。</Text>
             ) : null}
           </>
         ) : null}
       </ScrollView>
-      {settingsOpen ? <TranslationSheet onClose={() => { setSettingsOpen(false); void load(++requestSeq.current); }} /> : null}
     </Screen>
   );
 }
@@ -338,7 +297,31 @@ function PersonRow({ person, selected, onPress }: { person: CharacterProfile; se
   );
 }
 
-function Profile({ styles, person, graph }: { styles: ReturnType<typeof createStyles>; person: CharacterProfile; graph: CharacterGraph }) {
+function Profile({
+  styles,
+  person,
+  graph,
+  label,
+  otherId,
+  others,
+  saving,
+  onLabel,
+  onOther,
+  onLink,
+  onDelete,
+}: {
+  styles: ReturnType<typeof createStyles>;
+  person: CharacterProfile;
+  graph: CharacterGraph;
+  label: string;
+  otherId: string | null;
+  others: readonly CharacterProfile[];
+  saving: boolean;
+  onLabel: (value: string) => void;
+  onOther: (id: string) => void;
+  onLink: () => void;
+  onDelete: () => void;
+}) {
   const relations = graph.relations.filter((edge) => edge.fromId === person.id || edge.toId === person.id);
   return (
     <View style={styles.card}>
@@ -347,16 +330,14 @@ function Profile({ styles, person, graph }: { styles: ReturnType<typeof createSt
         <View style={styles.chips}>
           {person.aliases.map((alias) => <Chip key={alias} label={alias} tone="accent" />)}
         </View>
-      ) : <Text style={styles.cardSub}>目前没有其他叫法。</Text>}
+      ) : <Text style={styles.cardSub}>还没有别名。</Text>}
       <Text style={styles.cardSub}>
-        首次出现在{placeLabel(graph.chapters, person.firstChapterIndex, person.firstParagraphIndex)}
+        首次划线在{placeLabel(graph.chapters, person.firstChapterIndex, person.firstParagraphIndex)}
       </Text>
-      {person.summaries.length === 0 ? <Text style={styles.cardSub}>还没有不超前的记述。</Text> : person.summaries.map((summary, index) => (
-        <Text key={`${summary.chapterIndex}-${summary.paragraphIndex}-${index}`} style={styles.body}>{summary.text}</Text>
-      ))}
-      {person.excerpts.length > 0 ? <Text style={styles.cardTitle}>已读出处</Text> : null}
-      {person.excerpts.map((excerpt, index) => (
-        <View key={`${excerpt.chapterIndex}-${excerpt.paragraphIndex}-${index}`} style={styles.excerpt}>
+      {person.note ? <Text style={styles.body}>{person.note}</Text> : <Text style={styles.cardSub}>还没有笔记。</Text>}
+      {person.excerpts.length > 0 ? <Text style={styles.cardTitle}>划线</Text> : null}
+      {person.excerpts.map((excerpt) => (
+        <View key={excerpt.id} style={styles.excerpt}>
           <Text style={styles.cardSub}>{placeLabel(graph.chapters, excerpt.chapterIndex, excerpt.paragraphIndex)}</Text>
           <Text style={styles.body}>{excerpt.text}</Text>
         </View>
@@ -365,15 +346,22 @@ function Profile({ styles, person, graph }: { styles: ReturnType<typeof createSt
       {relations.map((edge) => (
         <View key={edge.id} style={styles.excerpt}>
           <Text style={styles.relationText}>{edge.fromName} · {edge.label} · {edge.toName}</Text>
-          {edge.descriptions.map((item, index) => (
-            <View key={`${item.chapterIndex}-${item.paragraphIndex}-${index}`}>
-              <Text style={styles.cardSub}>{placeLabel(graph.chapters, item.chapterIndex, item.paragraphIndex)}</Text>
-              {item.text ? <Text style={styles.body}>{item.text}</Text> : null}
-              {item.excerpt ? <Text style={styles.body}>{item.excerpt}</Text> : null}
-            </View>
-          ))}
+          {edge.note ? <Text style={styles.body}>{edge.note}</Text> : null}
         </View>
       ))}
+      {others.length > 0 ? (
+        <View style={styles.excerpt}>
+          <Text style={styles.cardTitle}>连一条关系</Text>
+          <Field value={label} onChangeText={onLabel} placeholder="例如：同路、师徒" maxLength={40} />
+          <View style={styles.chips}>
+            {others.map((other) => (
+              <Chip key={other.id} label={other.name} selected={other.id === otherId} onPress={() => onOther(other.id)} />
+            ))}
+          </View>
+          <Button disabled={saving || !label.trim() || !otherId} onPress={onLink}>记下关系</Button>
+        </View>
+      ) : null}
+      <Button variant="ghost" disabled={saving} onPress={onDelete}>删除这张卡片</Button>
     </View>
   );
 }

@@ -39,6 +39,7 @@ export interface ScrollReaderViewProps {
   onToggleChrome: () => void;
   onRequestPrevChapter: () => void;
   onRequestNextChapter: () => void;
+  onMarkParagraph?: (paragraphIndex: number) => void;
 }
 
 export function ScrollReaderView({
@@ -59,6 +60,7 @@ export function ScrollReaderView({
   onToggleChrome,
   onRequestPrevChapter,
   onRequestNextChapter,
+  onMarkParagraph,
 }: ScrollReaderViewProps) {
   const rt = useReaderTheme(prefs.theme);
   const scrollRef = useRef<ScrollView>(null);
@@ -213,6 +215,8 @@ export function ScrollReaderView({
           }}
           onPressIn={handlePressIn}
           onPress={handleBodyPress}
+          onLongPress={() => onMarkParagraph?.(idx)}
+          delayLongPress={350}
           style={{ paddingBottom: prefs.paragraphSpacing }}
         >
           <HighlightedText

@@ -125,17 +125,20 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 
 ## 阅读统计与人物关系
 
-统计只累计客户端上报的前台有效阅读，不从 `reading_progress` 回填历史。人物和关系只在读者明确触发时生成，并且只使用不超过当前查看位置的正文。
+统计只累计客户端上报的前台有效阅读，不从 `reading_progress` 回填历史。人物卡片和关系由读者自己划线记下，服务端不调用模型。查看时只返回不超过当前查看位置的划线和关系。
 
 - `POST /api/reading/sessions` 接收 `{ sessions }`，最多 50 条。返回 `{ acceptedIds, rejectedIds, retryableIds }`。同一用户的 `dedupKey` 冲突视为已接受，不重复累加。别人的书、无法切分、墙钟超过 4 小时或早于 120 天的记录进入 `rejectedIds`。结束时间超前超过 5 分钟的进入 `retryableIds`，留在离线队列里稍后重试。
 - `GET /api/reading/summary?timeZone=` 返回今天、本月、本年和累计的有效秒数、阅读天数、书籍数。没有记录时这些数是 0。
 - `GET /api/reading/calendar?year=&month=&timeZone=` 只返回有阅读秒数的日期，不补造未上报的日子。
 - `GET /api/reading/days/:date?timeZone=` 返回这一天各书的秒数。没有记录时 `books` 为空数组，不返回 404。
 - `GET /api/reading/years/:year?timeZone=` 固定返回 12 个月。书籍按有效秒数排序，响应里最多 40 本；总秒数仍按全年全部书籍合计。
-- `GET /api/books/:id/characters?chapterIndex=&paragraphIndex=` 读取已保存的人物图，不调用模型。`generatedChunks` 在这个接口里是 0。
-- `POST /api/books/:id/characters/extract` 接收 `{ chapterIndex?, paragraphIndex?, refresh? }`，按已读片段调用当前账号的翻译模型配置。
+- `GET /api/books/:id/characters?chapterIndex=&paragraphIndex=` 读取已保存的人物卡片和关系，不调用模型。
+- `POST /api/books/:id/characters` 新建卡片。正文是 `{ name, note?, aliases?, chapterIndex, paragraphIndex, excerpt }`。划线必须是该段原文的连续子串，1 到 200 字。
+- `PATCH /api/books/:id/characters/:cardId` 修改名字、别名或笔记。`DELETE` 同一路径删除卡片。
+- `POST /api/books/:id/characters/:cardId/excerpts` 把另一处划线追加到已有卡片。删掉最后一条划线时，卡片一起删除。
+- `POST /api/books/:id/characters/relations` 在两张当前可见的卡片之间记下关系，位置取查询里的查看边界。`DELETE /api/books/:id/characters/relations/:linkId` 删除这条关系。关系路径注册在 `/:cardId` 之前。
 
-`@folio/api-client` 的 `createFolioClient` 对应方法是 `submitReadingSessions`、`getReadingSummary`、`getReadingCalendar`、`getReadingDay`、`getReadingYear`、`getCharacterGraph`、`extractCharacters`。Android 已使用这个客户端。Web 的 cookie 客户端在 `apps/web/src/lib/api.ts`，按上面的路径自行对接。
+`@folio/api-client` 的 `createFolioClient` 对应方法是 `submitReadingSessions`、`getReadingSummary`、`getReadingCalendar`、`getReadingDay`、`getReadingYear`、`getCharacterGraph`、`createCharacterCard`、`updateCharacterCard`、`deleteCharacterCard`、`addCharacterExcerpt`、`deleteCharacterExcerpt`、`createCharacterLink`、`deleteCharacterLink`。Android 已使用这个客户端。Web 的 cookie 客户端在 `apps/web/src/lib/api.ts`，按上面的路径自行对接。
 
 `ReadingTracker` 和 `browserTimeZone` 从 `@folio/api-client` 导出。时钟提供 `now`、`timeZone` 和 `newId`。阅读器在滚动或翻页时调用 `note(bookId, chapterIndex, paragraphIndex)`，不要用定时器调用 `note`。定时器只调用 `tick`，用来切断超过 45 秒没有活动的片段。页面隐藏或进入后台时调用 `setForeground(false)`，再用 `take(true)` 取出已结束片段。换书、换章或换时区会切断当前片段；只移动段落不会。跨本地午夜，以及有效时间每满 60 秒，都会结束当前片段并用新的 `clientEventId` 继续。不足 1 秒的片段丢弃。
 
@@ -143,13 +146,13 @@ node apps/cli/dist/cli.js source sync "https://example.com/book/123" --tags "连
 
 `localDate` 按该条记录上报时的 `timeZone` 写入，之后不按查询时区重分桶。查询参数里的 `timeZone` 只用来计算“今天”、当前月和当前年，并原样出现在响应里。因此一条按 `Asia/Shanghai` 落在 12 月 18 日的记录，即使用 `UTC` 打开日历，日期仍然是 `2026-12-18`。
 
-打开人物图之前先保存阅读进度。没有进度时 `blocked` 为 `nothing_read`，`view` 为 `null`，`cacheKey` 为 `<bookId>:unread`。查看更早章节时，该章视为整章已读，段落上界是 `2147483647`。查看当前章时，段落不超过已保存的 `paragraphIndex`（没有段落位置时按 0）。`atProgress` 只在查看的章节和段落都等于保存进度时为真。回看响应里的 `chapters` 只包含到查看章为止的标题，不包含后文的章名。`progress` 仍返回读者自己的进度序号，供界面回到当前位置，不能据此列出后文章名。
+打开人物图之前先保存阅读进度。没有进度时 `blocked` 为 `nothing_read`，`view` 为 `null`，`cacheKey` 为 `<bookId>:unread`，写入返回 400 `CHARACTER_NOTHING_READ`。查看更早章节时，该章视为整章已读，段落上界是 `2147483647`。查看当前章时，段落不超过已保存的 `paragraphIndex`（没有段落位置时按 0）。`atProgress` 只在查看的章节和段落都等于保存进度时为真。回看响应里的 `chapters` 只包含到查看章为止的标题，不包含后文的章名。`progress` 仍返回读者自己的进度序号，供界面回到当前位置，不能据此列出后文章名。
 
-已有进度但还没有模型配置时，`GET` 的 `modelConfigured` 为 false，`blocked` 仍是 null，已经生成的结果可以继续看。`blocked` 的枚举保留 `model_missing`，当前 `GET` 不返回这个值。`POST` 在缺少模型配置时返回 409 `CHARACTER_MODEL_MISSING`，没有进度时返回 400 `CHARACTER_NOTHING_READ`，模型失败时返回 502 `CHARACTER_MODEL_FAILED`。别人的书返回 404。一次请求最多整理 3 个片段，每个片段单独请求模型，请求里只有这个片段的段落。`refresh` 只重做包含查看位置的那一个片段，清洗成功之后才替换旧结果。空的合法 JSON 也会记下这个片段，避免反复请求。
+划线位置晚于已保存进度时返回 400 `CHARACTER_NOT_READ`。划线不是该段原文的连续子串，或超过 200 字，返回 400 `CHARACTER_EXCERPT_INVALID`。名字为空、只有标点或超过 40 字时返回 400 `CHARACTER_NAME_INVALID`。关系两端相同、标签不合法，或有一端在当前查看位置还不可见，返回 400 `CHARACTER_LINK_INVALID`。卡片不存在返回 404 `CHARACTER_CARD_NOT_FOUND`。别人的书返回 404。同一张卡片上相同位置的同一句划线再记一次，视为已记下。相同两端、标签和位置的关系也一样。
 
-服务端清洗要求人名、别名和关系两端都出现在所引用的段落里。别名和简介只能使用该段及更早段落中出现过的名字。摘录必须是允许段落的连续子串。关系标签 `同一人` 和 `本名` 只合并身份，不画成边。已保存片段还要同时满足两点才可见：内容哈希仍与当前正文一致，并且片段结束段落不超过查看上界。所以读者继续往后读时，早先较短的片段仍然可见；回看更早位置时，延伸到上界之后的片段会隐藏。
+一张卡片只有至少一条不超过查看上界的划线时才出现。别名和笔记跟着卡片走，由读者自己写。关系只在它记下时的位置不超过上界，并且两端卡片都可见时出现。`同一人` 只是读者写下的关系标签，不会把两张卡片合并。迁移 `0011_character_cards` 会丢掉以前由模型整理的旧表。
 
-Web 入口是侧栏 `/reading`，人物页是 `/books/:id/people`。Android 入口是 `app/reading/index.tsx` 与 `app/characters/[bookId].tsx`。不要新增 `app/book/[id]/characters.tsx`，因为 `app/book/[id].tsx` 已经是文件。两端共用这里的接口和数据。布局、主题、空态、错误、加载和离线提示由各自客户端实现。Android 使用主题色，不要写死颜色。
+Web 入口是侧栏 `/reading`，人物页是 `/books/:id/people`。阅读器里划选同一段原文后弹出卡片。Android 入口是 `app/reading/index.tsx` 与 `app/characters/[bookId].tsx`。不要新增 `app/book/[id]/characters.tsx`，因为 `app/book/[id].tsx` 已经是文件。Android 长按段落，在表单里把原文收成这一段里的连续子串。两端都把划线位置限制在已读进度内；划在更早的句子上时不把进度往回退。两端共用这里的接口和数据。布局、主题、空态、错误、加载和离线提示由各自客户端实现。Android 使用主题色，不要写死颜色。
 
 使用 `pnpm --filter @folio/api-client test` 与 `pnpm --filter @folio/server exec vitest run src/reading src/characters src/translation/model.test.ts` 验证切分、隔离和防剧透。数据库集成测试只走独立的本地测试库。
 

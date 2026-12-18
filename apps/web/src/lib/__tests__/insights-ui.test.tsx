@@ -121,25 +121,26 @@ describe('reading and character screens', () => {
       bookId: BOOK,
       title: '江灯',
       cacheKey: characterCacheKey(BOOK, view),
-      modelConfigured: true,
       blocked: null,
       atProgress: false,
       progress: { chapterIndex: 4, paragraphIndex: 1 },
       view,
       chapters: [{ index: 1, title: '江边' }],
       characters: [{
-        id: '林晚',
+        id: '33333333-3333-4333-8333-333333333333',
         name: '林晚',
         aliases: ['晚娘'],
+        note: '抄书人。',
         firstChapterIndex: 1,
         firstParagraphIndex: 0,
-        summaries: [{ chapterIndex: 1, paragraphIndex: 1, text: '抄书人。' }],
-        excerpts: [{ chapterIndex: 1, paragraphIndex: 1, text: '林晚把灯芯拨亮。' }],
+        excerpts: [{
+          id: '33333333-3333-4333-8333-333333333334',
+          chapterIndex: 1,
+          paragraphIndex: 1,
+          text: '林晚把灯芯拨亮。',
+        }],
       }],
       relations: [],
-      coveredChunks: 1,
-      remainingChunks: 0,
-      generatedChunks: 0,
     };
     const html = renderToStaticMarkup(
       <MemoryRouter>

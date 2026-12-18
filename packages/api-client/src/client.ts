@@ -14,9 +14,12 @@ import type {
   ChapterDetail,
   ChapterListResponse,
   CreateSyncJobInput,
+  AddCharacterExcerptInput,
   CharacterGraph,
   CharacterViewQuery,
-  ExtractCharactersInput,
+  CreateCharacterCardInput,
+  CreateCharacterLinkInput,
+  UpdateCharacterCardInput,
   InBookSearchResponse,
   LoginInput,
   OidcAccount,
@@ -97,7 +100,13 @@ export interface FolioClient {
   getReadingDay(date: string, timeZone: string): Promise<ReadingDay>;
   getReadingYear(year: number, timeZone: string): Promise<ReadingYear>;
   getCharacterGraph(id: string, query?: CharacterViewQuery): Promise<CharacterGraph>;
-  extractCharacters(id: string, input: ExtractCharactersInput): Promise<CharacterGraph>;
+  createCharacterCard(id: string, input: CreateCharacterCardInput, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  updateCharacterCard(id: string, cardId: string, input: UpdateCharacterCardInput, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  deleteCharacterCard(id: string, cardId: string, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  addCharacterExcerpt(id: string, cardId: string, input: AddCharacterExcerptInput, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  deleteCharacterExcerpt(id: string, cardId: string, excerptId: string, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  createCharacterLink(id: string, input: CreateCharacterLinkInput, query?: CharacterViewQuery): Promise<CharacterGraph>;
+  deleteCharacterLink(id: string, linkId: string, query?: CharacterViewQuery): Promise<CharacterGraph>;
   getBookDownloadUrl(id: string): string;
   getAuthHeaders(): Promise<Record<string, string>>;
 
@@ -140,6 +149,17 @@ function buildBookListQuery(query?: Partial<BookListQuery>): Record<string, Quer
   if (query.limit !== undefined) out.limit = query.limit;
   if (query.offset !== undefined) out.offset = query.offset;
   return out;
+}
+
+function characterPath(id: string): string {
+  return `/api/books/${encodeURIComponent(id)}/characters`;
+}
+
+function characterQuery(query?: CharacterViewQuery) {
+  return {
+    chapterIndex: query?.chapterIndex,
+    paragraphIndex: query?.paragraphIndex,
+  };
 }
 
 export function createFolioClient(options: FolioClientOptions): FolioClient {
@@ -377,18 +397,59 @@ export function createFolioClient(options: FolioClientOptions): FolioClient {
     },
 
     getCharacterGraph(id: string, query?: CharacterViewQuery): Promise<CharacterGraph> {
-      return http.request<CharacterGraph>(`/api/books/${encodeURIComponent(id)}/characters`, {
-        query: {
-          chapterIndex: query?.chapterIndex,
-          paragraphIndex: query?.paragraphIndex,
-        },
+      return http.request<CharacterGraph>(characterPath(id), { query: characterQuery(query) });
+    },
+
+    createCharacterCard(id: string, input: CreateCharacterCardInput, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(characterPath(id), {
+        method: 'POST',
+        query: characterQuery(query),
+        body: input,
       });
     },
 
-    extractCharacters(id: string, input: ExtractCharactersInput): Promise<CharacterGraph> {
-      return http.request<CharacterGraph>(`/api/books/${encodeURIComponent(id)}/characters/extract`, {
-        method: 'POST',
+    updateCharacterCard(id: string, cardId: string, input: UpdateCharacterCardInput, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`${characterPath(id)}/${encodeURIComponent(cardId)}`, {
+        method: 'PATCH',
+        query: characterQuery(query),
         body: input,
+      });
+    },
+
+    deleteCharacterCard(id: string, cardId: string, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`${characterPath(id)}/${encodeURIComponent(cardId)}`, {
+        method: 'DELETE',
+        query: characterQuery(query),
+      });
+    },
+
+    addCharacterExcerpt(id: string, cardId: string, input: AddCharacterExcerptInput, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`${characterPath(id)}/${encodeURIComponent(cardId)}/excerpts`, {
+        method: 'POST',
+        query: characterQuery(query),
+        body: input,
+      });
+    },
+
+    deleteCharacterExcerpt(id: string, cardId: string, excerptId: string, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(
+        `${characterPath(id)}/${encodeURIComponent(cardId)}/excerpts/${encodeURIComponent(excerptId)}`,
+        { method: 'DELETE', query: characterQuery(query) },
+      );
+    },
+
+    createCharacterLink(id: string, input: CreateCharacterLinkInput, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`${characterPath(id)}/relations`, {
+        method: 'POST',
+        query: characterQuery(query),
+        body: input,
+      });
+    },
+
+    deleteCharacterLink(id: string, linkId: string, query?: CharacterViewQuery): Promise<CharacterGraph> {
+      return http.request<CharacterGraph>(`${characterPath(id)}/relations/${encodeURIComponent(linkId)}`, {
+        method: 'DELETE',
+        query: characterQuery(query),
       });
     },
 

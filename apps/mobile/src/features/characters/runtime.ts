@@ -9,7 +9,7 @@ import {
   recallGraph,
   rememberGraph,
 } from './cache.js';
-import { generateFromReadPosition, loadCharacterGraph } from './generate.js';
+import { loadCharacterGraph } from './load.js';
 
 async function readFile(userId: string) {
   return parseCharacterCache(await AsyncStorage.getItem(characterStoreKey(userId)));
@@ -43,16 +43,4 @@ export function readCharacterCeiling(userId: string, bookId: string): Promise<Te
 
 export function fetchCharacterGraph(bookId: string, requested: TextPosition) {
   return loadCharacterGraph(client, bookId, requested);
-}
-
-export function generateCharacterGraph(options: {
-  bookId: string;
-  requested: TextPosition;
-  userTriggered: boolean;
-  modelConfigured?: boolean;
-  refresh?: boolean;
-  shouldContinue?: () => boolean;
-  onProgress?: (graph: CharacterGraph) => void;
-}) {
-  return generateFromReadPosition({ ...options, client });
 }

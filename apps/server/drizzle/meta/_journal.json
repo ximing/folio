@@ -78,6 +78,13 @@
       "when": 1797582780858,
       "tag": "0010_reading_stats_and_characters",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0011_character_cards",
+      "breakpoints": true
     }
   ]
 }

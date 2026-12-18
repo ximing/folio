@@ -57,37 +57,27 @@ export function graphIsSafe(graph: CharacterGraph, requested: TextPosition): boo
   return true;
 }
 
-function mentions(parts: readonly string[], alias: string): boolean {
-  const needle = alias.trim();
-  return needle.length > 0 && parts.some((part) => part.includes(needle));
-}
-
 function scrubCharacter(character: CharacterProfile, ceiling: TextPosition): CharacterProfile | null {
-  const introduced = {
-    chapterIndex: character.firstChapterIndex,
-    paragraphIndex: character.firstParagraphIndex,
-  };
-  if (!positionAtMost(introduced, ceiling)) return null;
-  const summaries = character.summaries.filter((item) => positionAtMost(item, ceiling));
-  const excerpts = character.excerpts.filter((item) => positionAtMost(item, ceiling));
-  const corpus = [character.name, ...summaries.map((item) => item.text), ...excerpts.map((item) => item.text)];
+  const excerpts = character.excerpts.filter((item) => positionAtMost(item, ceiling)).slice().sort((a, b) => {
+    if (a.chapterIndex !== b.chapterIndex) return a.chapterIndex - b.chapterIndex;
+    return a.paragraphIndex - b.paragraphIndex;
+  });
+  const first = excerpts[0];
+  if (!first || !positionAtMost(first, ceiling)) return null;
   return {
     ...character,
-    aliases: character.aliases.filter((alias) => mentions(corpus, alias)),
-    summaries,
+    firstChapterIndex: first.chapterIndex,
+    firstParagraphIndex: first.paragraphIndex,
     excerpts,
   };
 }
 
 function scrubEdge(edge: CharacterEdge, ceiling: TextPosition, names: Map<string, string>): CharacterEdge | null {
-  if (!names.has(edge.fromId) || !names.has(edge.toId)) return null;
-  const descriptions = edge.descriptions.filter((item) => positionAtMost(item, ceiling));
-  if (descriptions.length === 0) return null;
+  if (!positionAtMost(edge, ceiling) || !names.has(edge.fromId) || !names.has(edge.toId)) return null;
   return {
     ...edge,
     fromName: names.get(edge.fromId) ?? edge.fromName,
     toName: names.get(edge.toId) ?? edge.toName,
-    descriptions,
   };
 }
 

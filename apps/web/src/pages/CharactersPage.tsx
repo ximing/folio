@@ -1,4 +1,3 @@
-import { Button } from '../components/controls.js';
 import { CharacterGraphView, boundaryCopy } from '../components/CharacterGraphView.js';
 import { AppShell } from '../components/AppShell.js';
 import type { CharacterGraph } from '@folio/dto';
@@ -6,12 +5,11 @@ import { AlertCircle, ArrowLeft, Loader2, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, api } from '../lib/api.js';
+import type { CreateCharacterLinkInput, UpdateCharacterCardInput } from '@folio/dto';
 import {
   characterQueryFromParams,
-  extractInput,
   graphWithinCeiling,
   isNetworkFailure,
-  isServiceOutage,
   loadCharacterGraph,
   saveCharacterGraph,
 } from '../lib/character-view.js';
@@ -36,7 +34,7 @@ export function CharactersPage() {
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [generating, setGenerating] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const store = useMemo(storeForBrowser, []);
   const userId = user?.id ?? null;
@@ -106,31 +104,37 @@ export function CharactersPage() {
     };
   }, [accept, id, query, store, user]);
 
-  const generate = async (refresh: boolean) => {
+  const change = async (work: () => Promise<CharacterGraph>, done: string) => {
     const ownerId = userIdRef.current;
-    if (!id || !ownerId || generating) return;
-    setGenerating(true);
+    if (!id || !ownerId || busy) return;
+    setBusy(true);
     setNotice(null);
     setError(null);
     try {
-      const next = await api.extractCharacters(id, extractInput(query, refresh));
+      const next = await work();
       if (userIdRef.current !== ownerId) return;
-      if (accept(next)) {
-        setNotice(next.generatedChunks > 0
-          ? `这次整理了 ${next.generatedChunks} 段已读内容。`
-          : '当前进度没有新的片段需要整理。');
-      }
+      if (accept(next)) setNotice(done);
     } catch (err) {
-      const network = isServiceOutage(err);
+      const network = isNetworkFailure(err) || (err instanceof ApiError && err.status >= 500);
       setOffline(network);
-      setError(err instanceof ApiError ? err.message : '人物整理失败。');
+      setError(err instanceof ApiError ? err.message : '人物卡片没有保存。');
     } finally {
-      setGenerating(false);
+      setBusy(false);
     }
   };
 
+  const saveCard = (cardId: string, input: UpdateCharacterCardInput) =>
+    change(() => api.updateCharacterCard(id, cardId, input, query), '人物卡片已保存。');
+  const removeCard = (cardId: string) =>
+    change(() => api.deleteCharacterCard(id, cardId, query), '人物卡片已删除。');
+  const removeExcerpt = (cardId: string, excerptId: string) =>
+    change(() => api.deleteCharacterExcerpt(id, cardId, excerptId, query), '这句划线已去掉。');
+  const addRelation = (input: CreateCharacterLinkInput) =>
+    change(() => api.createCharacterLink(id, input, query), '关系已记下。');
+  const removeRelation = (linkId: string) =>
+    change(() => api.deleteCharacterLink(id, linkId, query), '关系已去掉。');
+
   const blocked = graph?.blocked ?? null;
-  const canGenerate = Boolean(graph && !blocked && graph.modelConfigured);
   const title = graph?.title || '人物关系';
 
   return (
@@ -144,7 +148,7 @@ export function CharactersPage() {
               </Link>
               <h1 className="page-title" style={{ marginTop: 12 }}>{title}</h1>
               <p className="insights-note">
-                人物和关系只从你已经读到的位置生成。需要先在设置里保存翻译模型，再由你点击开始。页面不会自动调用模型，也不会把后面的章节送出去。
+                在正文里划选一句，记成人物卡片。关系由你自己连接。回看更早的章节时，晚于那个位置的划线会藏起来。
               </p>
             </div>
             <Users size={28} color="var(--accent)" />
@@ -174,37 +178,22 @@ export function CharactersPage() {
             <>
               <section className="card card-body">
                 <p className="insights-note" style={{ marginTop: 0 }}>{boundaryCopy(graph)}</p>
-                <p className="insights-note">
-                  已整理 {graph.coveredChunks} 段，还剩 {graph.remainingChunks} 段已读内容。
-                  {graph.modelConfigured ? '将使用你已保存的翻译模型。' : '还没有可用的翻译模型。'}
-                </p>
-                <div className="insights-actions">
-                  {blocked === 'nothing_read' && <span>请先开始阅读。读过的位置会被记下来，然后才能整理人物。</span>}
-                  {!graph.modelConfigured && (
-                    <Link to="/settings?section=translation" className="btn btn-secondary">去配置翻译模型</Link>
-                  )}
-                  {canGenerate && graph.remainingChunks > 0 && (
-                    <Button type="button" className="btn btn-primary" disabled={generating} onClick={() => void generate(false)}>
-                      {generating ? <Loader2 size={15} className="spinner" /> : null}
-                      从已读内容生成
-                    </Button>
-                  )}
-                  {canGenerate && graph.coveredChunks > 0 && (
-                    <Button type="button" className="btn btn-secondary" disabled={generating} onClick={() => void generate(true)}>
-                      重新整理正在看的片段
-                    </Button>
-                  )}
-                  {canGenerate && graph.remainingChunks === 0 && graph.coveredChunks === 0 && (
-                    <span>当前进度没有可整理的正文。</span>
-                  )}
-                </div>
+                {blocked === 'nothing_read' && <span>请先开始阅读。读过一句之后，才能把那句划成人物。</span>}
               </section>
               {graph.characters.length > 0 ? (
-                <CharacterGraphView graph={graph} />
+                <CharacterGraphView
+                  graph={graph}
+                  busy={busy}
+                  onSaveCard={saveCard}
+                  onDeleteCard={removeCard}
+                  onDeleteExcerpt={removeExcerpt}
+                  onCreateRelation={addRelation}
+                  onDeleteRelation={removeRelation}
+                />
               ) : blocked !== 'nothing_read' && (
                 <div className="empty-state">
-                  <div className="empty-state-title">这个进度还没有人物档案</div>
-                  <p>生成之后，这里会列出已经读到的人物、关系和出处。</p>
+                  <div className="empty-state-title">这个进度还没有人物卡片</div>
+                  <p>回到正文，划选一句，记成人物。</p>
                 </div>
               )}
             </>

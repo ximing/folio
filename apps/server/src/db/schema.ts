@@ -450,8 +450,8 @@ export const readingSessions = pgTable(
 
 export type ReadingSessionRow = typeof readingSessions.$inferSelect;
 
-export const characterExtracts = pgTable(
-  'character_extracts',
+export const characterCards = pgTable(
+  'character_cards',
   {
     id: uuid('id').defaultRandom().primaryKey(),
     userId: uuid('user_id')
@@ -460,49 +460,45 @@ export const characterExtracts = pgTable(
     bookId: uuid('book_id')
       .notNull()
       .references(() => books.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 40 }).notNull(),
+    aliases: jsonb('aliases').$type<string[]>().notNull().default([]),
+    note: text('note').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('character_cards_user_book_idx').on(t.userId, t.bookId),
+  ],
+);
+
+export type CharacterCardRow = typeof characterCards.$inferSelect;
+
+export const characterExcerpts = pgTable(
+  'character_excerpts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    cardId: uuid('card_id')
+      .notNull()
+      .references(() => characterCards.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
     chapterIndex: integer('chapter_index').notNull(),
-    paragraphStart: integer('paragraph_start').notNull(),
-    paragraphEnd: integer('paragraph_end').notNull(),
-    contentSha256: varchar('content_sha256', { length: 64 }).notNull(),
+    paragraphIndex: integer('paragraph_index').notNull(),
+    text: varchar('text', { length: 200 }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex('character_extracts_span_uidx').on(
-      t.userId,
-      t.bookId,
+    uniqueIndex('character_excerpts_card_quote_uidx').on(
+      t.cardId,
       t.chapterIndex,
-      t.paragraphStart,
-      t.paragraphEnd,
-      t.contentSha256,
+      t.paragraphIndex,
+      t.text,
     ),
-    index('character_extracts_user_book_idx').on(t.userId, t.bookId, t.chapterIndex),
-  ],
-);
-
-export type CharacterExtractRow = typeof characterExtracts.$inferSelect;
-
-export const characterMentions = pgTable(
-  'character_mentions',
-  {
-    id: uuid('id').defaultRandom().primaryKey(),
-    extractId: uuid('extract_id')
-      .notNull()
-      .references(() => characterExtracts.id, { onDelete: 'cascade' }),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    bookId: uuid('book_id')
-      .notNull()
-      .references(() => books.id, { onDelete: 'cascade' }),
-    chapterIndex: integer('chapter_index').notNull(),
-    paragraphIndex: integer('paragraph_index').notNull(),
-    name: varchar('name', { length: 40 }).notNull(),
-    aliases: jsonb('aliases').$type<string[]>().notNull().default([]),
-    summary: text('summary').notNull().default(''),
-    excerpts: jsonb('excerpts').$type<{ paragraphIndex: number; text: string }[]>().notNull().default([]),
-  },
-  (t) => [
-    index('character_mentions_user_book_pos_idx').on(
+    index('character_excerpts_user_book_pos_idx').on(
       t.userId,
       t.bookId,
       t.chapterIndex,
@@ -511,37 +507,33 @@ export const characterMentions = pgTable(
   ],
 );
 
-export type CharacterMentionRow = typeof characterMentions.$inferSelect;
+export type CharacterExcerptRow = typeof characterExcerpts.$inferSelect;
 
-export const characterRelations = pgTable(
-  'character_relations',
+export const characterLinks = pgTable(
+  'character_links',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    extractId: uuid('extract_id')
-      .notNull()
-      .references(() => characterExtracts.id, { onDelete: 'cascade' }),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     bookId: uuid('book_id')
       .notNull()
       .references(() => books.id, { onDelete: 'cascade' }),
-    chapterIndex: integer('chapter_index').notNull(),
-    paragraphIndex: integer('paragraph_index').notNull(),
-    fromName: varchar('from_name', { length: 40 }).notNull(),
-    toName: varchar('to_name', { length: 40 }).notNull(),
+    fromCardId: uuid('from_card_id')
+      .notNull()
+      .references(() => characterCards.id, { onDelete: 'cascade' }),
+    toCardId: uuid('to_card_id')
+      .notNull()
+      .references(() => characterCards.id, { onDelete: 'cascade' }),
     label: varchar('label', { length: 40 }).notNull(),
-    description: text('description').notNull().default(''),
-    excerpt: text('excerpt').notNull().default(''),
+    note: text('note').notNull().default(''),
+    chapterIndex: integer('chapter_index').notNull(),
+    paragraphIndex: integer('paragraph_index').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index('character_relations_user_book_pos_idx').on(
-      t.userId,
-      t.bookId,
-      t.chapterIndex,
-      t.paragraphIndex,
-    ),
+    index('character_links_user_book_idx').on(t.userId, t.bookId),
   ],
 );
 
-export type CharacterRelationRow = typeof characterRelations.$inferSelect;
+export type CharacterLinkRow = typeof characterLinks.$inferSelect;

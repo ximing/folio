@@ -15,13 +15,13 @@ interface Props {
 // Large chapters can contain thousands of interactive word targets. Mount only
 // the newly translated ones as each batch arrives.
 const Passage = memo(function Passage({
-  para, query, translated, mode, target, failed,
-}: Omit<Props, 'paragraphs' | 'lines'> & { para: string; translated?: string | null }) {
+  para, query, translated, mode, target, failed, index,
+}: Omit<Props, 'paragraphs' | 'lines'> & { para: string; translated?: string | null; index: number }) {
   const showOriginal = mode !== 'translated' || (!translated && failed);
   const match = query && para.toLowerCase().includes(query.toLowerCase());
   const rendered = translated && target === 'en' ? wordText(translated) : translated;
   return (
-    <p className={match ? 'matched-paragraph' : undefined}>
+    <p className={match ? 'matched-paragraph' : undefined} data-paragraph={index}>
       {showOriginal && wordText(para, match ? query : '')}
       {translated && (
         <span className="translated-text" lang={target}>
@@ -59,6 +59,7 @@ export class ReadingParagraphs extends Component<Props> {
       <div ref={this.body} className="reading-paragraphs" data-mode={mode}>
         {paragraphs.map((para, index) => (
           <Passage key={index} para={para} query={query} mode={mode} failed={failed} target={target}
+            index={index}
             translated={mode === 'original' ? undefined : lines?.[index]} />
         ))}
       </div>

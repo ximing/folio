@@ -2,17 +2,16 @@ import {
   acknowledgeReadingQueue,
   calendarCells,
   cachedGraphMatches,
-  chunkReadText,
   formatActiveDuration,
   mergeReadingQueue,
   nextLocalMidnight,
   panelStatus,
-  projectCharacters,
   splitReadingSpan,
+  visibleCharacterNotebook,
   zonedParts,
   zonedTimeToUtc,
-  type RawCharacterMention,
-  type RawCharacterRelation,
+  type NotebookCard,
+  type NotebookLink,
   type ReadingSessionInput,
 } from '@folio/dto';
 import { describe, expect, it } from 'vitest';
@@ -222,57 +221,51 @@ describe('ReadingTracker', () => {
   });
 });
 
-describe('character projection', () => {
-  const mentions: RawCharacterMention[] = [
+describe('character notebook', () => {
+  const cards: NotebookCard[] = [
     {
-      chapterIndex: 0, paragraphIndex: 0, name: '林夏', aliases: ['阿宁'], summary: '早', excerpts: [
-        { paragraphIndex: 0, text: '林夏走进雨里。' },
-      ],
+      id: 'lin',
+      name: '林夏',
+      aliases: ['阿宁'],
+      note: '雨里',
+      excerpts: [{ id: 'e1', chapterIndex: 0, paragraphIndex: 0, text: '林夏走进雨里。' }],
     },
     {
-      chapterIndex: 0, paragraphIndex: 1, name: '周晚', aliases: [], summary: '同路', excerpts: [
-        { paragraphIndex: 1, text: '周晚撑着伞。' },
-      ],
+      id: 'zhou',
+      name: '周晚',
+      aliases: [],
+      note: '',
+      excerpts: [{ id: 'e2', chapterIndex: 0, paragraphIndex: 1, text: '周晚撑着伞。' }],
     },
     {
-      chapterIndex: 1, paragraphIndex: 0, name: '陈锋', aliases: [], summary: '后文', excerpts: [
-        { paragraphIndex: 0, text: '陈锋说出了真名。' },
-      ],
+      id: 'chen',
+      name: '陈锋',
+      aliases: [],
+      note: '后文',
+      excerpts: [{ id: 'e3', chapterIndex: 1, paragraphIndex: 0, text: '陈锋说出了真名。' }],
     },
   ];
-  const relations: RawCharacterRelation[] = [
+  const links: NotebookLink[] = [
     {
-      chapterIndex: 0, paragraphIndex: 1, fromName: '林夏', toName: '阿宁', label: '同一人',
-      description: '', excerpt: '',
+      id: 'friends', fromId: 'lin', toId: 'zhou', label: '朋友', note: '同伞',
+      chapterIndex: 0, paragraphIndex: 1,
     },
     {
-      chapterIndex: 0, paragraphIndex: 1, fromName: '林夏', toName: '周晚', label: '朋友',
-      description: '同伞', excerpt: '伞',
-    },
-    {
-      chapterIndex: 1, paragraphIndex: 0, fromName: '陈锋', toName: '林夏', label: '对手',
-      description: '后文', excerpt: '后文',
+      id: 'later', fromId: 'chen', toId: 'lin', label: '对手', note: '后文',
+      chapterIndex: 1, paragraphIndex: 0,
     },
   ];
 
-  it('hides later chapters and merges identity labels without drawing them', () => {
-    const early = projectCharacters(mentions, relations, { chapterIndex: 0, paragraphIndex: 1 });
-    expect(early.characters.map((character) => character.name)).toEqual(['林夏', '周晚']);
+  it('hides cards and links past the ceiling', () => {
+    const early = visibleCharacterNotebook(cards, links, { chapterIndex: 0, paragraphIndex: 0 });
+    expect(early.characters.map((character) => character.name)).toEqual(['林夏']);
     expect(early.characters[0]?.aliases).toContain('阿宁');
-    expect(early.relations.map((relation) => relation.label)).toEqual(['朋友']);
-    expect(JSON.stringify(early)).not.toContain('陈锋');
+    expect(early.relations).toEqual([]);
+    const met = visibleCharacterNotebook(cards, links, { chapterIndex: 0, paragraphIndex: 1 });
+    expect(met.characters.map((character) => character.name)).toEqual(['林夏', '周晚']);
+    expect(met.relations.map((relation) => relation.label)).toEqual(['朋友']);
+    expect(JSON.stringify(met)).not.toContain('陈锋');
     expect(cachedGraphMatches({ cacheKey: 'book:0:1:part' }, 'book:1:0:part')).toBeNull();
     expect(cachedGraphMatches({ cacheKey: 'book:0:1:part' }, 'book:0:1:part')?.cacheKey).toBe('book:0:1:part');
-  });
-
-  it('omits unread chapters and paragraphs past the ceiling', () => {
-    const chunks = chunkReadText([
-      { chapterIndex: 0, paragraphs: ['甲', '乙', '丙'] },
-      { chapterIndex: 1, paragraphs: ['后文章节'] },
-    ], { chapterIndex: 0, paragraphIndex: 1 });
-    expect(chunks.every((chunk) => chunk.chapterIndex === 0)).toBe(true);
-    expect(chunks.at(-1)?.paragraphEnd).toBeLessThanOrEqual(1);
-    expect(JSON.stringify(chunks)).not.toContain('后文章节');
-    expect(JSON.stringify(chunks)).not.toContain('丙');
   });
 });

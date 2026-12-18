@@ -404,7 +404,12 @@ describe('@folio/api-client', () => {
     await client.getReadingDay('2026-12-18', 'Asia/Shanghai');
     await client.getReadingYear(2026, 'Asia/Shanghai');
     await client.getCharacterGraph(bookId, { chapterIndex: 1, paragraphIndex: 2 });
-    await client.extractCharacters(bookId, { chapterIndex: 1, paragraphIndex: 2, refresh: true });
+    await client.createCharacterCard(bookId, {
+      name: '林夏',
+      chapterIndex: 1,
+      paragraphIndex: 2,
+      excerpt: '林夏走进雨里。',
+    }, { chapterIndex: 1, paragraphIndex: 2 });
     expect(seen.map((call) => `${call.method} ${call.url.replace('https://folio.example.com', '')}`)).toEqual([
       'POST /api/reading/sessions',
       'GET /api/reading/summary?timeZone=Asia%2FShanghai',
@@ -412,9 +417,14 @@ describe('@folio/api-client', () => {
       'GET /api/reading/days/2026-12-18?timeZone=Asia%2FShanghai',
       'GET /api/reading/years/2026?timeZone=Asia%2FShanghai',
       'GET /api/books/11111111-1111-4111-8111-111111111111/characters?chapterIndex=1&paragraphIndex=2',
-      'POST /api/books/11111111-1111-4111-8111-111111111111/characters/extract',
+      'POST /api/books/11111111-1111-4111-8111-111111111111/characters?chapterIndex=1&paragraphIndex=2',
     ]);
     expect(seen[0]?.body).toMatchObject({ sessions: [{ clientEventId: '22222222-2222-4222-8222-222222222222' }] });
-    expect(seen[6]?.body).toEqual({ chapterIndex: 1, paragraphIndex: 2, refresh: true });
+    expect(seen[6]?.body).toEqual({
+      name: '林夏',
+      chapterIndex: 1,
+      paragraphIndex: 2,
+      excerpt: '林夏走进雨里。',
+    });
   });
 });
