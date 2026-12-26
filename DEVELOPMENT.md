@@ -11,6 +11,7 @@ Folio 使用 pnpm 管理 TypeScript monorepo。服务端提供 REST API，生产
 | [apps/server](apps/server) | Fastify 5、Drizzle ORM、PostgreSQL，提供 API 和独立 [worker](apps/server/src/worker.ts) |
 | [apps/web](apps/web) | Vite、React 19、React Router 7，提供桌面书架和阅读器 |
 | [apps/mobile](apps/mobile) | Expo 54、React Native 0.81、Expo Router 6，提供 Android 阅读器和整本离线缓存 |
+| [apps/harmony](apps/harmony/README.md) | ArkTS、ArkUI 原生鸿蒙阅读器，支持手机、平板和折叠屏 |
 | [apps/cli](apps/cli) | 上传 TXT、管理书库、搜索书源和跟踪同步任务 |
 | [packages/dto](packages/dto) | 各端共享的 Zod 校验规则和 TypeScript 类型 |
 | [packages/api-client](packages/api-client) | HTTP 客户端、身份认证和令牌刷新 |
@@ -82,6 +83,10 @@ pnpm --filter @folio/mobile android
 登录页可切换服务器地址。真机调试时填写设备能访问的服务地址。`pnpm build` 对移动端执行类型检查，生成 APK 使用 [Android 发布工作流](.github/workflows/android-release.yml)。
 
 发布 GitHub Release 会触发正式构建。工作流生成 `arm64-v8a` 安装包 `folio-release.apk` 和校验文件 `SHA256SUMS.txt`。正式签名材料仅通过受保护的环境配置提供。覆盖升级需要与已安装版本使用同一签名。
+
+## 鸿蒙原生客户端
+
+DevEco Studio 工程位于 [apps/harmony](apps/harmony/README.md)，独立于 pnpm 和 Android 构建。可在仓库根运行 `bash apps/harmony/scripts/build.sh` 构建未签名 HAP，用 `node --test apps/harmony/tests/*.test.mjs` 检查数据层、窗口布局、分页、翻译和离线词典。签名、模拟缩放与真机验收见工程说明。
 
 ## 命令行工具
 

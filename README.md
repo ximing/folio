@@ -1,8 +1,8 @@
 # Folio
 
-Folio 是一座可以自己搭建的私人小说书库。在电脑上整理 TXT、追连载，换到 Android 手机上接着读。出门前把整本书存到手机里，没网也能翻章节、查人名。
+Folio 是一座可以自己搭建的私人小说书库。在电脑上整理 TXT、追连载，换到 Android 或鸿蒙设备上接着读。出门前把整本书存到手机里，没网也能翻章节、查人名。
 
-[打开网页版](https://folio.aimo.plus) · [下载 Android 版（ARM64）](https://github.com/ximing/folio/releases/latest/download/folio-release.apk) · [查看更新记录](https://github.com/ximing/folio/releases) · [开发者文档](DEVELOPMENT.md)
+[打开网页版](https://folio.aimo.plus) · [下载 Android 版（ARM64）](https://github.com/ximing/folio/releases/latest/download/folio-release.apk) · [鸿蒙版工程](apps/harmony/README.md) · [查看更新记录](https://github.com/ximing/folio/releases) · [开发者文档](DEVELOPMENT.md)
 
 ![网页版书架，顶部可以接着上次的进度阅读，下方按连载状态和分类筛选藏书](docs/images/web-shelf.png)
 
@@ -71,6 +71,17 @@ Folio 是一座可以自己搭建的私人小说书库。在电脑上整理 TXT�
 - **离线读书**　在书架长按封面，进入详情页，点「离线缓存整本」。看到「已离线」后，断网也能阅读和搜索全书。
 - **调整翻页方式**　在「阅读排版」里切换上下滚动或左右翻页，也可以单独调节段间距、页边距和屏幕常亮。
 - **管理手机空间**　在「设置」中清理离线缓存，服务器上的书仍会保留。
+
+## 在鸿蒙手机、平板和折叠屏上读
+
+[鸿蒙原生版](apps/harmony/README.md)与网页版和 Android 共用书架和阅读进度。小屏上点封面阅读，点书名查看详情。展开折叠屏后，空间足够时可同时查看目录和正文。收起时会按原文段落恢复位置。
+
+<p>
+  <img src="apps/harmony/preview/phone.jpg" width="29%" alt="鸿蒙手机版书架">
+  <img src="apps/harmony/preview/reader.jpg" width="68%" alt="折叠屏展开后显示目录与正文">
+</p>
+
+*截图使用示例数据。当前提供源码与[构建和签名说明](apps/harmony/README.md#构建)。*
 
 ## 追连载，补缺章
 

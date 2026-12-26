@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import { gunzipSync } from 'node:zlib'
+import test from 'node:test'
+
+const source = ['Library', 'Word'].map(name =>
+  readFileSync(new URL('../entry/src/main/ets/components/' + name + '.ets', import.meta.url), 'utf8')
+    .replace(/^import .*$/gm, '')).join('\n')
+const { callbackCode, columns, englishKey, lookup, percent, ShelfFilter, splitWidth } =
+  await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'))
+
+test('small phone, fold and large split layouts leave room for the shelf and fit whole tiles', () => {
+  for (const vp of [280, 320, 360, 390, 560, 679, 680, 740, 820, 960, 1280, 1600, 820, 320]) {
+    const detail = splitWidth(vp)
+    assert.ok(vp < 680 ? !detail : detail >= 308 && detail <= 440)
+    const left = vp - detail
+    const count = columns(left)
+    const tile = Math.floor((left - 20) / count)
+    assert.ok(count >= 2 && count <= 8)
+    assert.ok(tile >= 106 && tile * count <= left - 20)
+  }
+})
+
+test('offline filtering, search escaping, paging and draft isolation', () => {
+  const filter = new ShelfFilter()
+  filter.q = '星 & 光'
+  filter.category = '未分类'
+  const draft = filter.copy()
+  draft.category = 'uncategorized'
+  draft.status = 'ongoing'
+  draft.missing = true
+  draft.tag = 'a+b'
+  assert.equal(filter.category, '未分类')
+  const params = new URL('https://folio.example' + draft.path(2)).searchParams
+  assert.equal(params.get('q'), filter.q)
+  assert.equal(params.get('tag'), 'a+b')
+  assert.equal(params.get('offset'), '48')
+  assert.equal(params.get('sort'), 'last_read_desc')
+  assert.equal(params.get('hasMissingChapters'), 'true')
+  const item = { title: '星 & 光', tags: ['a+b'], category: null, serialStatus: 'ongoing', missingChapterCount: 1 }
+  assert.deepEqual(draft.local([item, { ...item, missingChapterCount: 0 }, { ...item, category: '其他' }]), [item])
+  assert.equal(percent({chapterCount: 12, readingProgress: {chapterIndex: 4, scrollRatio: 0.2}}), 35)
+  assert.equal(percent({chapterCount: 0}), 0)
+})
+
+test('only a single Folio exchange code is accepted on the mobile callback', () => {
+  const prefix = 'folio://auth/callback?'
+  const code = 'Aa-Z_0'.repeat(7)
+  const url = prefix + 'code=' + code
+  assert.equal(callbackCode(url), code)
+  for (const uri of [url + '&code=duplicate', prefix + 'oidc_error=denied', prefix + 'code=bad',
+    url.replace('auth', 'other'), url.replace('folio:', 'https:'), url + '#fragment']) {
+    assert.equal(callbackCode(uri), '')
+  }
+})
+
+test('bundled ECDICT supports normalized words and irregular lemmas', () => {
+  const gz = readFileSync(new URL('../../../packages/api-client/dictionary/ecdict.tsv.gz', import.meta.url))
+  const shards = Object.groupBy(gunzipSync(gz).toString('utf8').split('\n'), row => row[0])
+  assert.equal(Object.keys(shards).length, 26)
+  assert.equal(lookup(shards.w, englishKey('Went')).base, 'go')
+  assert.match(lookup(shards.g, 'go').meaning, /去/)
+  assert.equal(lookup(shards.c, 'children').base, 'child')
+  assert.match(lookup(shards.i, englishKey('I’m')).meaning, /我是/)
+  assert.match(lookup(shards.w, englishKey('well‑known')).meaning, /众所周知/)
+  assert.equal(englishKey('../bad'), '')
+  assert.equal(lookup(shards.z, 'zzzzzz'), null)
+})

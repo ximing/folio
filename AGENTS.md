@@ -8,6 +8,7 @@ Folio 是多用户私有小说书库、在线阅读器、CLI 上传与书源同�
 - `apps/web` — Vite、React 19、React Router 7（开发端口 `5197`，代理 `/api` 与 `/health` 到 `:3026`）。
 - `apps/cli` — `folio` CLI（`commander`），支持上传 TXT、管理书库与触发/监听书源同步。
 - `apps/mobile` — Expo 54 + React Native 0.81 + Expo Router 6 Android 阅读器（`@folio/mobile`，包名 `plus.aimo.folio`），支持双模式阅读（上下滚动/左右分页）、整本离线缓存、OIDC/PAT/邮箱登录与 `apk-updater` 应用内自更新。
+- `apps/harmony` — 原生 ArkTS、ArkUI 阅读器（`plus.aimo.folio`），适配手机、平板和折叠屏。独立 DevEco 工程，接口与 DTO 及 api-client 保持一致。测试和构建见 [鸿蒙开发说明](apps/harmony/README.md)。
 - `packages/dto` — 跨端 Zod 契约与类型（`@folio/dto`）。
 - `packages/api-client` — 跨端 HTTP 客户端（`@folio/api-client`，支持 Bearer/Cookie、401 自动 refresh 去重与全量业务接口）。
 - `packages/source-engine` — 书源规则解析与抓取引擎（`@folio/source-engine`），运行时只从 `DATA_DIR/sources/*.json` 加载部署者的私有规则。公开仓库与镜像禁止包含真实书源，测试使用虚构站点。

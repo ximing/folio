@@ -17,3 +17,6 @@ deploy
 # Private source rules belong on the data volume only.
 **/sources/*.json
 **/sources/**/*.json
+
+# The native client and local DevEco files do not belong in the server image.
+apps/harmony

@@ -1,0 +1,44 @@
+{
+  "color": [
+    {
+      "name": "canvas",
+      "value": "#14201f"
+    },
+    {
+      "name": "card",
+      "value": "#1c2a28"
+    },
+    {
+      "name": "ink",
+      "value": "#e0ebe5"
+    },
+    {
+      "name": "muted",
+      "value": "#adc2b7"
+    },
+    {
+      "name": "accent",
+      "value": "#8acdb1"
+    },
+    {
+      "name": "soft",
+      "value": "#234037"
+    },
+    {
+      "name": "line",
+      "value": "#354b45"
+    },
+    {
+      "name": "danger",
+      "value": "#ff9890"
+    },
+    {
+      "name": "on_accent",
+      "value": "#14201f"
+    },
+    {
+      "name": "wash",
+      "value": "#203b33"
+    }
+  ]
+}
