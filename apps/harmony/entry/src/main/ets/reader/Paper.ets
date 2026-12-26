@@ -6,12 +6,13 @@ export interface Paper {
   line: string
   soft: string
   accent: string
+  highlight: string
 }
 
 export const papers: Paper[] = [
-  { name: '纸白', bg: '#FFFFFF', ink: '#203630', muted: '#586C65', line: '#DCE4DD', soft: '#E3EFE8', accent: '#196550' },
-  { name: '暖纸', bg: '#F4ECD8', ink: '#382C1E', muted: '#76644F', line: '#DDD0B5', soft: '#E5D4B6', accent: '#196550' },
-  { name: '夜读', bg: '#1C2A28', ink: '#D8E2DB', muted: '#A6BAB0', line: '#354B45', soft: '#234037', accent: '#8ACDB1' }
+  { name: '纸白', bg: '#FFFFFF', ink: '#203630', muted: '#586C65', line: '#DCE4DD', soft: '#E3EFE8', accent: '#196550', highlight: '#F9E2B3' },
+  { name: '暖纸', bg: '#F4ECD8', ink: '#382C1E', muted: '#76644F', line: '#DDD0B5', soft: '#E5D4B6', accent: '#196550', highlight: '#E7C47A' },
+  { name: '夜读', bg: '#1C2A28', ink: '#D8E2DB', muted: '#A6BAB0', line: '#354B45', soft: '#234037', accent: '#8ACDB1', highlight: '#714B16' }
 ]
 
 export class Typesetting {

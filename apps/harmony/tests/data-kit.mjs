@@ -17,6 +17,7 @@ export const fs = {
   },
   listFileSync: files.readdirSync,
   statSync: files.statSync,
+  lstatSync: files.lstatSync,
   unlinkSync(path) {
     try { files.unlinkSync(path) } catch (error) {
       if (error.code === 'ENOENT') error.code = 13900002
@@ -52,6 +53,9 @@ export const asset = {
 }
 
 export const rcp = {
+  MultipartForm: class {
+    constructor(fields) { this.fields = fields }
+  },
   Request: class {
     constructor(url, method, headers, content) { Object.assign(this, { url, method, headers, content }) }
   },

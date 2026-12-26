@@ -60,3 +60,17 @@ export function matchText(item: ChapterSummary, text: string, query: string): Ma
     text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '')
   return { chapterIndex: item.index, chapterTitle: item.title, snippet: snippet, matchCount: count }
 }
+
+// Only manual entry can omit the scheme. Stored origins and OIDC callbacks
+// still pass through normalizeBase without any repair.
+export function loginOrigin(input: string): string {
+  const value = input.trim()
+  return normalizeBase(value.includes('://') ? value : 'https://' + value)
+}
+
+export function registrationProblem(password: string, confirmation: string, displayName: string): string {
+  if (displayName.trim().length > 64) return '昵称最多 64 个字符'
+  if (password.length < 8 || password.length > 128) return '密码长度应为 8 到 128 个字符'
+  if (password !== confirmation) return '两次输入的密码不一致'
+  return ''
+}

@@ -9,7 +9,8 @@ import { inject } from '../tests/preview-data.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const [screen = 'shelf', ...sizes] = process.argv.slice(2)
-if (!['login', 'shelf', 'detail', 'reader', 'resize', 'paged', 'turns', 'characters', 'scrub', 'translation'].includes(screen)) throw Error('Unknown screen')
+if (!['login', 'shelf', 'detail', 'reader', 'resize', 'paged', 'turns', 'characters', 'scrub', 'translation',
+    'filters', 'downloads', 'search', 'word', 'register', 'tasks', 'statistics', 'upload'].includes(screen)) throw Error('Unknown screen')
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const bin = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const staging = mkdtempSync(join(tmpdir(), 'folio-preview-'))

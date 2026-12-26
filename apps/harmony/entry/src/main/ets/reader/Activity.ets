@@ -26,10 +26,21 @@ const QUEUE = 'reading-queue'
 
 function queued(): Session[] {
   try {
-    return JSON.parse(folio.read(QUEUE, '[]')) as Session[]
+    const entries = JSON.parse(folio.read(QUEUE, '[]')) as Session[]
+    return Array.isArray(entries) ? entries : []
   } catch (_) {
     return []
   }
+}
+
+export function pendingSeconds(): number {
+  let seconds = 0
+  for (const entry of queued()) {
+    if (entry && Number.isInteger(entry.activeSeconds) && entry.activeSeconds > 0 && entry.activeSeconds <= 14400) {
+      seconds += entry.activeSeconds
+    }
+  }
+  return seconds
 }
 
 export async function flushSessions(): Promise<void> {

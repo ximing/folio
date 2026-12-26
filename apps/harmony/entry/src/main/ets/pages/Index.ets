@@ -1,9 +1,11 @@
 import { notify } from '../components/Feedback'
 import { common } from '@kit.AbilityKit'
-import { folio } from '../data/Folio'
+import { checkBookId } from '../data/Rules'
+import { Cancellation, folio } from '../data/Folio'
 import { Book, Progress, User } from '../data/Models'
 import { Characters } from '../features/Characters'
 import { Discover } from '../features/Discover'
+import { TextImport } from '../features/TextImport'
 import { Statistics } from '../features/Statistics'
 import { TranslationSettings } from '../features/TranslationSettings'
 import { Reader } from '../reader/Reader'
@@ -26,6 +28,8 @@ struct Index {
   @State sidebar: boolean = false
   @State split: boolean = false
   @State opened: Book | null = null
+  @State opening: boolean = false
+  private lookup?: Cancellation
   @State finished: Book | null = null
   @State characters: Book | null = null
   @State backSignal: number = 0
@@ -42,11 +46,23 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext
       const user = await folio.init(context)
-      if (user) this.enter(user)
+      if (user) {
+        this.enter(user)
+        this.refreshProfile(user)
+      }
     } catch (error) {
       this.failure = (error as Error).message || '无法打开本地书库'
     } finally {
       this.ready = true
+    }
+  }
+
+  private async refreshProfile(owner: User): Promise<void> {
+    try {
+      const user = await folio.refreshProfile()
+      if (owner === folio.user && this.user?.id === user.id) this.user = user
+    } catch (_) {
+      // Keep the locally authenticated profile available on an offline start.
     }
   }
 
@@ -83,6 +99,37 @@ struct Index {
     }
   }
 
+  private cancelOpen(): void {
+    this.lookup?.cancel()
+    this.lookup = undefined
+    this.opening = false
+  }
+
+  aboutToDisappear(): void {
+    this.cancelOpen()
+  }
+
+  private async readById(id: string): Promise<void> {
+    if (this.opening || this.opened) return
+    const request = new Cancellation()
+    this.lookup = request
+    this.opening = true
+    try {
+      const local = folio.offlineBooks().find((book: Book) => book.id === id)
+      const book = local ?? await folio.request<Book>('/api/books/' + checkBookId(id), 'GET', undefined, request)
+      if (request.cancelled || !this.active) return
+      if (book.userId !== this.user?.id || book.id !== id) throw new Error('无法打开这本书')
+      this.opened = book
+    } catch (error) {
+      if (!request.cancelled) notify(this.getUIContext(), (error as Error).message || '无法打开这本书')
+    } finally {
+      if (this.lookup === request) {
+        this.lookup = undefined
+        this.opening = false
+      }
+    }
+  }
+
   private exitReader(progress: Progress | null, edition: Book): void {
     if (this.opened && progress) {
       const book = JSON.parse(JSON.stringify(edition)) as Book
@@ -93,7 +140,8 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.opened) this.backSignal++
+    if (this.opening) this.cancelOpen()
+    else if (this.opened) this.backSignal++
     else if (this.characters) this.characters = null
     else if (this.panel) this.panel = ''
     else if (this.pane === 'edit') this.pane = 'detail'
@@ -139,7 +187,9 @@ struct Index {
             onCharacters: (book: Book) => { this.characters = book },
             onLogout: () => this.logout()
           }).visibility(this.tab === 0 ? Visibility.Visible : Visibility.None)
-          Discover({ active: this.active && this.tab === 1 })
+          Discover({ active: this.active && this.tab === 1 && !this.opened && !this.panel,
+            onUpload: () => { this.panel = 'upload' },
+            onRead: (id: string) => this.readById(id) })
             .visibility(this.tab === 1 ? Visibility.Visible : Visibility.None)
           if (this.tab === 2 && this.user) {
             Account({ user: this.user, panel: this.$panel, onLogout: () => this.logout(),
@@ -155,7 +205,7 @@ struct Index {
         }
       }.layoutWeight(1).height('100%')
     }.height('100%').width('100%')
-      .visibility(this.opened || this.characters || this.panel === 'stats' || this.panel === 'translation'
+      .visibility(this.opened || this.characters || this.panel === 'stats' || this.panel === 'translation' || this.panel === 'upload'
         ? Visibility.Hidden : Visibility.Visible)
   }
 
@@ -178,10 +228,24 @@ struct Index {
             onExit: (progress: Progress | null, edition: Book) => this.exitReader(progress, edition) })
         } else if (this.characters) {
           Characters({ book: this.characters, onClose: () => this.characters = null })
+        } else if (this.panel === 'upload') {
+          TextImport({ onClose: () => this.panel = '', onImported: (book: Book) => {
+            this.selectTab(0)
+            notify(this.getUIContext(), '《' + book.title + '》已加入书架')
+          } })
         } else if (this.panel === 'stats') {
-          Statistics({ onClose: () => this.panel = '' })
+          Statistics({ onRead: (id: string) => this.readById(id), onClose: () => this.panel = '' })
         } else if (this.panel === 'translation') {
           TranslationSettings({ onClose: () => this.panel = '' })
+        }
+        if (this.opening) {
+          Column({ space: 14 }) {
+            LoadingProgress().width(36).height(36).color($r('app.color.accent'))
+            Text('正在打开书籍').fontSize(15).fontColor($r('app.color.muted'))
+            Button('取消').fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+              .onClick(() => this.cancelOpen())
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.canvas'))
+            .hitTestBehavior(HitTestMode.Block)
         }
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))

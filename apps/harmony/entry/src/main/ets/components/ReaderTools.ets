@@ -1,8 +1,9 @@
 import { util } from '@kit.ArkTS'
-import { textToSpeech } from '@kit.CoreSpeechKit'
+import { Pronunciation } from './Pronunciation'
+import { copyText } from './Feedback'
 import { Characters } from '../features/Characters'
 import { Book } from '../data/Models'
-import { Definition, englishKey, lookup } from './Word'
+import { Definition, definitionText, englishKey, lookup } from './Word'
 
 @Component
 export struct ReaderTools {
@@ -15,7 +16,8 @@ export struct ReaderTools {
   @State entries: Definition[] = []
   @State message: string = ''
   @State speaking: boolean = false
-  private engine: textToSpeech.TextToSpeechEngine | null = null
+  @State soundMessage: string = ''
+  private pronunciation: Pronunciation = new Pronunciation()
   private closed: boolean = false
 
   aboutToAppear(): void {
@@ -24,12 +26,7 @@ export struct ReaderTools {
 
   aboutToDisappear(): void {
     this.closed = true
-    try {
-      this.engine?.stop()
-      this.engine?.shutdown()
-    } catch {
-      // Engine may already have been released by the system.
-    }
+    this.pronunciation.close()
   }
 
   private async read(input: string): Promise<Definition | null> {
@@ -49,49 +46,36 @@ export struct ReaderTools {
     try {
       const key = englishKey(this.word)
       const hit = await this.read(key)
+      if (this.closed) return
       const base = hit?.base || (!hit && key.endsWith("'s") ? key.slice(0, -2) : '')
       const lemma = base && base !== key ? await this.read(base) : null
+      if (this.closed) return
       const items: Definition[] = []
       if (hit) items.push(hit)
       if (lemma) items.push(lemma)
       this.entries = items
       if (items.length === 0) this.message = '离线词典暂未收录此词'
     } catch {
-      this.message = '无法读取离线词典'
+      if (!this.closed) this.message = '无法读取离线词典'
     }
   }
 
-  private async speak(speed: number): Promise<void> {
+  private speak(speed: number): void {
     if (this.speaking || !englishKey(this.word)) return
     this.speaking = true
-    try {
-      if (!this.engine) {
-        const voices = await textToSpeech.listVoices({ requestId: 'folio-' + Date.now(), online: 1 })
-        const voice = voices.find((item: textToSpeech.VoiceInfo) => item.language.startsWith('en'))
-        const engine = await textToSpeech.createEngine({
-          language: voice?.language ?? 'zh-CN', person: voice?.person ?? 0, online: 1
-        })
-        if (this.closed) {
-          engine.shutdown()
-          return
-        }
-        this.engine = engine
-        engine.setListener({
-          onStart: () => {},
-          onStop: () => { this.speaking = false },
-          onComplete: () => { this.speaking = false },
-          onError: () => {
-            this.speaking = false
-            this.message = '发音失败，请检查系统语音包'
-          }
-        })
-      }
-      const params: Record<string, Object> = { 'speed': speed, 'languageContext': 'en-US' }
-      this.engine.speak(this.word, { requestId: 'word-' + Date.now(), extraParams: params })
-    } catch {
+    this.soundMessage = ''
+    this.pronunciation.play(this.word, speed, (error: string) => {
       this.speaking = false
-      this.message = '离线发音不可用，请检查系统语音包'
-    }
+      this.soundMessage = error
+    })
+  }
+
+  @Builder
+  private speakButton(label: string, speed: number) {
+    Button(label).layoutWeight(1).fontSize(14).padding({ left: 4, right: 4 })
+      .backgroundColor(speed === 1 ? $r('app.color.accent') : $r('app.color.soft'))
+      .fontColor(speed === 1 ? $r('app.color.on_accent') : $r('app.color.accent'))
+      .enabled(!this.speaking).onClick(() => this.speak(speed))
   }
 
   build() {
@@ -109,16 +93,22 @@ export struct ReaderTools {
               Button('关闭').fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
                 .onClick(() => this.onClose())
             }.width('100%')
-            Row({ space: 12 }) {
-              Button('发音').backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
-                .onClick(() => this.speak(1))
-              Button('慢速').backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
-                .onClick(() => this.speak(0.7))
-            }.enabled(!this.speaking)
+            Row({ space: 8 }) {
+              this.speakButton('发音', 1)
+              this.speakButton('慢速', 0.7)
+              if (this.entries.length) {
+                Button('复制释义').layoutWeight(1.4).fontSize(14).padding({ left: 4, right: 4 })
+                  .backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
+                  .onClick(() => copyText(this.getUIContext(), definitionText(this.entries), '已复制单词和释义'))
+              }
+            }.width('100%')
+            if (this.soundMessage) {
+              Text(this.soundMessage).fontColor($r('app.color.muted')).fontSize(14)
+            }
             ForEach(this.entries, (item: Definition) => {
               Text((item.word !== englishKey(this.word) ? '原形   ' + item.word + '    ' : '') + item.phonetic)
                 .fontSize(16).fontColor($r('app.color.accent'))
-              Text(item.meaning).fontSize(17).lineHeight(26).fontColor($r('app.color.ink'))
+              Text(item.meaning).copyOption(CopyOptions.LocalDevice).fontSize(17).lineHeight(26).fontColor($r('app.color.ink'))
             }, (item: Definition) => item.word)
             if (this.message) {
               Text(this.message).fontColor($r('app.color.muted')).fontSize(14)

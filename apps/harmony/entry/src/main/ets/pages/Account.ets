@@ -1,7 +1,8 @@
 import { notify } from '../components/Feedback'
-import { ConfigurationConstant } from '@kit.AbilityKit'
+import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit'
+import { updateManager } from '@kit.AppGalleryKit'
 import { util } from '@kit.ArkTS'
-import { folio } from '../data/Folio'
+import { DownloadState, folio } from '../data/Folio'
 import { User } from '../data/Models'
 import { bytes } from '../components/Library'
 import { Chooser, confirmRemoval, FeatureBar } from '../features/FeatureUI'
@@ -27,16 +28,71 @@ export struct Account {
   onClear: () => void = () => {}
   @State themeIndex: number = 0
   @State quota: string = ''
+  @State tasks: DownloadState[] = []
+  @State version: string = ''
+  @State checking: boolean = false
+  private unsubscribe?: () => void
+  private checkId: number = 0
+  private timeout: number = -1
   @State licenseText: string = ''
   @State @Watch('persist') settings: Typesetting = new Typesetting()
 
   aboutToAppear(): void {
     this.themeIndex = Number(folio.read('theme', '0'))
-    this.refreshCache()
+    this.unsubscribe = folio.subscribeDownloads((tasks: DownloadState[], changed: boolean) => {
+      if (changed) this.refreshCache()
+      this.tasks = tasks
+    })
+    try {
+      this.version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
+    } catch (_) {}
     try {
       const raw = folio.read('reader-style')
       if (raw) this.settings = JSON.parse(raw) as Typesetting
     } catch {}
+  }
+
+  aboutToDisappear(): void {
+    this.unsubscribe?.()
+    this.checkId++
+    clearTimeout(this.timeout)
+  }
+
+  private async checkUpdate(): Promise<void> {
+    if (this.checking) return
+    const ui = this.getUIContext()
+    const context = ui.getHostContext() as common.UIAbilityContext
+    if (!context || !canIUse('SystemCapability.AppGalleryService.Distribution.Update')) {
+      notify(ui, '此设备暂不支持应用市场更新')
+      return
+    }
+    const id = ++this.checkId
+    this.checking = true
+    this.timeout = setTimeout(() => {
+      this.checkId++
+      this.checking = false
+      notify(ui, '检查超时，请稍后重试')
+    }, 15000)
+    try {
+      const result = await updateManager.checkAppUpdate(context)
+      if (id !== this.checkId) return
+      clearTimeout(this.timeout)
+      if (result.updateAvailable === updateManager.UpdateAvailableCode.LATER_VERSION_EXIST) {
+        const status = await updateManager.showUpdateDialog(context)
+        if (id === this.checkId && status !== updateManager.ShowUpdateResultCode.SHOW_DIALOG_SUCCESS) {
+          notify(ui, '无法打开更新提示，请前往应用市场查看')
+        }
+      } else {
+        notify(ui, '应用市场暂无可用更新')
+      }
+    } catch (_) {
+      if (id === this.checkId) notify(ui, '暂时无法检查更新，请确认网络和应用市场状态')
+    } finally {
+      if (id === this.checkId) {
+        clearTimeout(this.timeout)
+        this.checking = false
+      }
+    }
   }
 
   private persist(): void {
@@ -122,11 +178,32 @@ export struct Account {
             }.width('100%').backgroundColor($r('app.color.card')).padding(16).borderRadius(16)
             this.item('阅读偏好', '翻页方式、纸张、字号和屏幕常亮', () => this.panel = 'preferences')
             this.item('翻译模型', '管理服务商与密钥，试译示例句', () => this.panel = 'translation')
+            if (this.tasks.length) {
+              Column({ space: 12 }) {
+                Text('正在缓存  ·  ' + this.tasks.length + ' 本').fontColor($r('app.color.ink')).fontSize(16)
+                ForEach(this.tasks, (task: DownloadState) => {
+                  Row({ space: 8 }) {
+                    Column({ space: 6 }) {
+                      Text(task.title).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .fontColor($r('app.color.ink')).fontSize(15)
+                      Progress({ value: task.percent, total: 100, type: ProgressType.Linear })
+                        .color($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+                    }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                    Text(task.percent + '%').fontColor($r('app.color.muted')).fontSize(13)
+                    Button('取消').fontSize(14).height(34).backgroundColor($r('app.color.soft'))
+                      .fontColor($r('app.color.accent')).onClick(() => folio.cancelDownload(task.bookId))
+                  }.width('100%')
+                })
+              }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+                .backgroundColor($r('app.color.card')).borderRadius(16)
+            }
             this.item('清理离线缓存', '', () => {
-              confirmRemoval(this.getUIContext(), '清理本机的离线书籍、已读和预加载章节、译文、人物和统计缓存？云端内容及本机阅读进度会保留。',
+              confirmRemoval(this.getUIContext(), (this.tasks.length ? '将取消正在进行的下载。' : '') + '清理本机的离线书籍、已读和预加载章节、译文、人物和统计缓存？云端内容及本机阅读进度会保留。',
                 () => this.clear())
             })
-            this.item('Folio  0.1.0', '查看 ECDICT 离线词典许可', () => this.license())
+            this.item(this.checking ? '正在检查更新…' : '检查更新', 'Folio  ' + this.version + '  ·  华为应用市场',
+              () => this.checkUpdate())
+            this.item('开源许可', 'ECDICT 离线词典', () => this.license())
             Button('退出登录').width('100%').height(48).fontColor($r('app.color.danger'))
               .backgroundColor($r('app.color.card')).onClick(() => {
                 this.getUIContext().showAlertDialog({

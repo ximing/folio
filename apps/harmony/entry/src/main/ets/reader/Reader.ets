@@ -6,8 +6,10 @@ import { ReaderTools } from '../components/ReaderTools'
 import { Activity, flushSessions } from './Activity'
 import { anchor, Anchor, locate, paragraphs } from './Reading'
 import { bookPercent, chapterRatio, ReadingPosition, resumeBook } from './Resume'
-import { NavigationPanel } from './Navigation'
+import { Finder, NavigationPanel } from './Navigation'
+import { findHits, hitPoint, MarkedRun, markedRuns, nextHitChapter, searchMode, sourceTitle } from './Search'
 import { Options } from './Options'
+import { OfflineButton } from './OfflineButton'
 import { SavedModel } from '../features/ModelForm'
 import { TranslationSettings } from '../features/TranslationSettings'
 import { Paper, papers, Typesetting } from './Paper'
@@ -38,9 +40,9 @@ export struct Reader {
   @State private percent: number = 0
   @State private preview: number = -1
   @State private titles: string[] = []
-  @State private query: string = ''
-  @State private searchDraft: string = ''
-  @State private results: Match[] = []
+  @State private finder: Finder = new Finder()
+  @State private searchText: string = ''
+  @State private cacheOnly: boolean = false
   @State private toolIndex: number = -1
   @State private word: string = ''
   @State private characterAt: number = -1
@@ -67,7 +69,7 @@ export struct Reader {
   private firstVisible: number = -1
   private last: number = 0
   private latest: Progress | null = null
-  private searchText: string = ''
+  private matchedChapters: number[] = []
   private resume: boolean = false
   private translator: Translation | null = null
   private offline: boolean = false
@@ -179,6 +181,7 @@ export struct Reader {
     this.heading = ''
     this.location = ''
     this.searchText = query
+    this.cacheOnly = !!query
     this.resume = resume
     this.translated = 0
     if (!this.wide) this.panel = ''
@@ -189,13 +192,19 @@ export struct Reader {
       const rows = paragraphs(chapter.content, chapter.title)
       const saved = resume ? this.latest : null
       this.heading = chapter.title
-      this.point = locate(rows, saved?.paragraphIndex, saved?.paragraphOffset ?? 0, atEnd ? 1 : saved?.scrollRatio ?? 0, query)
-      this.last = this.point.paragraph
       const article = new Article()
       article.chapter = index
       article.rows = rows
+      article.sourceHeading = sourceTitle(chapter.content, chapter.title)
+      if (query && this.searchText) {
+        article.hits = findHits(rows, query, article.sourceHeading)
+        article.selected = article.hits.length ? (atEnd ? article.hits.length - 1 : 0) : -1
+        this.point = hitPoint(article.hits[article.selected])
+      } else {
+        this.point = locate(rows, saved?.paragraphIndex, saved?.paragraphOffset ?? 0, atEnd ? 1 : saved?.scrollRatio ?? 0)
+      }
+      this.last = this.point.paragraph
       article.point = this.point
-      article.highlight = query ? this.point.paragraph : -1
       this.article = article
       this.loading = false
       this.interact()
@@ -278,19 +287,77 @@ export struct Reader {
     this.translator = null
   }
 
-  private display(lines: (string | null)[], failure: string): void {
-    this.translationFailure = failure
-    if (this.article.mode === this.preference.mode && this.article.lines.length === lines.length &&
-      lines.every((line: string | null, i: number) => this.article.lines[i] === line)) return
+  private copyArticle(): Article {
     const article = new Article()
-    article.chapter = this.chapter
+    article.chapter = this.article.chapter
     article.rows = this.article.rows
-    article.lines = lines
-    article.mode = this.preference.mode
+    article.lines = this.article.lines
+    article.mode = this.article.mode
     article.point = this.point
-    article.highlight = this.article.highlight
+    article.sourceHeading = this.article.sourceHeading
+    article.hits = this.article.hits
+    article.selected = this.article.selected
+    return article
+  }
+
+  private chooseResult(index: number, query: string): void {
+    this.matchedChapters = this.finder.result?.matches.map((match: Match) => match.chapterIndex) ?? []
+    if (this.loading || this.failure || this.chapter !== index) {
+      this.load(index, query)
+      return
+    }
+    if (!this.wide) this.panel = ''
+    this.cancelTranslation()
+    this.cacheOnly = true
+    this.searchText = query
+    this.firstVisible = -1
+    const article = this.copyArticle()
+    article.mode = searchMode(this.preference.mode, true)
+    article.hits = findHits(article.rows, query, article.sourceHeading)
+    this.jump(article, article.hits.length ? 0 : -1)
+  }
+
+  private jump(article: Article, index: number): void {
+    article.selected = index
+    if (index >= 0) article.point = hitPoint(article.hits[index])
+    this.article = article
+    this.move(article.point, article.point.paragraph, '', index >= 0)
+  }
+
+  private nextChapter(delta: number): number {
+    return nextHitChapter(this.matchedChapters, this.chapter, this.article.selected, this.article.hits.length, delta)
+  }
+
+  private step(delta: number): void {
+    const next = this.nextChapter(delta)
+    if (next < 0 || this.loading) return
+    if (next === this.chapter) this.jump(this.copyArticle(), this.article.selected + delta)
+    else this.load(next, this.searchText, false, delta < 0)
+  }
+
+  private closeMatches(): void {
+    this.searchText = ''
+    this.matchedChapters = []
+    const article = this.copyArticle()
+    article.selected = -1
+    article.hits = []
+    this.article = article
+    // Removing marks is not consent to translate this chapter.
+  }
+
+  // A changed article schedules a Surface reflow. Its visible range will
+  // replace the old one before Translation can send another paid batch.
+  private display(lines: (string | null)[], failure: string): boolean {
+    this.translationFailure = failure
+    const mode = searchMode(this.preference.mode, this.cacheOnly)
+    if (this.article.mode === mode && this.article.lines.length === lines.length &&
+      lines.every((line: string | null, i: number) => this.article.lines[i] === line)) return false
+    const article = this.copyArticle()
+    article.lines = lines
+    article.mode = mode
     this.article = article
     this.translated = lines.filter((line: string | null) => !!line).length
+    return true
   }
 
   private startTranslation(): void {
@@ -301,7 +368,7 @@ export struct Reader {
       return
     }
     this.translator = new Translation(this.book.id, this.chapter, this.article.rows, this.preference, this.offline,
-      (lines: (string | null)[], error: string) => this.display(lines, error))
+      (lines: (string | null)[], error: string) => this.display(lines, error), this.cacheOnly)
     this.translator.focus(this.firstVisible, this.last)
   }
 
@@ -382,6 +449,8 @@ export struct Reader {
     const intent: Preference = {
       mode: mode, sourceLanguage: from, targetLanguage: to, cacheKey: same ? this.preference.cacheKey : ''
     }
+    if (mode === 'translated' && this.searchText) this.closeMatches()
+    this.cacheOnly = false
     this.loadMode(intent)
   }
 
@@ -399,6 +468,7 @@ export struct Reader {
     } else if (this.toolIndex >= 0) this.toolIndex = -1
     else if (this.focus) this.focus = false
     else if (this.panel) this.panel = ''
+    else if (this.searchText && !this.loading && !this.failure) this.closeMatches()
     else this.exit()
   }
 
@@ -440,18 +510,27 @@ export struct Reader {
       }.width('100%').height(60).padding({ left: 16, right: 10 })
       Column() {
         if (this.currentPanel() === '目录') {
-          NavigationPanel({ book: this.book, chapters: () => this.chapters(), current: this.chapter, paper: this.paper, query: $query, input: $searchDraft, results: $results,
-            onChoose: (index: number) => this.load(index) })
+          NavigationPanel({ book: this.book, chapters: () => this.chapters(), current: this.chapter, paper: this.paper,
+            finder: $finder, onChoose: (index: number) => {
+              if (index !== this.chapter || this.failure) this.load(index)
+              else if (!this.wide) this.panel = ''
+            } })
         } else if (this.currentPanel() === '搜索') {
           NavigationPanel({ book: this.book, search: true, current: this.chapter, paper: this.paper,
-            query: $query, input: $searchDraft, results: $results, onChoose: (index: number, text: string) => this.load(index, text) })
+            finder: $finder, onChoose: (index: number, text: string) => this.chooseResult(index, text) })
         } else {
           Options({ paper: this.paper, preference: this.preference, settings: $settings, translating: this.currentPanel() === '翻译',
-            pending: this.savingMode, failure: this.translationFailure,
+            pending: this.savingMode, failure: this.translationFailure, cacheOnly: this.cacheOnly,
             progress: this.translated + ' / ' + this.article.rows.length,
             change: (mode: string, from: string, to: string) => this.chooseMode(mode, from, to),
             retry: () => this.loadMode(), editModel: () => this.openModel(),
-            clear: (restart: boolean) => this.loadMode(undefined, true, restart) })
+            clear: (restart: boolean) => {
+              if (restart) {
+                if (this.preference.mode === 'translated' && this.searchText) this.closeMatches()
+                this.cacheOnly = false
+              }
+              this.loadMode(undefined, true, restart)
+            } })
         }
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor(this.paper.bg)
@@ -487,6 +566,9 @@ export struct Reader {
       this.action('搜索', () => this.toggle('搜索'))
       this.action('人物', () => this.tools(this.point.paragraph, '', true))
       this.action('翻译', () => this.toggle('翻译'))
+      if (this.initialized) {
+        OfflineButton({ book: this.book, paper: this.paper })
+      }
     }.height(46).width('100%').justifyContent(FlexAlign.SpaceAround)
   }
 
@@ -503,7 +585,7 @@ export struct Reader {
         Text('全书 ' + this.percent + '%').fontColor(this.paper.muted).fontSize(12)
         Blank()
         if (this.preference.mode !== 'original') {
-          Text(this.translationFailure ? '翻译暂停' : '已译 ' + this.translated + ' 段')
+          Text(this.translationFailure ? '翻译暂停' : this.cacheOnly ? '仅已有译文' : '已译 ' + this.translated + ' 段')
             .fontColor(this.paper.accent).fontSize(12).onClick(() => {
               this.focus = false
               this.panel = '翻译'
@@ -518,6 +600,27 @@ export struct Reader {
   }
 
   @Builder
+  private hitButton(label: string, delta: number) {
+    Button(label).fontColor(this.paper.accent).backgroundColor(this.paper.soft)
+      .fontSize(13).height(34).padding({ left: 8, right: 8 })
+      .enabled(this.nextChapter(delta) >= 0).opacity(this.nextChapter(delta) >= 0 ? 1 : 0.4)
+      .onClick(() => this.step(delta))
+  }
+
+  @Builder
+  private hitBar() {
+    Row({ space: 6 }) {
+      Text('本章 ' + (this.article.selected + 1) + '/' + this.article.hits.length)
+        .layoutWeight(1).fontSize(13).maxLines(1).fontColor(this.paper.muted)
+      this.hitButton('上一处', -1)
+      this.hitButton('下一处', 1)
+      Button('关闭').fontColor(this.paper.accent).backgroundColor(Color.Transparent)
+        .fontSize(13).height(34).padding({ left: 6, right: 6 })
+        .accessibilityText('关闭搜索高亮').onClick(() => this.closeMatches())
+    }.height(40).width('100%').constraintSize({ maxWidth: 760 }).padding({ left: 14, right: 8 })
+  }
+
+  @Builder
   private body() {
     Column() {
       if (!this.focus) {
@@ -526,12 +629,24 @@ export struct Reader {
           Column({ space: 3 }) {
             Text(this.book.title).fontColor(this.paper.muted).fontSize(12).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.heading || '第 ' + (this.chapter + 1) + ' 章')
-              .fontColor(this.paper.ink).fontSize(17).fontWeight(FontWeight.Medium)
+            Text() {
+              if (this.searchText && !this.loading && !this.failure && this.article.sourceHeading) {
+                ForEach(markedRuns(this.article.sourceHeading, -1, 0, this.article.hits, false), (run: MarkedRun) => {
+                  Span(run.text).textBackgroundStyle({ color: run.hit < 0 ? Color.Transparent :
+                    run.hit === this.article.selected ? this.paper.accent : this.paper.highlight })
+                    .fontColor(run.hit >= 0 && run.hit === this.article.selected ? this.paper.bg : this.paper.ink)
+                })
+              } else {
+                Span(this.heading || '第 ' + (this.chapter + 1) + ' 章')
+              }
+            }.fontColor(this.paper.ink).fontSize(17).fontWeight(FontWeight.Medium)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.layoutWeight(1)
           this.action('排版', () => this.toggle('排版'))
         }.width('100%').height(60).padding({ left: 8, right: 8 })
+        if (this.searchText && !this.loading && !this.failure) {
+          this.hitBar()
+        }
       }
       Column() {
         if (this.loading) {

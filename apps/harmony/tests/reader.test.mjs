@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 
 const reader = new URL('../entry/src/main/ets/reader/', import.meta.url)
-const source = ['Reading', 'Translation', 'Activity'].map(name =>
+const source = ['Reading', 'Search', 'Translation', 'Activity'].map(name =>
   readFileSync(new URL(name + '.ets', reader), 'utf8').replace(/^import .*$/gm, '')).join('\n')
 const platform = [
   'export class Cancellation { cancelled = false; cancel() { this.cancelled = true } }',
@@ -14,7 +14,8 @@ const platform = [
   'export const Date = class extends globalThis.Date { static now() { return this.time } }'
 ].join('\n')
 const { paragraphs, segments, fingerprint, locate, anchor, blocks, pageFor, paginate, withBoundaries, nextBatch,
-  words, scrollBlocks, scrollIndex, Translation, Cancellation, preferences, resetTranslations, localPreference, folio, Activity, flushSessions, Date: clock } =
+  filterChapters, sourceTitle, findHits, hitPoint, nextHitChapter, markedRuns, snippetRuns, searchMode,
+  words, scrollBlocks, scrollIndex, scrollDistance, Translation, Cancellation, preferences, resetTranslations, localPreference, folio, Activity, flushSessions, Date: clock } =
   await import('data:text/javascript;base64,' + Buffer.from(platform + '\n' + stripTypeScriptTypes(source)).toString('base64'))
 
 test('source indices, UTF-16 fingerprint and segment boundaries match the Folio DTO', () => {
@@ -28,10 +29,10 @@ test('source indices, UTF-16 fingerprint and segment boundaries match the Folio 
 
 test('legacy progress, stale offsets and in-book search resolve to bounded source anchors', () => {
   const rows = ['Hello', 'Earth', '世界', '末章']
-  assert.deepEqual(locate(rows, undefined, 0, 0.5, ''), anchor(2))
-  assert.deepEqual(locate(rows, 120, 120, 0, ''), anchor(3, 1))
-  assert.deepEqual(locate(rows, undefined, 0, 0, 'ARTH'), anchor(1, 1))
-  assert.deepEqual(locate([], undefined, 0, 1, ''), anchor(0))
+  assert.deepEqual(locate(rows, undefined, 0, 0.5), anchor(2))
+  assert.deepEqual(locate(rows, 120, 120, 0), anchor(3, 1))
+  assert.deepEqual(hitPoint(findHits(rows, 'ARTH')[0]), anchor(1, 1))
+  assert.deepEqual(locate([], undefined, 0, 1), anchor(0))
 })
 
 test('fold, unfold, compact split screen and font changes retain a visible anchor and all text', () => {
@@ -95,7 +96,7 @@ test('leaving the chapter during a request stops subsequent model calls and loca
     return pending
   }
   let latest
-  const translation = new Translation('book', 3, rows, pref, false, lines => { latest = lines })
+  const translation = new Translation('book', 3, rows, pref, false, lines => { latest = lines; return false })
   translation.focus(1, 1)
   await new Promise(setImmediate)
   assert.equal(requests[1].path, '/api/books/book/chapters/3/translate')
@@ -123,7 +124,11 @@ test('translation hydrates matching local rows, prioritizes visible gaps and bac
     calls.push(body.start)
     return { translations: body.paragraphs.map(value => 'EN' + value) }
   }
-  const queue = new Translation('book', 2, rows, pref, false, (lines, failure) => updates.push({ lines, failure }))
+  const render = (lines, failure) => {
+    updates.push({ lines, failure })
+    return false
+  }
+  const queue = new Translation('book', 2, rows, pref, false, render)
   queue.focus(1, 1)
   await new Promise(setImmediate)
   assert.deepEqual(calls, [1, 3])
@@ -131,13 +136,13 @@ test('translation hydrates matching local rows, prioritizes visible gaps and bac
   queue.focus(0, 0)
   await new Promise(setImmediate)
   assert.deepEqual(calls, [1, 3, 0])
-  const offline = new Translation('book', 2, rows, pref, true, (lines, failure) => updates.push({ lines, failure }))
+  const offline = new Translation('book', 2, rows, pref, true, render)
   offline.focus(0, 1)
   assert.equal(updates.at(-1).lines[0], 'EN第一')
   assert.equal(updates.at(-1).failure, '')
   assert.deepEqual(calls, [1, 3, 0])
   const stale = new Translation('book', 2, rows, { ...pref, cacheKey: 'different' }, true,
-    (lines, failure) => updates.push({ lines, failure }))
+    render)
   stale.focus(0, 1)
   assert.ok(updates.at(-1).lines.every(value => value === null))
 })
@@ -214,7 +219,7 @@ test('confirmed retranslation clears both copies and restores the original direc
     ['DELETE', '/api/books/book/translations', undefined], ['local', 'book'],
     ['PUT', '/api/books/book/translation', { mode: 'translated', sourceLanguage: 'fr', targetLanguage: 'ja' }]
   ])
-  const job = new Translation('book', 5, ['un', 'deux', 'trois'], profile, false, () => {})
+  const job = new Translation('book', 5, ['un', 'deux', 'trois'], profile, false, () => false)
   job.focus(2, 2)
   await new Promise(setImmediate)
   assert.equal(io.length, 5)
@@ -252,7 +257,7 @@ test('a failed clear keeps cached reading available, while change of chapter, ca
 test('chapter turns are only reachable beyond real pages, including one-page chapters', () => {
   for (const rows of [['独页'], ['第一页', '第二页', '末页']]) {
     const pages = paginate(blocks(rows, [], 'original'), rows, 30, 20, 4, () => [0])
-    const end = locate(rows, undefined, 0, 1, '')
+    const end = locate(rows, undefined, 0, 1)
     assert.equal(pageFor(pages, end), pages.length - 1)
     for (const previous of [true, false]) {
       for (const next of [true, false]) {
@@ -264,5 +269,154 @@ test('chapter turns are only reachable beyond real pages, including one-page cha
         assert.equal(turns[pageFor(pages, end) + Number(previous)], pages.at(-1))
       }
     }
+  }
+})
+
+test('chapter filtering and reversal keep the canonical directory and indices intact', () => {
+  const items = [{ index: 0, title: '序' }, { index: 1, title: 'Dawn' }, { index: 2, title: 'dawn 光' }]
+  assert.deepEqual(filterChapters(items, ' Dawn ', true), [items[2], items[1]])
+  assert.deepEqual(filterChapters(items, '', true).map(row => row.index), [2, 1, 0])
+  assert.deepEqual(filterChapters(items, '', false).map(row => row.index), [0, 1, 2])
+  assert.deepEqual(filterChapters(items, 'not present', false), [])
+})
+
+test('only real source headings count, and non-overlapping hits address source UTF-16 offsets', () => {
+  const content = '\n  第 1 章 Hello \r\nİ👋HELLO hello \nHELLO'
+  const title = sourceTitle(content, '第1章Hello')
+  assert.equal(title, '第 1 章 Hello')
+  assert.equal(sourceTitle('HELLO', '第1章Hello'), '')
+  const hits = findHits(paragraphs(content, title), '  hEllo ', title)
+  assert.deepEqual(hits, [
+    { paragraph: -1, start: 6, end: 11 },
+    { paragraph: 0, start: 3, end: 8 },
+    { paragraph: 0, start: 9, end: 14 },
+    { paragraph: 1, start: 0, end: 5 }
+  ])
+  assert.deepEqual(hitPoint(hits[0]), anchor(0))
+  assert.deepEqual(hitPoint(hits[2]), anchor(0, 9))
+  assert.deepEqual(findHits(['aaaaa'], 'aa').map(hit => hit.start), [0, 2])
+  assert.deepEqual(findHits(['a'], '  '), [])
+})
+
+test('step across returned chapters in either direction and stop at the truncated boundary', () => {
+  const chapters = [0, 3, 19]
+  assert.equal(nextHitChapter(chapters, 0, 0, 1, -1), -1)
+  assert.equal(nextHitChapter(chapters, 0, 0, 1, 1), 3)
+  assert.equal(nextHitChapter(chapters, 3, 1, 3, -1), 3)
+  assert.equal(nextHitChapter(chapters, 3, 0, 3, -1), 0)
+  assert.equal(nextHitChapter(chapters, 3, 2, 3, 1), 19)
+  assert.equal(nextHitChapter(chapters, 19, 2, 3, 1), -1)
+  assert.equal(nextHitChapter(chapters, 3, -1, 0, 1), 19)
+})
+
+test('split words retain dictionary targets and all visible parts of cross-page hits stay marked', () => {
+  const row = 'ABC re-read next word and re-read NEXT word'
+  const hits = findHits([row], 'read next')
+  const runs = markedRuns(row, 0, 0, hits)
+  assert.deepEqual(runs.filter(run => run.word === 're-read').map(run => [run.text, run.hit]),
+    [['re-', -1], ['read', 0], ['re-', -1], ['read', 1]])
+  assert.equal(runs.map(run => run.text).join(''), row)
+  for (const width of [5, 7, 12, 30]) {
+    const pages = paginate(blocks([row], [], 'original'), [row], 20, 20, 0,
+      text => Array.from({ length: Math.ceil(text.length / width) }, (_, i) => i * width))
+    const slices = pages.flatMap(page => page.blocks.flatMap(block => markedRuns(block.text, 0, block.at.offset, hits)))
+    assert.equal(slices.map(run => run.text).join(''), row)
+    assert.equal(slices.filter(run => run.hit >= 0).map(run => run.text).join(''), 'read nextread NEXT')
+    for (const hit of hits) {
+      const visible = pages[pageFor(pages, hitPoint(hit))].blocks[0]
+      assert.ok(visible.at.offset <= hit.start && visible.at.offset + visible.text.length > hit.start)
+    }
+  }
+  assert.equal(snippetRuns('one two', 'one   two')[0].hit, 0)
+  assert.deepEqual(snippetRuns('…目标，目标…', '目标').map(run => run.hit), [-1, 0, -1, 1, -1])
+})
+
+test('translation-only search previews source and cached translations without billable requests', async () => {
+  assert.equal(searchMode('translated', true), 'bilingual')
+  assert.equal(searchMode('translated', false), 'translated')
+  assert.equal(searchMode('bilingual', true), 'bilingual')
+  assert.equal(searchMode('original', true), 'original')
+  const pref = { mode: 'translated', sourceLanguage: 'en', targetLanguage: 'zh', cacheKey: 'cached' }
+  const calls = []
+  const cache = { cacheKey: 'cached', lines: ['有译文', null] }
+  folio.read = () => JSON.stringify(cache)
+  folio.write = () => true
+  folio.request = async path => { calls.push(path); return cache }
+  for (const offline of [false, true]) {
+    let latest
+    const preview = new Translation('book', 3, ['cached', 'missing'], pref, offline,
+      (lines, error) => { latest = { lines, error }; return false }, true)
+    preview.focus(1, 1)
+    await new Promise(setImmediate)
+    preview.focus(0, 1)
+    await new Promise(setImmediate)
+    assert.deepEqual(latest, { lines: cache.lines, error: '' })
+    preview.cancel()
+  }
+  assert.deepEqual(calls, ['/api/books/book/chapters/3/translations'])
+})
+
+test('clearing a search and folding restore the measured source line, independent of paragraph padding', () => {
+  const row = '渡船靠岸的时候，柳真发现椅背后夹着一个信封。那信封的边缘沾了水，字迹却依旧清楚。'
+  const selected = hitPoint(findHits([row], '信')[0])
+  const restored = locate([row], selected.paragraph, selected.offset, 0)
+  const block = blocks([row], [], 'original')[0]
+  // Offset 19 is still on line one at 820 vp. A character/height ratio
+  // would scroll past the word once the selection and hit bar disappear.
+  assert.equal(selected.offset, 19)
+  assert.ok(selected.offset / row.length * (64 + 12) > 32)
+  for (const point of [selected, restored]) {
+    assert.equal(scrollDistance(block, row.length, point, [0, 25], 32, 500), 0)
+    assert.equal(scrollDistance(block, row.length, point, [0, 14, 28], 32, 400), 0)
+    assert.equal(scrollDistance(block, row.length, point, [0, 7, 14, 21, 28, 35], 32, 400), 32)
+    assert.equal(scrollDistance(block, row.length, point, [0, 7, 14, 21, 28, 35], 32, 64), 64)
+  }
+  const rows = ['文'.repeat(900)]
+  const chunks = scrollBlocks(blocks(rows, ['x'.repeat(1800)], 'bilingual'), rows)
+  const parallel = anchor(0, 600, true)
+  const slice = chunks[scrollIndex(chunks, parallel)]
+  assert.equal(slice.at.offset, 450)
+  assert.equal(scrollDistance(slice, rows[0].length, parallel, [0, 100, 200, 300, 400], 32, 500), 64)
+})
+
+test('billing waits for the page containing a saved anchor after local or remote cache reflow', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => 'p' + i)
+  const point = anchor(9)
+  const range = lines => {
+    const pages = paginate(blocks(rows, lines, 'bilingual'), rows, 200, 20, 0, () => [0])
+    const page = pages[pageFor(pages, point)]
+    return [page.blocks[0].at.paragraph, page.blocks.at(-1).at.paragraph]
+  }
+  const pref = { mode: 'bilingual', cacheKey: 'key', sourceLanguage: 'en', targetLanguage: 'zh' }
+  const cache = { cacheKey: 'key', lines: rows.map((_, i) => i >= 1 && i <= 8 ? '已译' : null) }
+  assert.deepEqual(range([]), [0, 9])
+  assert.deepEqual(range(cache.lines), [5, 11])
+  for (const local of [false, true]) {
+    const paid = []
+    let displayed = rows.map(() => null)
+    folio.read = () => local ? JSON.stringify(cache) : ''
+    folio.write = () => true
+    folio.request = async (path, method, input) => {
+      if (path.endsWith('/translations')) return structuredClone(cache)
+      paid.push(input)
+      return { translations: input.paragraphs.map(() => '新译') }
+    }
+    const queue = new Translation('book', 7, rows, pref, false, lines => {
+      const changed = lines.some((line, i) => displayed[i] !== line)
+      displayed = lines
+      return changed
+    })
+    queue.focus(...range([]))
+    await new Promise(setImmediate)
+    assert.deepEqual(displayed, cache.lines)
+    assert.deepEqual(paid, [])
+    queue.focus(...range(displayed))
+    await new Promise(setImmediate)
+    assert.deepEqual(paid.map(batch => batch.start), [9])
+    assert.deepEqual(paid[0].paragraphs, ['p9', 'p10', 'p11'])
+    queue.cancel()
+    queue.focus(...range(displayed))
+    await new Promise(setImmediate)
+    assert.equal(paid.length, 1)
   }
 })

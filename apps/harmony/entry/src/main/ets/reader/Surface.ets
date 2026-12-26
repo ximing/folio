@@ -1,5 +1,6 @@
 import { text } from '@kit.ArkGraphics2D'
-import { Anchor, Block, blocks, Page, pageFor, paginate, words, anchor, scrollBlocks, scrollIndex, withBoundaries } from './Reading'
+import { Anchor, Block, blocks, Page, pageFor, paginate, anchor, scrollBlocks, scrollDistance, scrollIndex, withBoundaries } from './Reading'
+import { Hit, markedRuns, MarkedRun } from './Search'
 import { Items, Paper, Typesetting } from './Paper'
 
 export class Article {
@@ -8,7 +9,9 @@ export class Article {
   lines: (string | null)[] = []
   mode: string = 'original'
   point: Anchor = anchor(0)
-  highlight: number = -1
+  sourceHeading: string = ''
+  hits: Hit[] = []
+  selected: number = -1
 }
 
 @Component
@@ -92,12 +95,12 @@ export struct Surface {
     }
     const point = this.cursor
     const items = blocks(article.rows, article.lines, article.mode)
+    const key = article.chapter + ':' + this.style.font + ':' + this.widthVp
+    if (this.measureKey !== key) {
+      this.metrics.clear()
+      this.measureKey = key
+    }
     if (this.style.paged) {
-      const key = article.chapter + ':' + this.style.font + ':' + this.widthVp
-      if (this.measureKey !== key) {
-        this.metrics.clear()
-        this.measureKey = key
-      }
       const pages = paginate(items, article.rows, this.heightVp - 4, this.lineHeight(),
         this.style.gap, (value: string) => this.measure(value))
       this.page = pageFor(pages, point) + (this.previous ? 1 : 0)
@@ -124,9 +127,11 @@ export struct Surface {
         this.list.scrollToIndex(index, false, ScrollAlign.START)
         this.timer = setTimeout(() => {
           const rect = this.rect(index)
-          const end = item.end ?? article.rows[point.paragraph].length
-          const fraction = Math.max(0, point.offset - item.at.offset) / Math.max(1, end - item.at.offset)
-          if (fraction && rect && rect.height > 0) this.list.scrollBy(0, rect.y + fraction * rect.height)
+          if (point.offset > item.at.offset && rect && rect.height > 0) {
+            const distance = scrollDistance(item, article.rows[point.paragraph].length, point,
+              this.measure(item.text), this.lineHeight(), this.heightVp)
+            this.list.scrollBy(0, rect.y + distance)
+          }
           this.restoring = false
           this.move(point, this.paragraphs.getData(this.last)?.at.paragraph ?? point.paragraph,
             '', false, this.paragraphs.getData(this.first)?.at.paragraph ?? point.paragraph)
@@ -173,22 +178,36 @@ export struct Surface {
       this.paragraphs.getData(this.last)?.at.paragraph ?? item.at.paragraph, '', true, item.at.paragraph)
   }
 
+  private runs(item: Block): MarkedRun[] {
+    const marks: Hit[] = !item.at.parallel && this.article.mode !== 'translated' ? this.article.hits : []
+    return markedRuns(item.text, item.at.paragraph, item.at.offset, marks)
+  }
+
+  private markColor(index: number): ResourceColor {
+    if (index < 0) return Color.Transparent
+    return index === this.article.selected ? this.paper.accent : this.paper.highlight
+  }
+
   @Builder
   private passage(item: Block) {
     Text() {
-      ForEach(words(item.text), (token: string) => {
-        if (/^[a-zA-Z]/.test(token)) {
-          Span(token).onClick(() => this.onTools(item.at.paragraph, token))
+      ForEach(this.runs(item), (run: MarkedRun) => {
+        if (run.word) {
+          Span(run.text).onClick(() => this.onTools(item.at.paragraph, run.word))
+            .fontColor(run.hit >= 0 && run.hit === this.article.selected ? this.paper.bg :
+              item.at.parallel ? this.paper.accent : this.paper.ink)
+            .textBackgroundStyle({ color: this.markColor(run.hit) })
         } else {
-          Span(token)
+          Span(run.text)
+            .fontColor(run.hit >= 0 && run.hit === this.article.selected ? this.paper.bg :
+              item.at.parallel ? this.paper.accent : this.paper.ink)
+            .textBackgroundStyle({ color: this.markColor(run.hit) })
         }
       })
     }
     .width('100%')
     .fontSize(this.style.font + 'vp')
     .lineHeight(this.lineHeight() + 'vp')
-    .fontColor(item.at.parallel ? this.paper.accent : this.paper.ink)
-    .backgroundColor(item.at.paragraph === this.article.highlight ? this.paper.soft : Color.Transparent)
     .parallelGesture(LongPressGesture().onAction(() => this.onTools(item.at.paragraph, '')))
   }
 

@@ -2,9 +2,9 @@ import { buffer, util } from '@kit.ArkTS'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { fileIo as fs, hash } from '@kit.CoreFileKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
-import { Book, Chapter, ChapterList, ChapterSummary, Match } from './Models'
+import { Book, Chapter, ChapterList, ChapterSummary, Match, SearchResponse } from './Models'
 import { checkBookId, checkRevision, matchText } from './Rules'
-import { Session, Transfer } from './Transport'
+import { Cancellation, Session, Transfer } from './Transport'
 
 export function keyHash(key: string): string {
   try {
@@ -87,11 +87,31 @@ export function revision(book: Book): string {
   return checkBookId(book.id) + '-' + book.contentSha256
 }
 
+export interface DownloadState {
+  bookId: string
+  title: string
+  percent: number
+}
+
+interface DownloadJob {
+  version: string
+  listing: Cancellation
+  transfer: Transfer
+  state: DownloadState
+  result: Promise<void>
+}
+
+export type DownloadListener = (active: DownloadState[], libraryChanged: boolean) => void
+
+// A cancelled request can finish writing after the same account retries.
+let nextTransferId = 0
+
 export class Storage {
   private dir: string
   private books: string
   private saved: Map<string, Book> = new Map()
-  private transfer: Transfer | null = null
+  private downloads: Map<string, DownloadJob> = new Map()
+  private listeners: Set<DownloadListener> = new Set()
   private cachedRevision: string = ''
   private cachedIndex: ChapterSummary[] = []
 
@@ -133,28 +153,88 @@ export class Storage {
 
   has(book: Book): boolean {
     const offline = this.saved.get(book.id)
-    return !!offline && offline.contentSha256 === book.contentSha256
+    return !!offline && offline.userId === book.userId && offline.contentSha256 === book.contentSha256
   }
 
-  cancel(): void {
-    this.transfer?.cancel()
+  private snapshot(): DownloadState[] {
+    return Array.from(this.downloads.values()).map((job: DownloadJob): DownloadState => {
+      return { bookId: job.state.bookId, title: job.state.title, percent: job.state.percent }
+    })
   }
 
-  async download(session: Session, book: Book, progress: (done: number, total: number) => void): Promise<void> {
-    if (this.transfer) throw new Error('已有书籍正在下载')
+  subscribeDownloads(listener: DownloadListener): () => void {
+    this.listeners.add(listener)
+    listener(this.snapshot(), true)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private publish(libraryChanged: boolean = false): void {
+    this.listeners.forEach((listener: DownloadListener) => {
+      try {
+        listener(this.snapshot(), libraryChanged)
+      } catch (_) {
+        // A disappearing page must not interrupt another page's transfer.
+      }
+    })
+  }
+
+  private stopDownloads(id?: string): void {
+    this.downloads.forEach((task: DownloadJob, key: string) => {
+      if (id !== undefined && key !== id) return
+      this.downloads.delete(key)
+      task.listing.cancel()
+      task.transfer.cancel()
+    })
+  }
+
+  cancel(id?: string): void {
+    this.stopDownloads(id)
+    this.publish()
+  }
+
+  async download(session: Session, book: Book): Promise<void> {
+    const version = revision(book)
+    const id = book.id
+    const current = this.downloads.get(id)
+    if (current) {
+      if (current.version !== version) throw new Error('另一个版本正在下载，请先取消')
+      return current.result
+    }
+    if (this.has(book)) return
+
+    const state: DownloadState = { bookId: id, title: book.title, percent: 0 }
+    const listing = new Cancellation()
+    const path = this.books + '/' + version + '-' + (++nextTransferId).toString() + '.part'
+    const transfer = new Transfer(path, (bytes: number) => {
+      // Reserve completion for the integrity check and atomic manifest commit.
+      const percent = Math.min(99, Math.floor(100 * bytes / book.fileSizeBytes))
+      if (percent > state.percent && this.downloads.get(id)?.state === state) {
+        state.percent = percent
+        this.publish()
+      }
+    })
+    const result = this.fetchBook(session, book, listing, transfer).finally(() => {
+      if (this.downloads.get(id)?.state === state) {
+        this.downloads.delete(id)
+        this.publish(true)
+      }
+    })
+    this.downloads.set(id, { version: version, listing: listing, transfer: transfer, state: state, result: result })
+    this.publish()
+    return result
+  }
+
+  private async fetchBook(session: Session, book: Book, listing: Cancellation, job: Transfer): Promise<void> {
     const key = revision(book)
     const prefix = this.books + '/' + key
-    const path = prefix + '.part'
-    const job = new Transfer(path, (bytes: number) => progress(bytes, book.fileSizeBytes))
-    this.transfer = job
+    const path = job.path
     try {
-      progress(0, book.fileSizeBytes)
       const url = '/api/books/' + book.id
-      const index = await session.request<ChapterList>(url + '/chapters')
+      const index = await session.request<ChapterList>(url + '/chapters', 'GET', undefined, listing)
       job.ensureActive()
       checkRevision(book, index)
-      discard(path)
       await session.request<void>(url + '/download', 'GET', undefined, job)
+      job.ensureActive()
       const checksum = await hash.hash(path, 'sha256')
       job.ensureActive()
       if (fs.statSync(path).size !== book.fileSizeBytes || checksum.toLowerCase() !== book.contentSha256) {
@@ -173,27 +253,50 @@ export class Storage {
         discard(this.books + '/' + revision(old) + '.txt')
         discard(this.books + '/' + revision(old) + '.toc')
       }
-      progress(book.fileSizeBytes, book.fileSizeBytes)
     } catch (error) {
+      job.ensureActive()
       if ((error as BusinessError).code) {
         throw new Error('离线缓存写入失败，请检查可用空间')
       }
       throw error as Error
     } finally {
-      this.transfer = null
       discard(path)
     }
   }
 
+  async exportText(book: Book, targetUri: string, valid: () => boolean): Promise<void> {
+    if (!targetUri.startsWith('file://') || targetUri.length <= 7) throw new Error('无效的保存位置')
+    if (!valid() || !this.has(book)) throw new Error('离线版本已变更，请重新保存')
+    const source = this.books + '/' + revision(book) + '.txt'
+    try {
+      // A cache hit may have survived a restart. Verify before opening the selected file.
+      const digest = await hash.hash(source, 'sha256')
+      if (digest.toLowerCase() !== book.contentSha256) throw new Error('正文校验失败，请清理本书缓存后重试')
+      if (!valid() || !this.has(book)) throw new Error('离线版本已变更，请重新保存')
+      const target = await fs.open(targetUri, fs.OpenMode.READ_WRITE)
+      try {
+        if (!valid() || !this.has(book)) throw new Error('离线版本已变更，请重新保存')
+        await fs.copyFile(source, target.fd)
+        if ((await fs.stat(target.fd)).size !== book.fileSizeBytes) throw new Error('保存不完整，请检查可用空间')
+      } finally {
+        await fs.close(target)
+      }
+    } catch (error) {
+      if ((error as BusinessError).code) throw new Error('无法保存 TXT，请检查可用空间或更换位置')
+      throw error as Error
+    }
+  }
+
   async remove(book: Book): Promise<void> {
-    if (this.transfer) throw new Error('请先取消下载')
     const id = checkBookId(book.id)
+    this.stopDownloads(id)
     this.saved.delete(id)
     this.cachedRevision = ''
     this.cachedIndex = []
     listFiles(this.books).forEach((name: string) => {
       if (name.startsWith(id + '-') || name === id + '.json') discard(this.books + '/' + name)
     })
+    this.publish(true)
     await this.clearCache(id + '-')
   }
 
@@ -213,11 +316,12 @@ export class Storage {
   }
 
   async clear(): Promise<void> {
-    if (this.transfer) throw new Error('请先取消下载')
+    this.stopDownloads()
     this.saved.clear()
     this.cachedRevision = ''
     this.cachedIndex = []
     listFiles(this.books).forEach((name: string) => discard(this.books + '/' + name))
+    this.publish(true)
     await this.clearCache('')
   }
 
@@ -249,15 +353,22 @@ export class Storage {
     }
   }
 
-  async search(book: Book, query: string): Promise<Match[]> {
+  async search(book: Book, query: string, operation?: Cancellation): Promise<SearchResponse> {
     const toc = await this.index(book)
     const path = this.books + '/' + revision(book) + '.txt'
     const matches: Match[] = []
+    let total = 0
+    let truncated = false
+    operation?.ensureActive()
     for (const item of toc) {
-      const match = matchText(item, await chapterText(path, item), query)
-      if (match) matches.push(match)
-      if (matches.length >= 50) break
+      const text = await chapterText(path, item)
+      operation?.ensureActive()
+      const match = matchText(item, text, query)
+      if (!match) continue
+      total += match.matchCount
+      if (matches.length < 50) matches.push(match)
+      else truncated = true
     }
-    return matches
+    return { bookId: book.id, query: query, matches: matches, totalMatches: total, truncated: truncated }
   }
 }

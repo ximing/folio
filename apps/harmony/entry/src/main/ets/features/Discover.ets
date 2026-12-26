@@ -1,11 +1,14 @@
+import { copyText } from '../components/Feedback'
 import { folio } from '../data/Folio'
 import { Hit, ImportRequest, Job, Jobs, Results, RetryRequest, SourceProblem,
-  hasWork, jobPercent, pageSize, stateLabels, states, validLink } from './Discovery'
+  hasWork, jobPercent, pageSize, stateLabels, states, updatedLabel, validLink } from './Discovery'
 
 const JOBS = '/api/sources/sync-jobs'
 
 @Component
 export struct Discover {
+  onUpload: () => void = () => {}
+  onRead: (bookId: string) => void = () => {}
   @Prop @Watch('visibilityChanged') active: boolean = true
   @State private tab: number = 0
   @State private keyword: string = ''
@@ -229,8 +232,12 @@ export struct Discover {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Button('导入').fontSize(14).backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
-              .onClick(() => this.importBook(hit))
+            Column({ space: 4 }) {
+              Button('导入').fontSize(14).height(36).backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
+                .onClick(() => this.importBook(hit))
+              Button('复制网址').fontSize(13).height(34).backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
+                .onClick(() => copyText(this.getUIContext(), hit.url, '已复制书籍网址'))
+            }
           }.width('100%').padding(16).borderRadius(16).backgroundColor($r('app.color.card'))
         }
       })
@@ -267,6 +274,7 @@ export struct Discover {
       Text((job.repairMissing ? '补章  ·  ' : job.autoRefresh ? '追更  ·  ' : '') +
         (job.author ? job.author + '  ·  ' : '') + (job.sourceName || '自动匹配书源'))
         .fontSize(13).fontColor($r('app.color.muted'))
+      Text(updatedLabel(job.updatedAt)).fontSize(12).fontColor($r('app.color.muted'))
       if (job.status !== 'skipped') {
         Progress({ value: jobPercent(job), total: 100, type: ProgressType.Linear }).width('100%')
           .color($r('app.color.accent')).backgroundColor($r('app.color.soft'))
@@ -277,12 +285,16 @@ export struct Discover {
       if (job.errorMessage || job.skippedReason) {
         Text(job.errorMessage || job.skippedReason || '').fontColor($r('app.color.muted')).fontSize(13).maxLines(3)
       }
+      if (job.bookId) {
+        Button('去阅读').fontSize(14).fontColor($r('app.color.on_accent')).backgroundColor($r('app.color.accent'))
+          .onClick(() => { if (job.bookId) this.onRead(job.bookId) })
+      }
       if (hasWork(job)) {
         Button('取消任务').fontSize(14).fontColor($r('app.color.danger')).backgroundColor($r('app.color.canvas'))
           .onClick(() => this.cancel(job))
       } else if (['partial_completed', 'failed', 'cancelled'].includes(job.status)) {
-        Row({ space: 8 }) {
-          Button('继续同步').fontSize(14).fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Button('继续同步').margin({ right: 6, bottom: 4 }).fontSize(14).fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
             .onClick(() => this.retry(job, 'resume'))
           if (job.failedChapters > 0) {
             Button('重试失败章').fontSize(14).fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
@@ -330,7 +342,12 @@ export struct Discover {
   build() {
     Column() {
       Column({ space: 12 }) {
-        Text('找书与导入').fontSize(26).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Row({ space: 6 }) {
+          Text('找书与导入').fontSize(26).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+            .layoutWeight(1).maxLines(1).minFontSize(17).maxFontSize(26)
+          Button('导入 TXT').height(38).fontSize(14).backgroundColor($r('app.color.accent'))
+            .enabled(!this.posting).onClick(() => this.onUpload())
+        }.width('100%')
         Row({ space: 3 }) {
           ForEach(['在线搜书', '网址导入', '任务队列'], (label: string, index: number) => {
             Button(label).fontSize(14).height(38).layoutWeight(1).padding({ left: 2, right: 2 }).borderRadius(12)

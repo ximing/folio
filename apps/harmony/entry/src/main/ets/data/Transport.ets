@@ -1,6 +1,7 @@
 import { util } from '@kit.ArkTS'
 import { asset } from '@kit.AssetStoreKit'
 import { BusinessError } from '@kit.BasicServicesKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
 import { rcp } from '@kit.RemoteCommunicationKit'
 import { User } from './Models'
 
@@ -131,18 +132,69 @@ export class Transfer extends Cancellation {
   }
 }
 
+// Keep the picked document out of ArkTS memory. Each authenticated attempt
+// gets a fresh multipart body and RCP generates its matching boundary.
+export class TextUpload {
+  private path: string
+  private filename: string
+  private title: string
+  private author: string
+
+  constructor(cacheDir: string, path: string, filename: string, title: string, author: string) {
+    const name = /^folio-import-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.txt$/i
+    if (!cacheDir || !path.startsWith(cacheDir + '/') || !name.test(path.slice(cacheDir.length + 1))) {
+      throw new Error('导入文件路径无效')
+    }
+    if (!/\.txt$/i.test(filename) || /[\/\\"\x00-\x1f\x7f]/.test(filename)) {
+      throw new Error('请选择有效的 TXT 文件')
+    }
+    this.path = path
+    this.filename = filename
+    this.title = title.trim()
+    this.author = author.trim()
+    if (this.title.length > 200 || this.author.length > 120) {
+      throw new Error('书名最多 200 个字符，作者最多 120 个字符')
+    }
+  }
+
+  form(): rcp.MultipartForm {
+    let valid = false
+    try {
+      const info = fs.lstatSync(this.path)
+      valid = info.isFile() && info.size > 0
+    } catch (_) {
+      throw new Error('导入文件不可用，请重新选择')
+    }
+    if (!valid) throw new Error('导入文件为空或无效，请重新选择')
+    const file: rcp.FormFieldFileValue = {
+      contentOrPath: this.path, contentType: 'text/plain', remoteFileName: this.filename
+    }
+    const fields: rcp.MultipartFormFields = { file: file, onDuplicate: 'error' }
+    if (this.title) fields['title'] = this.title
+    if (this.author) fields['author'] = this.author
+    return new rcp.MultipartForm(fields)
+  }
+}
+
 export async function send<T>(base: string, path: string, method: string, token: string = '',
   body?: Object, operation?: Cancellation): Promise<T> {
   if (!path.startsWith('/api/')) throw new Error('接口路径无效')
   operation?.ensureActive()
   const headers: rcp.RequestHeaders = {}
   if (token) headers['authorization'] = 'Bearer ' + token
-  if (body !== undefined) headers['content-type'] = 'application/json'
-  const request = new rcp.Request(base + path, method, headers, body === undefined ? undefined : JSON.stringify(body))
+  let content: rcp.RequestContent | undefined = undefined
+  if (body instanceof TextUpload) {
+    content = body.form()
+  } else if (body !== undefined) {
+    headers['content-type'] = 'application/json'
+    content = JSON.stringify(body)
+  }
+  const request = new rcp.Request(base + path, method, headers, content)
+  const largeTransfer = operation instanceof Transfer || body instanceof TextUpload
   const config: rcp.Configuration = {
     transfer: {
       autoRedirect: false,
-      timeout: { connectMs: 10000, transferMs: operation instanceof Transfer ? 600000 : (path === '/api/auth/logout' ? 3000 : 120000) }
+      timeout: { connectMs: 10000, transferMs: largeTransfer ? 600000 : (path === '/api/auth/logout' ? 3000 : 120000) }
     },
     // Inspect 401 and API error bodies ourselves. TLS uses system trust.
     processing: { validateResponse: (_response: rcp.Response): boolean => true }

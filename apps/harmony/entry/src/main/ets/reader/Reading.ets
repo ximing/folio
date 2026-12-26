@@ -80,16 +80,8 @@ export function anchor(index: number, offset: number = 0, parallel: boolean = fa
   return { paragraph: index, offset: offset, parallel: parallel }
 }
 
-export function locate(rows: string[], index: number | undefined, offset: number, ratio: number, query: string): Anchor {
+export function locate(rows: string[], index: number | undefined, offset: number, ratio: number): Anchor {
   if (!rows.length) return anchor(0)
-  if (query) {
-    const needle = query.toLowerCase()
-    for (let i = 0; i < rows.length; i++) {
-      const at = rows[i].toLowerCase().indexOf(needle)
-      if (at >= 0) return anchor(i, at)
-    }
-    return anchor(0)
-  }
   if (index === undefined) {
     const position = Math.max(0, Math.min(1, ratio)) * rows.length
     index = Math.min(rows.length - 1, Math.floor(position))
@@ -174,6 +166,19 @@ export function scrollIndex(items: Block[], point: Anchor): number {
   return found
 }
 
+// Reflow the same source position identically with or without search marks.
+// Translate source offsets into the displayed slice before measuring the
+// line. A virtualized translation can have a different length from its source.
+export function scrollDistance(item: Block, sourceLength: number, point: Anchor,
+  starts: number[], lineHeight: number, viewportHeight: number): number {
+  const length = Math.max(1, (item.end ?? sourceLength) - item.at.offset)
+  const offset = Math.floor((point.offset - item.at.offset) * item.text.length / length)
+  let line = 0
+  while (line + 1 < starts.length && starts[line + 1] <= offset) line++
+  const context = viewportHeight > 3 * lineHeight ? 1 : 0
+  return Math.max(0, line - context) * lineHeight
+}
+
 // A measured line may be the start of a page. Keep its source anchor even in
 // translated-only mode so folding a screen or changing paper size reflows safely.
 export function paginate(items: Block[], source: string[], height: number, lineHeight: number, gap: number,
@@ -221,5 +226,5 @@ export function pageFor(pages: Page[], point: Anchor): number {
 }
 
 export function words(line: string): string[] {
-  return line.split(/([A-Za-z]+(?:['’-][A-Za-z]+)*)/).filter((part: string) => part.length > 0)
+  return line.split(/([A-Za-z]+(?:['’\u2010\u2011-][A-Za-z]+)*)/).filter((part: string) => part.length > 0)
 }

@@ -1,11 +1,12 @@
 import { i18n } from '@kit.LocalizationKit'
 import { ApiError, folio } from '../data/Folio'
-import { flushSessions } from '../reader/Activity'
+import { flushSessions, pendingSeconds } from '../reader/Activity'
 import { FeatureBar } from './FeatureUI'
 import { Day, DayCell, Month, MonthTotal, ReadingBook, Summary, Year, duration, monthGrid } from './Calendar'
 
 @Component
 export struct Statistics {
+  onRead: (bookId: string) => void = () => {}
   onClose: () => void = () => {}
   @State private summary: Summary | null = null
   @State private year: number = 0
@@ -18,6 +19,7 @@ export struct Statistics {
   @State private peak: number = 1
   @State private error: string = ''
   @State private busy: boolean = false
+  @State private pending: number = 0
   @State private stale: boolean = false
   @State private wide: boolean = false
   private query: string = ''
@@ -66,8 +68,10 @@ export struct Statistics {
     this.busy = true
     try {
       if (!this.summary || refresh) {
+        this.pending = pendingSeconds()
         await flushSessions()
         if (rev !== this.revision) return
+        this.pending = pendingSeconds()
         this.stale = false
         const summary = await this.panel<Summary>('/api/reading/summary' + this.query, rev)
         if (rev !== this.revision) return
@@ -226,15 +230,24 @@ export struct Statistics {
       if (items.length === 0) {
         Text('暂无阅读记录').fontSize(14).fontColor($r('app.color.muted'))
       }
-      ForEach(items, (book: ReadingBook) => {
+      ForEach(items, (book: ReadingBook, index: number) => {
         Row({ space: 10 }) {
+          if (this.annual) {
+            Text(String(index + 1)).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.accent'))
+              .constraintSize({ minWidth: 28 }).height(28).padding({ left: 4, right: 4 })
+              .backgroundColor($r('app.color.soft')).borderRadius(9).textAlign(TextAlign.Center)
+          }
           Column({ space: 5 }) {
             Text(book.title).fontSize(16).fontColor($r('app.color.ink')).maxLines(2)
             Text((book.author || '佚名') + '  ·  ' + (book.readingDays ? book.readingDays + ' 天' : book.sessions + ' 次'))
               .fontSize(13).fontColor($r('app.color.muted'))
+            if (book.lastReadOn) {
+              Text('最近阅读  ' + book.lastReadOn).fontSize(13).fontColor($r('app.color.muted'))
+            }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Text(duration(book.activeSeconds)).fontSize(14).fontColor($r('app.color.accent'))
-        }.width('100%')
+          Text(duration(book.activeSeconds) + '  ›').fontSize(14).fontColor($r('app.color.accent'))
+        }.width('100%').accessibilityGroup(true).accessibilityText('阅读《' + book.title + '》 ' + duration(book.activeSeconds))
+          .onClick(() => this.onRead(book.bookId))
       })
     }.alignItems(HorizontalAlign.Start).width('100%').padding(16).borderRadius(16).backgroundColor($r('app.color.card'))
   }
@@ -244,6 +257,10 @@ export struct Statistics {
       FeatureBar({ title: '阅读统计', onClose: this.onClose })
       Scroll() {
         Column({ space: 14 }) {
+          if (this.pending > 0) {
+            Text('本机还有 ' + duration(this.pending) + ' 阅读时长待同步').fontColor($r('app.color.accent'))
+              .fontSize(14).width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.card'))
+          }
           if (this.summary) {
             this.totals()
             this.period()

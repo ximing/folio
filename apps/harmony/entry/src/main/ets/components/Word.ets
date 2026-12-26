@@ -24,3 +24,8 @@ export function lookup(rows: string[], word: string): Definition | null {
   const fields = rows[lo].split('\t')
   return { word, phonetic: fields[1], meaning: fields[2], base: fields[3] ?? '' }
 }
+
+export function definitionText(entries: Definition[]): string {
+  return entries.map((item: Definition) =>
+    item.word + (item.phonetic ? '  ' + item.phonetic : '') + '\n' + item.meaning).join('\n\n')
+}

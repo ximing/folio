@@ -111,5 +111,9 @@ export interface Match {
 }
 
 export interface SearchResponse {
+  bookId: string
+  query: string
   matches: Match[]
+  totalMatches: number
+  truncated: boolean
 }

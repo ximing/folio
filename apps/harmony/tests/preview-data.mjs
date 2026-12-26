@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { join } from 'node:path'
 
 const books = ['沿江的信', '新月船站', '北山以南', '烟雨入青瓦', '木刻年轮', '夏日远行', '海风的方向', '灯塔守望者', '无名车站', '冬日邮局', '落叶的声音', '石桥往事']
@@ -23,8 +24,32 @@ const items = books.map((title, i) => ({
   contentSha256: 'a'.repeat(64), updatedAt: '2026-01-02', tags: ['故事', '旅行'],
   readingProgress: i ? null : { chapterIndex: 4, paragraphIndex: 2, scrollRatio: 0.2, updatedAt: '2026-01-02' }
 }))
+const updatedAt = '2026-01-02T12:30:00Z'
+const sourceUrl = 'https://books.example.test/library/river'
+Object.assign(items[0], {
+  originalFilename: '沿江的信.txt', createdAt: '2026-01-01', sourceUrl, missingChapterCount: 1,
+  sources: [{ id: 'source', isPrimary: true, sourceUrl, sourceName: '示例书库', lastChapterCount: 12, lastSyncedAt: updatedAt }]
+})
+const jobs = items.slice(0, 2).map((book, i) => ({
+  id: 'job-' + i, title: book.title, author: book.author, sourceName: '示例书库', sourceUrl, updatedAt,
+  bookId: i ? null : book.id, status: i ? 'running' : 'completed', totalChapters: 12,
+  fetchedChapters: i ? 8 : 12, failedChapters: 0
+}))
+const downloads = items.slice(0, 2).map((book, index) => ({ bookId: book.id, title: book.title, percent: 14 + 50 * index }))
+const tags = ['旅行', '文学', '故事', '随笔', '海边', '短篇', '成长', '记忆'].map((name, i) => ({name, count: 12 - i}))
+const summary = { year: 2026, month: 1, readingDays: 2, today: '2026-01-02', bookCount: 3,
+  totalActiveSeconds: 4900, yearActiveSeconds: 4900, monthActiveSeconds: 4900, todayActiveSeconds: 1300 }
+const year = { ...summary,
+  months: Array.from({length:12}, (_, i) => ({ month: i + 1, activeSeconds: i ? 0 : 4900 })),
+  books: items.slice(0, 3).map(({id, title, author}, i) => ({bookId:id, title, author,
+    activeSeconds: [2900, 1600, 400][i], readingDays: 1, lastReadOn: summary.today}))
+}
 const chaptersList = chapters.map((title, index) => ({ title: '第' + (index + 1) + '章  ' + title, index, wordCount: 2400 }))
 
+const matches = [4, 7].map(i => ({
+  chapterIndex: i, chapterTitle: chaptersList[i].title, matchCount: text.split('信').length * 4 - 4,
+  snippet: text.split('\n').slice(1, 3).join(' ') + '…'
+}))
 const characters = ['柳真', '老船长', '江宁', '沈岸', '林清'].map((name, i) => ({
   id: String(i), name, aliases: [], note: i ? '' : '在渡船上捡到信封的女孩',
   excerpts: [{ id: 'e' + i, chapterIndex: i % 4, paragraphIndex: i, text: text.split('\n')[i + 1] }]
@@ -46,10 +71,18 @@ export function inject(app, screen) {
   const literal = value => JSON.stringify(JSON.stringify(value))
   edit('data/Folio', source => source
     .replace(/    if \(this.user\) return this.user[^]*?return this.open\(auth, user, false\)/,
-      screen === 'login' ? '    return null' : '    this.user = JSON.parse(' + literal(user) + ') as User\n    return this.user')
-    .replace(/    return send<OidcStatus>.*$/m, '    return Promise.resolve({enabled: true} as OidcStatus)')
+      ['login', 'register'].includes(screen) ? '    return null' : '    this.user = JSON.parse(' + literal(user) + ') as User\n    return this.user')
+    .replace(/    return send<OidcStatus>.*$/m, '    return Promise.resolve({enabled: true, registrationEnabled: true} as OidcStatus)')
     .replace('    if (!this.files) return false', '    if (!this.files) return true')
     .replace('    return this.connection().request<T>(path, method, body, operation)', [
+      '    if (path.includes("/search?q=")) return JSON.parse(' + literal({matches, totalMatches:matches.reduce((count, item) => count + item.matchCount, 0), truncated:false}) + ') as T',
+      '    if (path === "/api/books/tags") return JSON.parse(' + literal({tags}) + ') as T',
+      '    if (path === "/api/books/categories") return JSON.parse(' + literal({items:[{category:"传统文学",count:12}]}) + ') as T',
+      '    if (path.startsWith("/api/sources/sync-jobs")) return JSON.parse(' + literal({items:jobs,total:jobs.length}) + ') as T',
+      '    if (path.startsWith("/api/reading/summary")) return JSON.parse(' + literal(summary) + ') as T',
+      '    if (path.startsWith("/api/reading/years/")) return JSON.parse(' + literal(year) + ') as T',
+      '    if (path.endsWith("/missing-chapters")) return JSON.parse(' +
+        literal({items:[{chapterIndex:1, chapterTitle:chaptersList[1].title, errorMessage:'暂未取得正文'}]}) + ') as T',
       '    if (path.endsWith("/characters")) return JSON.parse(' + literal(graph) + ') as T',
       '    if (path === "/api/books/' + items[0].id + '") return JSON.parse(' + literal(items[0]) + ') as T',
       '    if (path.startsWith("/api/books?")) return JSON.parse(' + literal({items, total: items.length}) + ') as T',
@@ -66,6 +99,40 @@ export function inject(app, screen) {
     .replace('    try {\n      return this.files ?', (['paged','turns'].includes(screen) ? '    if (key === "reader-style") return ' +
       literal({paper:2,font:19,leading:1.7,margin:22,gap:12,paged:true,awake:false}) + '\n' : '') +
       '    try {\n      return this.files ?'))
+  if (screen === 'register') edit('pages/Login', source => source.replace('    this.check()', '    this.mode = 2\n    this.check()'))
+  if (screen === 'filters') edit('pages/Shelf', source => source.replace('    this.reload()',
+    '    this.reload()\n    setTimeout(() => this.showFilters(), 500)'))
+  if (screen === 'downloads') edit('data/Folio', source => source
+    .replace('accountDirectory, DownloadListener,', 'accountDirectory, DownloadListener, DownloadState,')
+    .replace('    listener([], true)',
+    '    listener(JSON.parse(' + literal(downloads) + ') as DownloadState[], true)'))
+  if (screen === 'tasks') edit('features/Discover', source => source.replace('  private visibilityChanged()',
+    '  aboutToAppear(): void { setTimeout(() => this.switchTo(2), 250) }\n  private visibilityChanged()'))
+  if (screen === 'statistics') edit('features/Statistics', source => source.replace('    this.load()', '    this.annual = true\n    this.load()'))
+  if (screen === 'word') {
+    // Previewer stubs both raw-file access and TextDecoder. Exercise the same lookup
+    // with real dictionary rows embedded only into the disposable build.
+    const rows = gunzipSync(readFileSync(join(app, '../../packages/api-client/dictionary/ecdict.tsv.gz')))
+      .toString('utf8').split('\n').filter(row => row.startsWith('warm'))
+    if (!rows.some(row => row.startsWith('warm\t'))) throw Error('Dictionary sample missing')
+    edit('components/ReaderTools', source => source.replace(/      const manager = [^]*?return lookup\([^\n]+/,
+      () => '      return lookup(JSON.parse(' + literal(rows) + ') as string[], key)'))
+  }
+  if (screen === 'upload') edit('features/TextImport', source => source
+    .replace("filename: string = ''", "filename: string = '《沿江的信》作者：叶青舟.txt'")
+    .replace('fileSize: number = 0', 'fileSize: number = 372803')
+    .replace("title: string = ''", "title: string = '沿江的信'")
+    .replace("author: string = ''", "author: string = '叶青舟'"))
+  if (screen === 'word' || screen === 'search') {
+    const action = screen === 'word' ? 'this.tools(8, "warm")' : [
+      'this.finder.draft = "信"',
+      'this.finder.query = "信"',
+      'this.panel = "搜索"',
+      'setTimeout(() => this.chooseResult(4, "信"), 400)'
+    ].join('\n      ')
+    edit('reader/Reader', source => source.replace('    this.open()',
+      '    this.open()\n    setTimeout(() => {\n      ' + action + '\n    }, 350)'))
+  }
   if (screen === 'turns') {
     // Drive the native Swiper through both boundary items, then commit a slider jump.
     edit('reader/Surface', source => source
@@ -89,15 +156,20 @@ export function inject(app, screen) {
     edit('reader/Reader', source => source.replace('    this.open()', '    this.open()\n    setTimeout(() => ' + action + ', 700)'))
   }
   edit('pages/Index', source => {
-    const reader = ['reader','resize','paged','turns','scrub','translation'].includes(screen)
+    const reader = ['reader','resize','paged','turns','scrub','translation','word','search'].includes(screen)
     // Open an old shelf snapshot. The fresh detail above must win.
     const snapshot = { ...items[0], readingProgress: { chapterIndex: 0, scrollRatio: 0, updatedAt: '2026-01-01' } }
-    let page = source.replace('if (user) this.enter(user)', [
+    let page = source.replace(/if \(user\) \{\s*this\.enter\(user\)\s*this\.refreshProfile\(user\)\s*\}/, [
       'if (user) this.user = user', reader ? '      this.opened = JSON.parse(' + literal(snapshot) + ') as Book' : '',
+      screen === 'upload' ? '      this.tab = 1; this.panel = "upload"' : '',
+      screen === 'tasks' ? '      this.tab = 1' : '',
+      screen === 'downloads' ? '      this.tab = 2' : '',
+      screen === 'statistics' ? '      this.tab = 2; this.panel = "stats"' : '',
       screen === 'characters' ? '      this.characters = JSON.parse(' + literal(items[0]) + ') as Book' : '',
       screen === 'detail' ? '      this.pane = "detail"' : '',
       screen === 'resize' ? '      setTimeout(() => {this.viewport = 820}, 2400)\n      setTimeout(() => {this.viewport = 320}, 4900)' : ''
     ].join('\n'))
+    if (page === source) throw Error('Preview entry did not match Index boot')
     if (screen === 'resize') page = page.replace('struct Index {', 'struct Index {\n  @State viewport: number = 360')
       .replace("}.width('100%').height('100%').backgroundColor(\u0024r('app.color.canvas'))", "}.width(this.viewport).height('100%').backgroundColor(\u0024r('app.color.canvas'))")
     return page

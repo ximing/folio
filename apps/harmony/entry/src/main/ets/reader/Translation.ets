@@ -103,13 +103,15 @@ export class Translation {
   private first: number = 0
   private last: number = 0
   private pending: boolean = false
+  private presented: boolean = false
   private loaded: boolean = false
   private offline: boolean
-  private update: (lines: (string | null)[], failure: string) => void
+  private cacheOnly: boolean
+  private update: (lines: (string | null)[], failure: string) => boolean
   private signal: Cancellation = new Cancellation()
 
   constructor(book: string, chapter: number, rows: string[], pref: Preference, offline: boolean,
-    update: (lines: (string | null)[], failure: string) => void) {
+    update: (lines: (string | null)[], failure: string) => boolean, cacheOnly: boolean = false) {
     this.base = '/api/books/' + encodeURIComponent(book) + '/chapters/' + chapter
     this.pref = pref
     this.parts = segments(rows)
@@ -117,6 +119,7 @@ export class Translation {
     this.key = 'translation-' + book + '-' + chapter + '-' + this.checksum + '-' + pref.cacheKey
     this.update = update
     this.offline = offline
+    this.cacheOnly = cacheOnly
     this.lines = new Array<string | null>(rows.length).fill(null)
     try {
       const raw = folio.read(this.key)
@@ -125,7 +128,6 @@ export class Translation {
         if (this.valid(local)) this.lines = local.lines
       }
     } catch (_) {}
-    this.update(this.lines.slice(), '')
   }
 
   private valid(cache: Cache): boolean {
@@ -141,15 +143,23 @@ export class Translation {
   focus(first: number, last: number): void {
     this.first = first
     this.last = Math.max(first, last)
-    if (!this.pending && !this.signal.cancelled) this.pump()
+    if (this.pending || this.signal.cancelled) return
+    // Both local and server translations may change which paragraphs fit on
+    // the current page. After a layout change, wait for the next focus call
+    // from Surface instead of sending paragraphs from the old page.
+    if (!this.presented) {
+      this.presented = true
+      if (this.update(this.lines.slice(), '')) return
+    }
+    this.pump()
   }
 
-  private publish(): void {
+  private publish(): boolean {
     const cache: Cache = { lines: this.lines, cacheKey: this.pref.cacheKey }
-    this.update(this.lines.slice(), '')
     try {
       folio.write(this.key, JSON.stringify(cache))
     } catch (_) {}
+    return this.update(this.lines.slice(), '')
   }
 
   private async pump(): Promise<void> {
@@ -157,7 +167,7 @@ export class Translation {
     try {
       if (!this.loaded) {
         if (this.offline) {
-          if (this.lines.every((line: string | null) => !!line)) return
+          if (this.cacheOnly || this.lines.every((line: string | null) => !!line)) return
           throw new Error('当前仅显示本机缓存的译文')
         }
         const query: CacheInput = {
@@ -169,8 +179,11 @@ export class Translation {
         if (!this.valid(cache)) throw new Error('章节或翻译设置已更改，请重新加载')
         this.lines = cache.lines
         this.loaded = true
-        this.publish()
+        if (this.publish()) return
       }
+      // Search jumps may inspect existing bilingual rows, but must never
+      // send new text to the model merely because a result was selected.
+      if (this.cacheOnly) return
       while (!this.signal.cancelled) {
         const batch = nextBatch(this.parts, this.lines, this.partial, this.first, this.last)
         if (!batch) return
@@ -192,7 +205,7 @@ export class Translation {
           const spacer = ['zh', 'ja'].includes(input.targetLanguage) ? '' : ' '
           this.lines[paragraph] = this.partial.slice(start, i + 1).join(spacer)
         })
-        this.publish()
+        if (this.publish()) return
       }
     } catch (err) {
       if (!this.signal.cancelled) {

@@ -10,6 +10,7 @@ export struct Options {
   @Require @Prop @Watch('syncPair') preference: Preference
   @Link settings: Typesetting
   @Prop translating: boolean = false
+  @Prop cacheOnly: boolean = false
   @Prop pending: boolean = false
   @Prop failure: string = ''
   @Prop progress: string = ''
@@ -69,6 +70,8 @@ export struct Options {
       Toggle({ type: ToggleType.Switch, isOn: this.settings.awake }).selectedColor(this.paper.accent)
         .onChange((checked: boolean) => { this.settings.awake = checked })
     }.width('100%')
+    Button('恢复默认排版').fontSize(15).width('100%').fontColor(this.paper.accent).backgroundColor(this.paper.soft)
+      .onClick(() => { this.settings = new Typesetting() })
     Text('轻点正文中间切换专注阅读。长按段落标记人物，点英文单词查看释义。')
       .fontColor(this.paper.muted).lineHeight(22).fontSize(14)
   }
@@ -88,6 +91,10 @@ export struct Options {
 
   @Builder
   private translation() {
+    if (this.cacheOnly && this.preference.mode !== 'original') {
+      Text('查看搜索结果时只显示已有译文。选择双语或译文可继续翻译。')
+        .fontSize(14).lineHeight(22).fontColor(this.paper.accent)
+    }
     Row({ space: 8 }) {
       Text('原文').fontColor(this.paper.muted).fontSize(14)
       Select(labels.map((label: string): SelectOption => { return { value: label } }))
@@ -111,7 +118,7 @@ export struct Options {
       .fontSize(14).lineHeight(22).fontColor(this.paper.muted)
     Row({ space: 6 }) {
       ForEach(['原文', '双语', '译文'], (title: string, i: number) => {
-        this.chip(title, () => this.preference.mode === modes[i],
+        this.chip(title, () => (this.cacheOnly && this.preference.mode === 'translated' ? 'bilingual' : this.preference.mode) === modes[i],
           () => this.change(modes[i], languages[this.source], languages[this.target]))
       })
     }.width('100%').enabled(!this.pending && this.source !== this.target)

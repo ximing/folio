@@ -19,6 +19,8 @@ export interface Results {
 
 export interface Job {
   id: string
+  bookId: string | null
+  updatedAt: string
   title: string | null
   author: string | null
   sourceName: string | null
@@ -64,4 +66,13 @@ export function validLink(link: string): boolean {
 export function jobPercent(job: Job): number {
   if (job.totalChapters === 0) return job.status === 'completed' ? 100 : 0
   return Math.min(100, Math.round(100 * job.fetchedChapters / job.totalChapters))
+}
+
+export function updatedLabel(value: string): string {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const time = String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
+  return '更新于 ' + date.getFullYear() + '-' + month + '-' + day + ' ' + time
 }

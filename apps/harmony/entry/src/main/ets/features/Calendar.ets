@@ -26,11 +26,13 @@ export interface DayCell extends CalendarDay {
 }
 
 export interface ReadingBook {
+  bookId: string
   title: string
   author: string
   activeSeconds: number
   sessions?: number
   readingDays?: number
+  lastReadOn?: string
 }
 
 export interface Day extends CalendarDay {

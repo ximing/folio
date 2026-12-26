@@ -1,5 +1,6 @@
-import { Book } from '../data/Models'
+import { Book, CategoryCount, TagCount } from '../data/Models'
 
+export const PAGE_SIZE = 24
 export const SORTS: string[] = ['last_read_desc', 'updated_desc', 'created_desc', 'title_asc']
 export const SORT_NAMES: string[] = ['最近阅读', '最近更新', '新书优先', '书名排序']
 export const STATUSES: string[] = ['', 'ongoing', 'completed', 'unknown']
@@ -68,7 +69,7 @@ export class ShelfFilter {
   }
 
   path(page: number): string {
-    let path = '/api/books?limit=24&offset=' + page * 24 + '&sort=' + SORTS[this.sort]
+    let path = '/api/books?limit=' + PAGE_SIZE + '&offset=' + page * PAGE_SIZE + '&sort=' + SORTS[this.sort]
     if (this.q) path += '&q=' + encodeURIComponent(this.q)
     if (this.status) path += '&serialStatus=' + this.status
     if (this.category) path += '&category=' + encodeURIComponent(this.category)
@@ -84,7 +85,7 @@ export class ShelfFilter {
         .join('\n').toLowerCase().includes(needle)) &&
       (!this.status || book.serialStatus === this.status) &&
       (!this.category || (book.category ?? 'uncategorized') === this.category) &&
-      (!this.tag || book.tags.includes(this.tag)) &&
+      (!this.tag || book.tags.some((tag: string) => tag.toLowerCase() === this.tag.toLowerCase())) &&
       (!this.missing || book.missingChapterCount > 0)
     ).sort((a: Book, b: Book): number => {
       if (this.sort === 3) return a.title.localeCompare(b.title)
@@ -93,4 +94,72 @@ export class ShelfFilter {
       return (b.readingProgress?.updatedAt ?? '').localeCompare(a.readingProgress?.updatedAt ?? '')
     })
   }
+}
+
+// A newly added or recently read book can move across the offset boundary
+// while a request is in flight. Keep the existing order and use a unique id.
+export function appendBooks(current: Book[], page: Book[]): Book[] {
+  const seen = new Set<string>(current.map((item: Book) => item.id))
+  const books = current.slice()
+  for (const book of page) {
+    if (!seen.has(book.id)) {
+      seen.add(book.id)
+      books.push(book)
+    }
+  }
+  return books
+}
+
+export function shelfRows(books: Book[], perRow: number): Book[][] {
+  const rows: Book[][] = []
+  for (let i = 0; i < books.length; i += perRow) rows.push(books.slice(i, i + perRow))
+  return rows
+}
+
+export function localTags(books: Book[]): TagCount[] {
+  const counts = new Map<string, TagCount>()
+  for (const book of books) {
+    for (const name of book.tags) {
+      const key = name.toLowerCase()
+      const existing = counts.get(key)
+      if (existing) existing.count++
+      else counts.set(key, { name: name, count: 1 })
+    }
+  }
+  const items = Array.from(counts.values())
+  return items.sort((a: TagCount, b: TagCount) => b.count - a.count || a.name.localeCompare(b.name))
+}
+
+export function matchTags(tags: TagCount[], keyword: string): TagCount[] {
+  const query = keyword.trim().toLowerCase()
+  return query ? tags.filter((tag: TagCount) => tag.name.toLowerCase().includes(query)) : tags
+}
+
+export function localCategories(books: Book[]): CategoryCount[] {
+  const counts = new Map<string, number>()
+  for (const book of books) {
+    const key = book.category ?? 'uncategorized'
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const items: CategoryCount[] = []
+  counts.forEach((count: number, key: string) => { items.push({ category: key, count: count }) })
+  return items
+}
+
+export function categoryLabels(items: CategoryCount[]): string[] {
+  const labels = ['全部分类']
+  for (const key of CATEGORIES.concat(['uncategorized'])) {
+    const entry = items.find((item: CategoryCount) => item.category === key)
+    labels.push((key === 'uncategorized' ? '未分类' : key) + (entry ? '（' + entry.count + '）' : ''))
+  }
+  return labels
+}
+
+export function fileDate(iso: string | null): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' +
+    String(date.getDate()).padStart(2, '0') + ' ' + String(date.getHours()).padStart(2, '0') + ':' +
+    String(date.getMinutes()).padStart(2, '0')
 }

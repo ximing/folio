@@ -7,7 +7,8 @@ import test from 'node:test'
 const source = ['Library', 'Word'].map(name =>
   readFileSync(new URL('../entry/src/main/ets/components/' + name + '.ets', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '')).join('\n')
-const { callbackCode, columns, englishKey, lookup, percent, ShelfFilter, splitWidth } =
+const { appendBooks, callbackCode, CATEGORIES, categoryLabels, columns, englishKey, fileDate,
+  localCategories, localTags, lookup, matchTags, PAGE_SIZE, percent, shelfRows, ShelfFilter, splitWidth } =
   await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'))
 
 test('small phone, fold and large split layouts leave room for the shelf and fit whole tiles', () => {
@@ -66,4 +67,56 @@ test('bundled ECDICT supports normalized words and irregular lemmas', () => {
   assert.match(lookup(shards.w, englishKey('well‑known')).meaning, /众所周知/)
   assert.equal(englishKey('../bad'), '')
   assert.equal(lookup(shards.z, 'zzzzzz'), null)
+})
+
+test('appending pages keeps the selected item, skips repeated ids and does not mutate earlier responses', () => {
+  const initial = Array.from({ length: PAGE_SIZE }, (_, i) => ({ id: String(i), title: '第' + i + '本' }))
+  const next = Array.from({ length: PAGE_SIZE }, (_, i) => ({ id: String(i + PAGE_SIZE - 1) }))
+  const merged = appendBooks(initial, [...next, next[6]])
+  assert.equal(merged.length, PAGE_SIZE * 2 - 1)
+  assert.equal(merged[PAGE_SIZE - 1], initial[PAGE_SIZE - 1])
+  assert.equal(merged.at(-1), next.at(-1))
+  assert.equal(initial.length, PAGE_SIZE)
+  assert.deepEqual(appendBooks(merged, []), merged)
+  for (const width of [280, 320, 679, 680, 820, 1440, 360]) {
+    const cols = columns(width - splitWidth(width))
+    const rows = shelfRows(merged, cols)
+    assert.equal(rows.length, Math.ceil(merged.length / cols))
+    assert.deepEqual(rows.flat(), merged)
+    assert.ok(rows.every(row => row.length > 0 && row.length <= cols))
+  }
+  assert.equal(shelfRows(merged, 1).length, merged.length)
+})
+
+test('tag search and category counts reflect offline books, including uncategorized titles', () => {
+  const books = [
+    { tags: ['English', '短篇'], category: '其他' },
+    { tags: ['短篇', '散文'], category: null },
+    { tags: ['短篇', 'english'], category: '其他' },
+  ]
+  const tags = localTags(books)
+  assert.deepEqual(tags[0], { name: '短篇', count: 3 })
+  assert.deepEqual(matchTags(tags, ' EnG '), [{ name: 'English', count: 2 }])
+  assert.equal(matchTags(tags, '  ').length, 3)
+  assert.equal(matchTags(tags, '无匹配').length, 0)
+  const labels = categoryLabels(localCategories(books))
+  assert.equal(labels[0], '全部分类')
+  assert.equal(labels[CATEGORIES.indexOf('其他') + 1], '其他（2）')
+  assert.equal(labels.at(-1), '未分类（1）')
+  const filter = new ShelfFilter()
+  filter.tag = 'ENGLISH'
+  assert.deepEqual(filter.local(books), [books[0], books[2]])
+  filter.tag = '短篇'
+  filter.category = 'uncategorized'
+  assert.deepEqual(filter.local(books), [books[1]])
+  const query = new URL(filter.path(3), 'https://folio.example').searchParams
+  assert.equal(query.get('offset'), String(3 * PAGE_SIZE))
+  assert.equal(query.get('tag'), '短篇')
+  assert.equal(query.get('category'), 'uncategorized')
+})
+
+test('file and synchronization times use local calendar fields and tolerate missing metadata', () => {
+  assert.equal(fileDate('2026-12-26T09:06:08'), '2026-12-26 09:06')
+  assert.equal(fileDate(null), '—')
+  assert.equal(fileDate('bad date'), '—')
 })

@@ -1,29 +1,33 @@
 import { common } from '@kit.AbilityKit'
-import { Book, Chapter, ChapterList, ChapterSummary, Match, OidcStatus, Progress, SearchResponse, User } from './Models'
+import { Book, Chapter, ChapterList, ChapterSummary, OidcStatus, Progress, SearchResponse, User } from './Models'
 import { ChapterCache } from './ChapterCache'
 import { ProgressStore } from './ProgressStore'
 import { checkBookId, normalizeBase } from './Rules'
-import { accountDirectory, makeDirectory, readText, replaceText, Storage } from './Storage'
-import { AuthResponse, Cancellation, Credentials, restoreCredentials, send, Session, storeCredentials } from './Transport'
+import { accountDirectory, DownloadListener, makeDirectory, readText, replaceText, Storage } from './Storage'
+import { AuthResponse, Cancellation, Credentials, restoreCredentials, send, Session, storeCredentials, TextUpload } from './Transport'
 
+export { DownloadState } from './Storage'
 export { normalizeBase } from './Rules'
 export { ApiError, Cancellation } from './Transport'
 
 interface PasswordInput {
   email: string
   password: string
+  displayName?: string
 }
 
 interface ExchangeInput {
   code: string
 }
 
-const DEFAULT_SERVER = 'https://folio.aimo.plus'
+export const DEFAULT_SERVER = 'https://folio.aimo.plus'
 
 class Folio {
   baseUrl: string = DEFAULT_SERVER
   user: User | null = null
   private root: string = ''
+  private uploadRoot: string = ''
+  private uploads: Set<Cancellation> = new Set()
   private session: Session | null = null
   private files: Storage | null = null
   private recent: ChapterCache | null = null
@@ -35,6 +39,7 @@ class Folio {
 
   async init(context: common.UIAbilityContext): Promise<User | null> {
     if (this.user) return this.user
+    this.uploadRoot = context.cacheDir
     this.root = makeDirectory(context.filesDir + '/folio')
     this.baseUrl = normalizeBase(readText(this.root + '/server', DEFAULT_SERVER))
     const auth = restoreCredentials()
@@ -80,8 +85,9 @@ class Folio {
     return send<OidcStatus>(normalizeBase(base), '/api/auth/oidc/status', 'GET')
   }
 
-  login(base: string, email: string, password: string, register: boolean = false): Promise<User> {
+  login(base: string, email: string, password: string, register: boolean = false, displayName: string = ''): Promise<User> {
     const input: PasswordInput = { email: email.trim().toLowerCase(), password: password }
+    if (register && displayName.trim()) input.displayName = displayName.trim()
     return this.authenticate(base, register ? '/api/auth/register' : '/api/auth/login', input)
   }
 
@@ -98,8 +104,24 @@ class Folio {
     return this.open({ base: base, userId: user.id, accessToken: value, refreshToken: '' }, user, true)
   }
 
+  async refreshProfile(): Promise<User> {
+    const owner = this.user
+    if (!owner) throw new Error('请先登录')
+    const profile = await this.request<User>('/api/auth/me')
+    if (owner !== this.user || profile.id !== owner.id) throw new Error('账号已切换')
+    const dir = accountDirectory(this.root, this.baseUrl, owner.id)
+    replaceText(dir + '/profile', JSON.stringify(profile))
+    // In-flight operations use reference identity to detect an account switch.
+    owner.email = profile.email
+    owner.displayName = profile.displayName
+    owner.avatarUrl = profile.avatarUrl
+    owner.createdAt = profile.createdAt
+    return profile
+  }
+
   async logout(): Promise<void> {
-    this.cancelDownload()
+    this.uploads.forEach((operation: Cancellation) => operation.cancel())
+    this.files?.cancel()
     await this.session?.close()
     this.session = null
     this.user = null
@@ -142,7 +164,21 @@ class Folio {
     }
   }
 
+  private requireOwner(book: Book): void {
+    if (!this.user || this.user.id !== book.userId) throw new Error('账号已切换')
+  }
+
+  // Session guards HTTP responses, but local file reads and cache hits can
+  // also complete after logout or a subsequent login to a different server.
+  private async localResult<T>(pending: Promise<T>): Promise<T> {
+    const owner = this.user
+    const result = await pending
+    if (!owner || owner !== this.user) throw new Error('账号已切换')
+    return result
+  }
+
   withProgress(book: Book): Book {
+    if (this.user?.id !== book.userId) return book
     return this.progress?.merge(book) ?? book
   }
 
@@ -155,16 +191,46 @@ class Folio {
   }
 
   offlineBooks(): Book[] {
-    return (this.files?.booksOnDisk() ?? []).map((book: Book) => this.withProgress(book))
+    return (this.files?.booksOnDisk() ?? []).filter((book: Book) => this.user?.id === book.userId)
+      .map((book: Book) => this.withProgress(book))
   }
 
   isOffline(book: Book): boolean {
-    return this.files?.has(book) ?? false
+    return this.user?.id === book.userId && (this.files?.has(book) ?? false)
   }
 
-  async download(book: Book, progress: (done: number, total: number) => void): Promise<void> {
+  subscribeDownloads(listener: DownloadListener): () => void {
+    if (this.files) return this.files.subscribeDownloads(listener)
+    listener([], true)
+    return () => {}
+  }
+
+  async uploadText(path: string, filename: string, title: string, author: string, operation: Cancellation): Promise<Book> {
+    operation.ensureActive()
+    const upload = new TextUpload(this.uploadRoot, path, filename, title, author)
+    this.uploads.add(operation)
+    try {
+      const book = await this.request<Book>('/api/books/upload', 'POST', upload, operation)
+      operation.ensureActive()
+      if (!book) throw new Error('无法确认导入结果，请刷新书架')
+      this.requireOwner(book)
+      checkBookId(book.id)
+      return book
+    } finally {
+      this.uploads.delete(operation)
+    }
+  }
+
+  async exportText(book: Book, targetUri: string): Promise<void> {
+    const owner = this.user
+    this.requireOwner(book)
+    await this.library().exportText(book, targetUri, () => owner === this.user)
+  }
+
+  async download(book: Book): Promise<void> {
+    this.requireOwner(book)
     const recent = this.recent
-    await this.library().download(this.connection(), book, progress)
+    await this.library().download(this.connection(), book)
     try {
       recent?.clear(book.id)
     } catch (_) {
@@ -172,11 +238,12 @@ class Folio {
     }
   }
 
-  cancelDownload(): void {
-    this.files?.cancel()
+  cancelDownload(bookId: string): void {
+    this.files?.cancel(checkBookId(bookId))
   }
 
   async remove(book: Book): Promise<void> {
+    this.requireOwner(book)
     const recent = this.recent
     await this.library().remove(book)
     recent?.clear(book.id)
@@ -193,12 +260,13 @@ class Folio {
   }
 
   async chapter(book: Book, index: number): Promise<Chapter> {
+    this.requireOwner(book)
     if (!Number.isSafeInteger(index) || index < 0 || index >= book.chapterCount) throw new Error('章节编号无效')
-    if (this.isOffline(book)) return this.library().chapter(book, index)
+    if (this.isOffline(book)) return this.localResult<Chapter>(this.library().chapter(book, index))
     const path = '/api/books/' + checkBookId(book.id) + '/chapters/' + index
     if (!this.recent) return this.request<Chapter>(path)
     const session = this.connection()
-    return this.recent.get(book, index, () => session.request<Chapter>(path))
+    return this.localResult<Chapter>(this.recent.get(book, index, () => session.request<Chapter>(path)))
   }
 
   prefetchNeighbors(book: Book, index: number): void {
@@ -209,17 +277,21 @@ class Folio {
   }
 
   async chapters(book: Book): Promise<ChapterSummary[]> {
-    if (this.isOffline(book)) return this.library().index(book)
+    this.requireOwner(book)
+    if (this.isOffline(book)) return this.localResult<ChapterSummary[]>(this.library().index(book))
     const result = await this.request<ChapterList>('/api/books/' + checkBookId(book.id) + '/chapters')
     return result.chapters
   }
 
-  async search(book: Book, q: string): Promise<Match[]> {
+  async search(book: Book, q: string, operation?: Cancellation): Promise<SearchResponse> {
+    this.requireOwner(book)
+    operation?.ensureActive()
     const query = q.trim()
-    if (!query) return []
-    if (this.isOffline(book)) return this.library().search(book, query)
+    if (!query) return { bookId: book.id, query: query, matches: [], totalMatches: 0, truncated: false }
+    if (query.length > 100) throw new Error('搜索内容最多 100 个字符')
+    if (this.isOffline(book)) return this.localResult<SearchResponse>(this.library().search(book, query, operation))
     const path = '/api/books/' + checkBookId(book.id) + '/search?q=' + encodeURIComponent(query)
-    return (await this.request<SearchResponse>(path)).matches
+    return this.request<SearchResponse>(path, 'GET', undefined, operation)
   }
 }
 

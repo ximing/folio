@@ -1,8 +1,8 @@
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
-import { folio } from '../data/Folio'
+import { DEFAULT_SERVER, folio } from '../data/Folio'
 import { User } from '../data/Models'
-import { normalizeBase } from '../data/Rules'
+import { loginOrigin, normalizeBase, registrationProblem } from '../data/Rules'
 import { callbackCode } from '../components/Library'
 
 @Component
@@ -11,7 +11,9 @@ export struct Login {
   @StorageLink('loginCallback') @Watch('consume') callback: string = ''
   @State server: string = folio.baseUrl
   @State email: string = ''
+  @State nickname: string = ''
   @State password: string = ''
+  @State confirmation: string = ''
   @State token: string = ''
   @State message: string = ''
   @State mode: number = 0
@@ -33,13 +35,29 @@ export struct Login {
     this.check()
   }
 
+  private editServer(value: string): void {
+    this.checkId++
+    this.server = value
+    this.oidc = false
+    this.register = false
+    this.mode = 0
+    this.password = ''
+    this.confirmation = ''
+    this.nickname = ''
+    this.token = ''
+    this.message = ''
+  }
+
   private async check(): Promise<void> {
     const request = ++this.checkId
     this.oidc = false
     this.register = false
     try {
-      const status = await folio.status(normalizeBase(this.server))
+      const origin = loginOrigin(this.server)
+      const status = await folio.status(origin)
       if (request !== this.checkId) return
+      this.server = origin
+      this.message = ''
       this.oidc = status.enabled
       this.register = status.registrationEnabled === true
       this.showServer = false
@@ -74,7 +92,7 @@ export struct Login {
     this.busy = true
     this.message = ''
     try {
-      const origin = normalizeBase(this.server)
+      const origin = loginOrigin(this.server)
       this.attempt.putSync('origin', origin)
       this.attempt.putSync('at', Date.now())
       await this.attempt.flush()
@@ -99,11 +117,15 @@ export struct Login {
     this.busy = true
     this.message = ''
     try {
-      const origin = normalizeBase(this.server)
+      const origin = loginOrigin(this.server)
       const register = this.mode === 2
       if (register && !this.register) throw new Error('服务器未开放注册')
       if (this.mode === 1 ? !this.token.trim() : (!this.email.trim() || !this.password)) {
         throw new Error('请先填写完整的登录信息')
+      }
+      if (register) {
+        const problem = registrationProblem(this.password, this.confirmation, this.nickname)
+        if (problem) throw new Error(problem)
       }
       try {
         this.attempt?.clearSync()
@@ -112,8 +134,9 @@ export struct Login {
         this.attempt = undefined
       }
       const user = this.mode === 1 ? await folio.pat(origin, this.token.trim()) :
-        await folio.login(origin, this.email.trim(), this.password, register)
+        await folio.login(origin, this.email.trim(), this.password, register, register ? this.nickname.trim() : '')
       this.password = ''
+      this.confirmation = ''
       this.token = ''
       this.onLogin(user)
     } catch (error) {
@@ -140,6 +163,8 @@ export struct Login {
         this.message = ''
         this.mode = mode
         this.password = ''
+        this.confirmation = ''
+        this.nickname = ''
         this.token = ''
       })
   }
@@ -160,9 +185,18 @@ export struct Login {
           } else {
             TextInput({ text: this.email, placeholder: '邮箱' }).type(InputType.Email).maxLength(255)
               .height(50).borderRadius(12).onChange(value => { this.email = value })
+            if (this.mode === 2) {
+              TextInput({ text: this.nickname, placeholder: '昵称（选填）' }).maxLength(64)
+                .height(50).borderRadius(12).onChange(value => { this.nickname = value })
+            }
             TextInput({ text: this.password, placeholder: this.mode === 2 ? '密码，至少 8 位' : '密码' })
               .type(InputType.Password).maxLength(128).height(50).borderRadius(12)
-              .onChange(value => { this.password = value }).onSubmit(() => this.submit())
+              .onChange(value => { this.password = value }).onSubmit(() => { if (this.mode === 0) this.submit() })
+            if (this.mode === 2) {
+              TextInput({ text: this.confirmation, placeholder: '再次输入密码' }).type(InputType.Password)
+                .maxLength(128).height(50).borderRadius(12)
+                .onChange(value => { this.confirmation = value }).onSubmit(() => this.submit())
+            }
           }
           if (this.message) {
             Text(this.message).fontColor($r('app.color.danger')).fontSize(14).width('100%')
@@ -188,23 +222,21 @@ export struct Login {
           }.width('100%')
           if (this.showServer) {
             TextInput({ text: this.server, placeholder: 'https://…' }).type(InputType.URL)
-              .borderRadius(12).onChange(value => {
-                this.server = value
-                this.checkId++
-                this.oidc = false
-                this.register = false
-                this.mode = 0
-                this.message = ''
-              }).onSubmit(() => this.check())
-            Button('检查连接').backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
-              .onClick(() => this.check())
+              .borderRadius(12).onChange(value => this.editServer(value)).onSubmit(() => this.check())
+            Row({ space: 6 }) {
+              Button('恢复默认').layoutWeight(1).fontSize(14).backgroundColor(Color.Transparent)
+                .fontColor($r('app.color.accent')).onClick(() => {
+                  this.editServer(DEFAULT_SERVER)
+                  this.check()
+                })
+              Button('检查连接').layoutWeight(1).fontSize(14).backgroundColor($r('app.color.soft'))
+                .fontColor($r('app.color.accent')).onClick(() => this.check())
+            }.width('100%')
           } else {
             Text('服务器   ' + this.server.replace('https://', '') + '   ›').maxLines(2)
               .fontSize(14).fontColor($r('app.color.muted')).padding(8).onClick(() => {
                 this.showServer = true
-                this.password = ''
-                this.token = ''
-                this.message = ''
+                this.editServer(this.server)
               })
           }
         }.width('100%').backgroundColor($r('app.color.card')).borderRadius(24)
