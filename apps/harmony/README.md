@@ -89,7 +89,7 @@ BUILD_MODE=release bash scripts/build.sh
 - `Folio-HarmonyOS-X.Y.Z-unsigned.zip` 包含 APP、同一份 HAP 及二者的 `SHA256SUMS.txt`。
 - `SHA256SUMS-HarmonyOS.txt` 用于校验独立 HAP 和 ZIP。将三个附件下载到同一目录后运行 `shasum -a 256 -c SHA256SUMS-HarmonyOS.txt`。
 
-**当前产物未签名，只适合验证构建，无法直接安装。** 工作流只在上传附件的独立作业中授予仓库写权限。构建作业使用 JDK 17 和华为 Command Line Tools 6.0.2.670（API 22），通过[固定版本的公开目录](https://github.com/hhtczengjing/ohos_command_line_tools/blob/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.0.2.670.json) 获取华为 CDN 地址，解压前校验固定的 SHA-256，命中缓存也重新校验。更新工具链时一并核对下载源、摘要、缓存键和 SDK 版本。
+**上述流水线产物未签名，供验证构建，无法直接安装。** 工作流只在上传附件的独立作业中授予仓库写权限。构建作业使用 JDK 17 和华为 Command Line Tools 6.0.2.670（API 22），通过[固定版本的公开目录](https://github.com/hhtczengjing/ohos_command_line_tools/blob/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.0.2.670.json) 获取华为 CDN 地址，解压前校验固定的 SHA-256，命中缓存也重新校验。更新工具链时一并核对下载源、摘要、缓存键和 SDK 版本。
 
 在无签名配置的干净工程里可复现打包。macOS 默认使用 DevEco Studio，Linux 需设置 `JAVA_HOME` 和指向解压后 `command-line-tools` 目录的 `HARMONY_CLI_HOME`。
 
@@ -99,6 +99,33 @@ python3 -B -m unittest discover -s tests -p 'test_release.py'
 ```
 
 产物位于 `build/releases/<版本号>/`。脚本调用一次 `assembleApp`，核对 APP 和 HAP 的包名、版本、设备类型、发布模式与离线词典。可用 `--tag vX.Y.Z` 测试指定版本，构建结束后恢复原来的应用配置。
+
+### 在本机签名
+
+macOS 上可用 `scripts/sign.py` 为已核对来源的构建签名。GitHub 托管的 runner 只生成未签名附件。共享证书时每个应用仍需自己的 Profile，私钥、口令和调试包保留在签名机。
+
+在 `~/.config/folio/harmony-release/` 存放 `folio-release.p7b` 和 `signing.json`。调试使用独立的 `~/.config/folio/harmony-debug/`，放入 `folio-debug.p7b` 和调试证书对应的 `signing.json`。目录权限设为 `700`，文件权限设为 `600`。配置示例如下，口令文件仅包含一行密钥库与私钥共用的口令。
+
+```json
+{
+  "appId": "<华为开发者后台的 APP ID>",
+  "alias": "<密钥别名>",
+  "keystore": "~/.config/folio/harmony-release/release.p12",
+  "passwordFile": "~/.config/folio/harmony-release/.p12-pass",
+  "certificateChain": "~/.config/folio/harmony-release/release-chain.cer"
+}
+```
+
+发布签名前核对标签、提交和 GitHub Actions 构建记录，将构建日志中未签名 ZIP 的 SHA-256 赋给 `ZIP_SHA256`。使用与构建相同版本的词典。
+
+```sh
+python3 -B scripts/sign.py ~/Downloads/Folio-HarmonyOS-0.2.0-unsigned.zip --sha256 "$ZIP_SHA256"
+# 调试时只需要下面两步
+BUILD_MODE=debug bash scripts/build.sh
+python3 -B scripts/sign.py entry/build/default/outputs/default/entry-default-unsigned.hap
+```
+
+脚本检查应用 ID、包名、证书、Profile 类型和有效期，分别签名并验签，核对包内原有文件。发布产物在 `build/releases/<版本号>/release/`。向已有 Release 追加 `*-signed.hap`、`*-signed.zip` 和 `SHA256SUMS-HarmonyOS-signed.txt` 时，保留原未签名附件。ZIP 包含独立签名的 APP、HAP 和内部校验清单。应用市场发布签名用于[上架分发](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/appgallery-kit-faq-0032)，无法直接在普通设备上调试。调试包在同级 `debug/`，只供 Profile 授权的设备使用，包含设备标识，禁止公开上传。
 
 ## 验证
 

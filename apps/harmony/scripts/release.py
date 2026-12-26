@@ -58,10 +58,17 @@ def checksums(files):
 
 def package(pack, output, name, code):
     hap = verify(pack, name, code)
-    stem = f"Folio-HarmonyOS-{name}-unsigned"
+    write_assets(output, name, hap, pack, signed=False)
+
+
+def write_assets(output, name, hap, pack, *, signed):
+    suffix = "signed" if signed else "unsigned"
+    stem = f"Folio-HarmonyOS-{name}-{suffix}"
     files = {stem + ".hap": hap, stem + ".app": pack}
     output.mkdir(parents=True, exist_ok=True)
     (output / (stem + ".hap")).write_bytes(hap)
+    if signed:
+        (output / (stem + ".app")).write_bytes(pack)
     # GitHub may reject standalone .app files. Keep the App Pack in a ZIP.
     bundle = output / (stem + ".zip")
     with ZipFile(bundle, "w", ZIP_DEFLATED) as archive:
@@ -69,7 +76,8 @@ def package(pack, output, name, code):
             archive.writestr(filename, data)
         archive.writestr("SHA256SUMS.txt", checksums(files))
     manifest = checksums({stem + ".hap": hap, bundle.name: bundle.read_bytes()})
-    (output / "SHA256SUMS-HarmonyOS.txt").write_text(manifest)
+    checksum_file = "SHA256SUMS-HarmonyOS-signed.txt" if signed else "SHA256SUMS-HarmonyOS.txt"
+    (output / checksum_file).write_text(manifest)
     print(manifest, end="")
 
 
