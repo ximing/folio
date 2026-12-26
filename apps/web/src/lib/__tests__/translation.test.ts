@@ -52,7 +52,12 @@ describe('Reading translation', () => {
 
   it('aligns sparse translations without shifting another paragraph into a gap', () => {
     const html = plain(view('bilingual', [null, 'She opened a book.']));
-    expect(html).toContain('停了。</span></p><p>她翻开书。<span class="translated-text" lang="en">She opened a book.');
+    const paragraphs = html.match(/<p\b[^>]*>.*?<\/p>/gs) ?? [];
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0]).toContain('data-paragraph="0"');
+    expect(paragraphs[0]).not.toContain('translated-text');
+    expect(paragraphs[1]).toContain('data-paragraph="1"');
+    expect(paragraphs[1]).toContain('她翻开书。<span class="translated-text" lang="en">She opened a book.');
     expect(html.match(/translated-text/g)).toHaveLength(1);
   });
 

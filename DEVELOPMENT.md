@@ -82,11 +82,11 @@ pnpm --filter @folio/mobile android
 
 登录页可切换服务器地址。真机调试时填写设备能访问的服务地址。`pnpm build` 对移动端执行类型检查，生成 APK 使用 [Android 发布工作流](.github/workflows/android-release.yml)。
 
-发布 GitHub Release 会触发正式构建。工作流生成 `arm64-v8a` 安装包 `folio-release.apk` 和校验文件 `SHA256SUMS.txt`。正式签名材料仅通过受保护的环境配置提供。覆盖升级需要与已安装版本使用同一签名。
+发布 Android 版本的 GitHub Release 会触发正式构建。鸿蒙专用的 `harmony-v` 标签跳过 APK 构建。工作流生成 `arm64-v8a` 安装包 `folio-release.apk` 和校验文件 `SHA256SUMS.txt`。正式签名材料仅通过受保护的环境配置提供。覆盖升级需要与已安装版本使用同一签名。
 
 ## 鸿蒙原生客户端
 
-DevEco Studio 工程位于 [apps/harmony](apps/harmony/README.md)，独立于 pnpm 和 Android 构建。可在仓库根运行 `bash apps/harmony/scripts/build.sh` 构建未签名 HAP，用 `node --test apps/harmony/tests/*.test.mjs` 检查数据层、窗口布局、分页、翻译和离线词典。签名、模拟缩放与真机验收见工程说明。
+DevEco Studio 工程位于 [apps/harmony](apps/harmony/README.md)，独立于 pnpm 和 Android 构建。可在仓库根运行 `bash apps/harmony/scripts/build.sh` 构建未签名 HAP，用 `node --test apps/harmony/tests/*.test.mjs` 检查数据层、窗口布局、分页、翻译和离线词典。GitHub CI 运行鸿蒙主机测试。HAP 在装有 DevEco Studio 的构建机上生成。鸿蒙版本单独使用 `harmony-v<版本号>` 标签，版本号取自 `apps/harmony/AppScope/app.json5`。保留 Android 的 Latest 下载入口，鸿蒙版单独管理，未签名包只作构建验证。签名、模拟缩放与真机验收见工程说明。
 
 ## 命令行工具
 
