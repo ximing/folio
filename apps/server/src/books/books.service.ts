@@ -78,6 +78,7 @@ import {
   signCoverUrl,
   validateCoverUpload,
 } from '../storage/s3.js';
+import { downloadRange, type DownloadRange } from './download-range.js';
 import { searchInBookBuffer } from './inbook-search.js';
 import {
   countWords,
@@ -1302,15 +1303,31 @@ export async function deleteBookCover(userId: string, bookId: string): Promise<B
 export async function getBookDownload(
   userId: string,
   bookId: string,
-): Promise<{ stream: ReadStream; filename: string; fileSizeBytes: number }> {
+  requested?: string,
+  ifRange?: string,
+): Promise<{
+  stream: ReadStream | null;
+  filename: string;
+  fileSizeBytes: number;
+  etag: string;
+  range: DownloadRange;
+}> {
   const row = await getOwnedBookRow(userId, bookId);
-  const stream = (await openLocalBook(row)).createReadStream();
+  const etag = '"' + row.contentSha256 + '"';
+  const fileSizeBytes = Number(row.fileSizeBytes);
+  const range = downloadRange(fileSizeBytes, etag, requested, ifRange);
+  // Scope validation, size, ETag and the opened object to one immutable revision.
+  const stream = range.status === 416 ? null : (await openLocalBook(row)).createReadStream(
+    range.status === 206 ? { start: range.start, end: range.end } : undefined,
+  );
   const safeBase = row.title.replace(/[\\/:*?"<>|\r\n]+/g, '_').trim() || row.id;
   const filename = safeBase.toLowerCase().endsWith('.txt') ? safeBase : `${safeBase}.txt`;
   return {
     stream,
     filename,
-    fileSizeBytes: Number(row.fileSizeBytes),
+    fileSizeBytes,
+    etag,
+    range,
   };
 }
 

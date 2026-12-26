@@ -248,11 +248,25 @@ export function registerBookRoutes(app: FastifyInstance): void {
 
   app.get('/api/books/:id/download', auth, async (req, reply) => {
     const { id } = bookIdParamsSchema.parse(req.params);
-    const { stream, filename, fileSizeBytes } = await getBookDownload(requireUser(req).id, id);
+    const validator = req.headers['if-range'];
+    const { stream, filename, fileSizeBytes, etag, range } = await getBookDownload(
+      requireUser(req).id,
+      id,
+      req.headers.range,
+      Array.isArray(validator) ? '' : validator,
+    );
+    reply.header('Accept-Ranges', 'bytes').header('ETag', etag);
+    if (range.status === 416) {
+      return reply.code(416).header('Content-Range', 'bytes */' + fileSizeBytes).send();
+    }
+    if (range.status === 206) {
+      reply.code(206).header('Content-Range', 'bytes ' + range.start + '-' + range.end + '/' + fileSizeBytes);
+    }
+    const length = range.status === 206 ? range.end - range.start + 1 : fileSizeBytes;
     return reply
       .header('Content-Type', 'text/plain; charset=utf-8')
       .header('Content-Disposition', encodeContentDisposition(filename))
-      .header('Content-Length', String(fileSizeBytes))
+      .header('Content-Length', String(length))
       .send(stream);
   });
 

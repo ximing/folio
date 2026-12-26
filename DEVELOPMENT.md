@@ -88,6 +88,10 @@ pnpm --filter @folio/mobile android
 
 DevEco Studio 工程位于 [apps/harmony](apps/harmony/README.md)，独立于 pnpm 和 Android 构建。可在仓库根运行 `bash apps/harmony/scripts/build.sh` 构建未签名 HAP，用 `node --test apps/harmony/tests/*.test.mjs` 检查数据层、窗口布局、分页、翻译和离线词典。GitHub CI 运行鸿蒙主机测试。HAP 在装有 DevEco Studio 的构建机上生成。鸿蒙版本单独使用 `harmony-v<版本号>` 标签，版本号取自 `apps/harmony/AppScope/app.json5`。保留 Android 的 Latest 下载入口，鸿蒙版单独管理，未签名包只作构建验证。签名、模拟缩放与真机验收见工程说明。
 
+整本下载沿用鉴权接口 `GET /api/books/:id/download`。服务端支持单段 `Range: bytes=…`，以书籍内容摘要作为强 ETag。匹配的区间返回 206 和 `Content-Range`，超出文件范围返回 416。`If-Range` 失配或请求多个区间时返回完整的 200，旧客户端仍可整本下载。反代需透传 Range、If-Range 和响应头，避免改写正文字节。部署此变更无需新增配置或数据库迁移。鸿蒙客户端恢复时校验内容摘要，旧服务端忽略区间时可重新整本下载。
+
+可在仓库根运行 `apps/server/node_modules/.bin/vitest run apps/server/src/books/download-*.test.ts` 单独检查范围解析及真实文件流。用例通过 Fastify 注入请求并模拟鉴权和书籍查询。完整服务端集成测试仍依赖专用测试环境。
+
 ## 命令行工具
 
 在网页版「个人设置」的「APP Key」中创建访问令牌，创建时只展示一次。建议通过环境变量 `FOLIO_URL` 和 `FOLIO_API_KEY` 提供服务地址和令牌，避免在命令历史中留下密钥。

@@ -46,6 +46,9 @@ jobs:
       - name: Mobile lint tokens
         run: pnpm --filter @folio/mobile lint:tokens
 
+      - name: Download ranges and HTTP file streaming
+        run: apps/server/node_modules/.bin/vitest run apps/server/src/books/download-*.test.ts
+
       - name: Unit tests
         run: |
           pnpm --filter @folio/api-client test

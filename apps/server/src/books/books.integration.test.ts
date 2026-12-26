@@ -348,6 +348,30 @@ runDb('Books, TXT ingestion, search, chapters, progress & isolation (real PG)', 
     expect(dlRes.statusCode).toBe(200);
     expect(dlRes.headers['content-disposition']).toContain('attachment;');
     expect(dlRes.body).toContain('塔罗会');
+    expect(dlRes.headers['accept-ranges']).toBe('bytes');
+    const etag = '"' + book2.contentSha256 + '"';
+    expect(dlRes.headers.etag).toBe(etag);
+    const bytes = dlRes.rawPayload;
+    const download = (range: string, validator = etag) => app.inject({
+      method: 'GET',
+      url: '/api/books/' + book2.id + '/download',
+      headers: { authorization: 'Bearer ' + tokenA, range, 'if-range': validator },
+    });
+    const tail = await download('bytes=7-');
+    expect(tail.statusCode).toBe(206);
+    expect(tail.headers['content-range']).toBe('bytes 7-' + (bytes.length - 1) + '/' + bytes.length);
+    expect(tail.headers['content-length']).toBe(String(bytes.length - 7));
+    expect(tail.rawPayload).toEqual(bytes.subarray(7));
+    const head = await download('bytes=0-6');
+    expect(Buffer.concat([head.rawPayload, tail.rawPayload])).toEqual(bytes);
+    expect((await download('bytes=-6')).rawPayload).toEqual(bytes.subarray(-6));
+    const stale = await download('bytes=7-', '"stale"');
+    expect(stale.statusCode).toBe(200);
+    expect(stale.rawPayload).toEqual(bytes);
+    const invalid = await download('bytes=' + bytes.length + '-');
+    expect(invalid.statusCode).toBe(416);
+    expect(invalid.headers['content-range']).toBe('bytes */' + bytes.length);
+
 
     // 9. PATCH metadata, tags, category & serialStatus + GET /api/books/categories
     const patchRes = await app.inject({
