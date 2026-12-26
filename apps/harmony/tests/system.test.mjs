@@ -174,3 +174,9 @@ test('widget stores only a thumbnail, clears it on logout and throttles failed i
   assert.equal(pub.target(ticket),'')
   assert.equal(cards.at(-1).view.heading,'从书架开始')
 })
+
+test('entry ability respects the system rotation lock switch', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')).module
+  const ability = manifest.abilities.find(a => a.name === manifest.mainElement)
+  assert.equal(ability.orientation, 'auto_rotation_restricted')
+})

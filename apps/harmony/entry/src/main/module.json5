@@ -16,7 +16,7 @@
       "startWindowBackground": "$color:canvas",
       "exported": true,
       "launchType": "singleton",
-      "orientation": "auto_rotation",
+      "orientation": "auto_rotation_restricted",
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
         {
