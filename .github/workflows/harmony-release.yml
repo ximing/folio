@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: harmony-release-${{ github.ref }}
+  group: harmony-release-${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
   cancel-in-progress: false
 
 env:
@@ -67,8 +67,12 @@ jobs:
             catalog=https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.0.2.670.json
             url=$(curl -fsS --retry 3 --max-time 30 "$catalog" | jq -er '.platforms["linux-x64"].downloadUrl')
             [[ "$url" == https://contentcenter-vali-drcn.dbankcdn.cn/*/commandline-tools-linux-x64-6.0.2.670.zip\?* ]]
-            curl --proto '=https' -fsS --retry 2 --connect-timeout 30 --max-time 1000 \
-              --retry-max-time 1100 --output deveco.zip "$url"
+            echo "::add-mask::$url"
+            # The first fetch is ~2 GiB. Resume individual byte ranges on slow routes.
+            aria2c --no-conf --max-connection-per-server=8 --split=8 --min-split-size=16M \
+              --file-allocation=none --connect-timeout=30 --timeout=60 --max-tries=4 --retry-wait=5 \
+              --summary-interval=30 --show-console-readout=false --download-result=hide \
+              --out=deveco.zip "$url"
           fi
           echo "$sha  deveco.zip" | sha256sum --check
 

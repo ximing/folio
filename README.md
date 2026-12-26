@@ -81,7 +81,7 @@ Folio 是一座可以自己搭建的私人小说书库。在电脑上整理 TXT�
   <img src="apps/harmony/preview/reader.jpg" width="68%" alt="折叠屏展开后显示目录与正文">
 </p>
 
-*截图使用示例数据。当前提供源码与[构建和签名说明](apps/harmony/README.md#构建)。*
+*截图使用示例数据。[GitHub Releases](https://github.com/ximing/folio/releases) 提供未签名的鸿蒙构建包，不能直接安装。详见[构建、校验与签名说明](apps/harmony/README.md#github-release)。*
 
 ## 追连载，补缺章
 

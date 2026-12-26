@@ -86,7 +86,7 @@ pnpm --filter @folio/mobile android
 
 ## 鸿蒙原生客户端
 
-DevEco Studio 工程位于 [apps/harmony](apps/harmony/README.md)，独立于 pnpm 和 Android 构建。可在仓库根运行 `bash apps/harmony/scripts/build.sh` 构建未签名 HAP，用 `node --test apps/harmony/tests/*.test.mjs` 检查数据层、窗口布局、分页、翻译和离线词典。GitHub CI 运行鸿蒙主机测试。HAP 在装有 DevEco Studio 的构建机上生成。鸿蒙版本单独使用 `harmony-v<版本号>` 标签，版本号取自 `apps/harmony/AppScope/app.json5`。保留 Android 的 Latest 下载入口，鸿蒙版单独管理，未签名包只作构建验证。签名、模拟缩放与真机验收见工程说明。
+DevEco Studio 工程位于 [apps/harmony](apps/harmony/README.md)，独立于 pnpm 和 Android 构建。可在仓库根运行 `bash apps/harmony/scripts/build.sh` 构建未签名 HAP，用 `node --test apps/harmony/tests/*.test.mjs` 检查数据层、窗口布局、分页、翻译和离线词典。GitHub CI 运行鸿蒙主机测试。[鸿蒙发布工作流](.github/workflows/harmony-release.yml) 在发布常规 Release 时自动追加 HAP、含 APP 的 ZIP 和独立的 SHA-256 文件。单独发布鸿蒙版用 `harmony-v<版本号>`，选为预发布并保留 Android Latest 下载入口。当前鸿蒙产物未签名，只作构建验证。手动补传、版本规则和本地打包见[鸿蒙发布说明](apps/harmony/README.md#github-release)。
 
 整本下载沿用鉴权接口 `GET /api/books/:id/download`。服务端支持单段 `Range: bytes=…`，以书籍内容摘要作为强 ETag。匹配的区间返回 206 和 `Content-Range`，超出文件范围返回 416。`If-Range` 失配或请求多个区间时返回完整的 200，旧客户端仍可整本下载。反代需透传 Range、If-Range 和响应头，避免改写正文字节。部署此变更无需新增配置或数据库迁移。鸿蒙客户端恢复时校验内容摘要，旧服务端忽略区间时可重新整本下载。
 

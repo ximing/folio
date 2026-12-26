@@ -73,6 +73,33 @@ BUILD_MODE=release bash scripts/build.sh
 
 构建时 `hvigorfile.ts` 读取仓库里的 [ECDICT 数据与许可](../../packages/api-client/dictionary)，按首字母生成 26 个分片并打入 HAP。ArkTS 接口以 [DTO](../../packages/dto/src) 和 [HTTP 客户端](../../packages/api-client/src) 的约定为准。变更接口时请一并核对 `entry/src/main/ets/data`、`features` 和 `reader` 下的类型与请求。
 
+## GitHub Release
+
+发布 GitHub Release 或预发布版时，[Build HarmonyOS Release](../../.github/workflows/harmony-release.yml) 会在 GitHub 托管的 Ubuntu x64 环境中测试、构建和上传附件。仅推送标签或保存草稿不会发布附件。
+
+| 入口 | 结果 |
+| --- | --- |
+| 发布 `vX.Y.Z`、`mobile-vX.Y.Z` 或 `X.Y.Z` | 鸿蒙和 Android 分别构建，附件放到同一个 Release |
+| 发布 `harmony-vX.Y.Z` | 只构建鸿蒙版。建议标记为预发布版，并取消设为 Latest，保留 Android 自动更新入口 |
+| Actions → Build HarmonyOS Release → Run workflow | 默认只生成 Actions 构件。选择已有 Release 的标签并勾选 `attach` 可补传同一标签的鸿蒙附件 |
+
+带标签的构建以标签中的版本号为准。分支构建使用 `AppScope/app.json5`。`versionCode = X × 10000 + Y × 100 + Z`，Y 和 Z 各限 0–99。发布前确认版本号递增。Android 更新器读取的 Release 正文和 `SHA256SUMS.txt` 由 Android 流程维护，鸿蒙流程只上传以下附件。
+
+- `Folio-HarmonyOS-X.Y.Z-unsigned.hap` 是从 APP 中提取的原始应用模块。
+- `Folio-HarmonyOS-X.Y.Z-unsigned.zip` 包含 APP、同一份 HAP 及二者的 `SHA256SUMS.txt`。
+- `SHA256SUMS-HarmonyOS.txt` 用于校验独立 HAP 和 ZIP。将三个附件下载到同一目录后运行 `shasum -a 256 -c SHA256SUMS-HarmonyOS.txt`。
+
+**当前产物未签名，只适合验证构建，无法直接安装。** 工作流只在上传附件的独立作业中授予仓库写权限。构建作业使用 JDK 17 和华为 Command Line Tools 6.0.2.670（API 22），通过[固定版本的公开目录](https://github.com/hhtczengjing/ohos_command_line_tools/blob/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.0.2.670.json) 获取华为 CDN 地址，解压前校验固定的 SHA-256，命中缓存也重新校验。更新工具链时一并核对下载源、摘要、缓存键和 SDK 版本。
+
+在无签名配置的干净工程里可复现打包。macOS 默认使用 DevEco Studio，Linux 需设置 `JAVA_HOME` 和指向解压后 `command-line-tools` 目录的 `HARMONY_CLI_HOME`。
+
+```sh
+python3 -B scripts/release.py
+python3 -B -m unittest discover -s tests -p 'test_release.py'
+```
+
+产物位于 `build/releases/<版本号>/`。脚本调用一次 `assembleApp`，核对 APP 和 HAP 的包名、版本、设备类型、发布模式与离线词典。可用 `--tag vX.Y.Z` 测试指定版本，构建结束后恢复原来的应用配置。
+
 ## 验证
 
 用 Node.js 22.19 或更高版本从本目录运行。主机测试使用本地文件和模拟的系统接口。预览脚本在新建的临时目录编译无签名副本，把登录与读书数据换成示例，打印截图和日志所在目录。预览不会修改当前工程的入口或构建产物。阅读示例的书架停在第 1 章，模拟云端进度为第 5 章。
