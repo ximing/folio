@@ -7,7 +7,7 @@ import { User } from '../data/Models'
 import { bytes } from '../components/Library'
 import { Chooser, confirmRemoval, FeatureBar } from '../features/FeatureUI'
 import { Options } from '../reader/Options'
-import { papers, Typesetting } from '../reader/Paper'
+import { papers, readTypesetting, Typesetting } from '../reader/Paper'
 import { original } from '../reader/Translation'
 
 export function applyTheme(ui: UIContext, index: number): void {
@@ -46,10 +46,7 @@ export struct Account {
     try {
       this.version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
     } catch (_) {}
-    try {
-      const raw = folio.read('reader-style')
-      if (raw) this.settings = JSON.parse(raw) as Typesetting
-    } catch {}
+    this.settings = readTypesetting(folio.read('reader-style'))
   }
 
   aboutToDisappear(): void {
@@ -152,8 +149,8 @@ export struct Account {
       if (this.panel === 'preferences') {
         FeatureBar({ title: '阅读偏好', onClose: () => this.panel = '' })
         Column() {
-          Options({ settings: this.$settings, paper: papers[this.settings.paper], preference: original() })
-        }.layoutWeight(1).width('100%').backgroundColor(papers[this.settings.paper].bg)
+          Options({ settings: this.$settings, paper: papers[this.settings.paper] ?? papers[0], preference: original(), preview: true })
+        }.layoutWeight(1).width('100%').backgroundColor((papers[this.settings.paper] ?? papers[0]).bg)
       } else if (this.panel === 'license') {
         FeatureBar({ title: 'ECDICT 许可', onClose: () => this.panel = '' })
         Scroll() {

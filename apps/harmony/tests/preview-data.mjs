@@ -180,7 +180,9 @@ export function inject(app, screen) {
       '    this.open()\n    setTimeout(() => this.scrub(8, SliderChangeMode.End), 7400)'))
   }
   if (screen === 'scrub' || screen === 'translation') {
-    const action = screen === 'scrub' ? 'this.scrub(8, SliderChangeMode.Moving)' : 'this.toggle("翻译")'
+    const action = screen === 'scrub'
+      ? '{ this.chrome = true; this.scrub(8, SliderChangeMode.Moving) }'
+      : 'this.toggle("翻译")'
     edit('reader/Reader', source => source.replace('    this.open()', '    this.open()\n    setTimeout(() => ' + action + ', 700)'))
   }
   edit('pages/Index', source => {

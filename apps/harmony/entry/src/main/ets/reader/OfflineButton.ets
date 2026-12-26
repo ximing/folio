@@ -7,6 +7,7 @@ import { Paper } from './Paper'
 export struct OfflineButton {
   @Require @Prop book: Book
   @Require @Prop paper: Paper
+  @Prop compact: boolean = false
   @State private percent: number = -1
   @State private saved: boolean = false
   @State private paused: boolean = false
@@ -69,18 +70,38 @@ export struct OfflineButton {
   }
 
   private caption(): string {
-    if (this.percent >= 0) return this.paused ? '已暂停' : this.percent + '%'
+    if (this.percent >= 0) return this.paused ? '暂停' : this.percent + '%'
     if (this.partial >= 0) return '续传'
     if (this.update) return '更新'
     return this.saved ? '已缓存' : '离线'
   }
 
+  private accessLabel(): string {
+    if (this.percent >= 0) return this.caption() + '，点按管理下载'
+    if (this.partial >= 0) return '已下载 ' + this.partial + '%，点按续传'
+    if (this.saved) return '已缓存整本'
+    if (this.update) return '更新离线版本'
+    return '离线缓存整本'
+  }
+
   build() {
-    Button(this.caption(), { type: ButtonType.Normal })
-      .fontSize(14).fontWeight(FontWeight.Medium).height(42).padding({ left: 6, right: 6 })
-      .backgroundColor(Color.Transparent).fontColor(this.paper.accent)
-      .accessibilityText(this.percent >= 0 ? this.caption() + '，点按管理下载' :
-        this.partial >= 0 ? '已下载 ' + this.partial + '%，点按续传' :
-        this.saved ? '已缓存整本' : this.update ? '更新离线版本' : '离线缓存整本').onClick(() => this.choose())
+    if (this.compact) {
+      Row() {
+        if (this.percent >= 0) {
+          Text(this.caption()).fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.paper.accent)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 }).borderRadius(10).backgroundColor(this.paper.soft)
+        } else {
+          Image(this.saved ? $r('app.media.reader_offline_done') : $r('app.media.reader_download'))
+            .width(20).height(20)
+            .fillColor(this.saved || this.partial >= 0 || this.update ? this.paper.accent : this.paper.ink)
+        }
+      }.constraintSize({ minWidth: 40 }).height(40).justifyContent(FlexAlign.Center).borderRadius(12)
+        .accessibilityGroup(true).accessibilityText(this.accessLabel()).onClick(() => this.choose())
+    } else {
+      Button(this.caption(), { type: ButtonType.Normal })
+        .fontSize(14).fontWeight(FontWeight.Medium).height(38).borderRadius(10).padding({ left: 10, right: 10 })
+        .backgroundColor(Color.Transparent).fontColor(this.paper.accent)
+        .accessibilityText(this.accessLabel()).onClick(() => this.choose())
+    }
   }
 }

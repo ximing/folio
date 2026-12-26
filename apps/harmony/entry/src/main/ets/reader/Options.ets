@@ -1,4 +1,4 @@
-import { Paper, papers, Typesetting } from './Paper'
+import { LayoutPreset, layoutPresets, matchingPreset, Paper, papers, Typesetting, withPaper, withPreset } from './Paper'
 import { Preference } from './Translation'
 import { languageIds as languages, languageNames as labels } from '../features/ModelForm'
 
@@ -10,12 +10,15 @@ export struct Options {
   @Require @Prop @Watch('syncPair') preference: Preference
   @Link settings: Typesetting
   @Prop translating: boolean = false
+  @Prop preview: boolean = false
+  @Prop maxScrollHeight: number = 0
   @Prop cacheOnly: boolean = false
   @Prop pending: boolean = false
   @Prop failure: string = ''
   @Prop progress: string = ''
   @State private source: number = 0
   @State private target: number = 1
+  @State private customOpen: boolean = false
   change: (mode: string, from: string, to: string) => void = () => {}
   retry: () => void = () => {}
   clear: (restart: boolean) => void = () => {}
@@ -31,57 +34,128 @@ export struct Options {
   }
 
   @Builder
-  private chip(title: string, selected: () => boolean, action: () => void) {
-    Button(title).fontSize(14).layoutWeight(1).height(40)
+  private segment(title: () => string, selected: () => boolean, action: () => void) {
+    Button(title(), { type: ButtonType.Normal }).fontSize(14).layoutWeight(1).height(36).borderRadius(10)
+      .padding({ left: 6, right: 6 })
+      .fontWeight(selected() ? FontWeight.Medium : FontWeight.Normal)
       .backgroundColor(selected() ? this.paper.accent : this.paper.soft)
-      .fontColor(selected() ? this.paper.bg : this.paper.accent)
+      .fontColor(selected() ? this.paper.bg : this.paper.ink)
       .onClick(() => action())
   }
 
   @Builder
-  private adjust(label: string, value: () => number, lower: number, upper: number, step: number, change: (n: number) => void) {
+  private adjust(label: string, value: () => string, canDec: () => boolean, canInc: () => boolean, onDec: () => void, onInc: () => void) {
     Row({ space: 8 }) {
-      Text(label).fontColor(this.paper.ink).fontSize(15).layoutWeight(1)
-      Button('−').width(42).height(40).fontColor(this.paper.accent).backgroundColor(this.paper.soft)
-        .enabled(value() > lower).onClick(() => change(Math.max(lower, Math.round((value() - step) * 10) / 10)))
-      Text(value().toString()).width(35).fontSize(15).fontColor(this.paper.ink).textAlign(TextAlign.Center)
-      Button('＋').width(42).height(40).fontColor(this.paper.accent).backgroundColor(this.paper.soft)
-        .enabled(value() < upper).onClick(() => change(Math.min(upper, Math.round((value() + step) * 10) / 10)))
+      Text(label).fontColor(this.paper.ink).fontSize(14).layoutWeight(1)
+      Button('−', { type: ButtonType.Normal }).width(38).height(34).borderRadius(10)
+        .fontColor(this.paper.accent).backgroundColor(this.paper.soft)
+        .enabled(canDec()).opacity(canDec() ? 1 : 0.4).onClick(() => onDec())
+      Text(value()).width(40).fontSize(14).fontColor(this.paper.ink).textAlign(TextAlign.Center)
+      Button('＋', { type: ButtonType.Normal }).width(38).height(34).borderRadius(10)
+        .fontColor(this.paper.accent).backgroundColor(this.paper.soft)
+        .enabled(canInc()).opacity(canInc() ? 1 : 0.4).onClick(() => onInc())
     }.width('100%')
   }
 
   @Builder
   private formatting() {
-    Column({ space: this.settings.gap }) {
-      ForEach(['山风吹过竹林。', '归舟停在岸边。'], (sample: string) => {
-        Text(sample).width('100%').fontSize(this.settings.font + 'vp')
-          .lineHeight(Math.round(this.settings.font * this.settings.leading) + 'vp')
-          .fontColor(this.paper.ink)
-      })
-    }.width('100%').padding({ left: this.settings.margin, right: this.settings.margin, top: 14, bottom: 14 })
-      .borderRadius(12).border({ width: 1, color: this.paper.line }).backgroundColor(this.paper.bg)
+    if (this.preview) {
+      Column({ space: this.settings.gap }) {
+        ForEach(['山风吹过竹林。', '归舟停在岸边。'], (sample: string) => {
+          Text(sample).width('100%').fontSize(this.settings.font + 'vp')
+            .lineHeight(Math.round(this.settings.font * this.settings.leading) + 'vp')
+            .fontColor(this.paper.ink)
+        })
+      }.width('100%').padding({ left: this.settings.margin, right: this.settings.margin, top: 14, bottom: 14 })
+        .borderRadius(14).border({ width: 1, color: this.paper.line }).backgroundColor(this.paper.bg)
+    }
+
     Row({ space: 8 }) {
+      Text('字号').fontColor(this.paper.muted).fontSize(13).width(32)
+      Button('A−', { type: ButtonType.Normal }).width(42).height(36).borderRadius(10).fontSize(14)
+        .fontWeight(FontWeight.Medium).fontColor(this.paper.ink).backgroundColor(this.paper.soft)
+        .enabled(this.settings.font > 14).opacity(this.settings.font > 14 ? 1 : 0.4)
+        .accessibilityText('减小字号')
+        .onClick(() => { this.settings.font = Math.max(14, this.settings.font - 1) })
+      Slider({ value: this.settings.font, min: 14, max: 34, step: 1 })
+        .layoutWeight(1).height(36).trackThickness(3).blockColor(this.paper.accent)
+        .trackColor(this.paper.line).selectedColor(this.paper.accent)
+        .accessibilityText('字号 ' + this.settings.font)
+        .onChange((value: number) => {
+          const next = Math.max(14, Math.min(34, Math.round(value)))
+          if (next !== this.settings.font) this.settings.font = next
+        })
+      Button('A+', { type: ButtonType.Normal }).width(42).height(36).borderRadius(10).fontSize(14)
+        .fontWeight(FontWeight.Medium).fontColor(this.paper.ink).backgroundColor(this.paper.soft)
+        .enabled(this.settings.font < 34).opacity(this.settings.font < 34 ? 1 : 0.4)
+        .accessibilityText('增大字号')
+        .onClick(() => { this.settings.font = Math.min(34, this.settings.font + 1) })
+      Text(this.settings.font.toString()).width(26).fontSize(13).fontColor(this.paper.muted).textAlign(TextAlign.End)
+    }.width('100%').alignItems(VerticalAlign.Center)
+
+    Row({ space: 8 }) {
+      Text('纸色').fontColor(this.paper.muted).fontSize(13).width(32)
       ForEach(papers, (item: Paper, i: number) => {
-        this.chip(item.name, () => this.settings.paper === i, () => { this.settings.paper = i })
+        Button((this.settings.paper === i ? '✓ ' : '') + item.name, { type: ButtonType.Normal })
+          .layoutWeight(1).height(38).borderRadius(12).fontSize(14).padding({ left: 4, right: 4 })
+          .fontWeight(this.settings.paper === i ? FontWeight.Medium : FontWeight.Normal)
+          .backgroundColor(item.bg).fontColor(item.ink)
+          .border({
+            width: this.settings.paper === i ? 2 : 1,
+            color: this.settings.paper === i ? this.paper.accent : this.paper.line
+          })
+          .accessibilityText('切换至' + item.name)
+          .onClick(() => { this.settings = withPaper(this.settings, i) })
       })
-    }.width('100%')
+    }.width('100%').alignItems(VerticalAlign.Center)
+
+    Row({ space: 6 }) {
+      Text('间距').fontColor(this.paper.muted).fontSize(13).width(32)
+      ForEach(layoutPresets, (preset: LayoutPreset, i: number) => {
+        this.segment(() => preset.name, () => matchingPreset(this.settings) === i, () => {
+          this.settings = withPreset(this.settings, i)
+          this.customOpen = false
+        })
+      })
+      this.segment(() => this.customOpen ? '收起' : '自定义', () => this.customOpen || matchingPreset(this.settings) < 0, () => {
+        this.customOpen = !this.customOpen
+      })
+    }.width('100%').alignItems(VerticalAlign.Center)
+
     Row({ space: 8 }) {
-      this.chip('上下滚动', () => !this.settings.paged, () => { this.settings.paged = false })
-      this.chip('左右翻页', () => this.settings.paged, () => { this.settings.paged = true })
-    }.width('100%')
-    this.adjust('字号', () => this.settings.font, 14, 34, 1, (v: number) => { this.settings.font = v })
-    this.adjust('行距', () => this.settings.leading, 1.3, 2.5, 0.1, (v: number) => { this.settings.leading = v })
-    this.adjust('段间距', () => this.settings.gap, 0, 32, 2, (v: number) => { this.settings.gap = v })
-    this.adjust('页边距', () => this.settings.margin, 8, 48, 2, (v: number) => { this.settings.margin = v })
-    Row() {
-      Text('屏幕常亮').fontSize(15).fontColor(this.paper.ink).layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: this.settings.awake }).selectedColor(this.paper.accent)
-        .onChange((checked: boolean) => { this.settings.awake = checked })
-    }.width('100%')
-    Button('恢复默认排版').fontSize(15).width('100%').fontColor(this.paper.accent).backgroundColor(this.paper.soft)
-      .onClick(() => { this.settings = new Typesetting() })
-    Text('轻点正文中间切换专注阅读。长按段落标记人物，点英文单词查看释义。')
-      .fontColor(this.paper.muted).lineHeight(22).fontSize(14)
+      Text('翻页').fontColor(this.paper.muted).fontSize(13).width(32)
+      this.segment(() => '上下滚动', () => !this.settings.paged, () => { this.settings.paged = false })
+      this.segment(() => '左右翻页', () => this.settings.paged, () => { this.settings.paged = true })
+    }.width('100%').alignItems(VerticalAlign.Center)
+
+    if (this.customOpen) {
+      Column({ space: 12 }) {
+        Divider().color(this.paper.line)
+        this.adjust('行距', () => this.settings.leading.toFixed(1),
+          () => this.settings.leading > 1.3, () => this.settings.leading < 2.5,
+          () => { this.settings.leading = Math.max(1.3, Math.round((this.settings.leading - 0.1) * 10) / 10) },
+          () => { this.settings.leading = Math.min(2.5, Math.round((this.settings.leading + 0.1) * 10) / 10) })
+        this.adjust('段间距', () => this.settings.gap.toString(),
+          () => this.settings.gap > 0, () => this.settings.gap < 32,
+          () => { this.settings.gap = Math.max(0, this.settings.gap - 2) },
+          () => { this.settings.gap = Math.min(32, this.settings.gap + 2) })
+        this.adjust('页边距', () => this.settings.margin.toString(),
+          () => this.settings.margin > 8, () => this.settings.margin < 48,
+          () => { this.settings.margin = Math.max(8, this.settings.margin - 2) },
+          () => { this.settings.margin = Math.min(48, this.settings.margin + 2) })
+        Row() {
+          Text('阅读时保持屏幕常亮').fontSize(14).fontColor(this.paper.ink).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.settings.awake }).selectedColor(this.paper.accent)
+            .onChange((checked: boolean) => { this.settings.awake = checked })
+        }.width('100%')
+        Button('恢复默认排版', { type: ButtonType.Normal }).fontSize(14).height(38).borderRadius(10)
+          .width('100%').fontColor(this.paper.accent).backgroundColor(this.paper.soft)
+          .onClick(() => {
+            this.settings = new Typesetting()
+            this.customOpen = false
+          })
+      }.width('100%')
+    }
   }
 
   private confirmClear(restart: boolean): void {
@@ -101,66 +175,92 @@ export struct Options {
   private translation() {
     if (this.cacheOnly && this.preference.mode !== 'original') {
       Text('查看搜索结果时只显示已有译文。选择双语或译文可继续翻译。')
-        .fontSize(14).lineHeight(22).fontColor(this.paper.accent)
+        .fontSize(13).lineHeight(20).fontColor(this.paper.accent)
     }
+
     Row({ space: 8 }) {
-      Text('原文').fontColor(this.paper.muted).fontSize(14)
-      Select(labels.map((label: string): SelectOption => { return { value: label } }))
-        .selected(this.source).value(labels[this.source]).fontColor(this.paper.accent)
-        .backgroundColor(this.paper.soft).onSelect((i: number) => {
-          if (this.target === i) this.target = this.source
-          this.source = i
-        })
-    }
-    Row({ space: 8 }) {
-      Text('译文').fontColor(this.paper.muted).fontSize(14)
-      Select(labels.map((label: string): SelectOption => { return { value: label } }))
-        .selected(this.target).value(labels[this.target]).fontColor(this.paper.accent)
-        .backgroundColor(this.paper.soft).onSelect((i: number) => {
-          if (this.source === i) this.source = this.target
-          this.target = i
-        })
-    }
-    Text(this.source === this.target ? '原文和译文需选择不同语言' :
-      '选择阅读模式后生效。从当前段落译至本章末，回看会补译前文。未缓存的内容会发送给所选的模型，可能产生费用。')
-      .fontSize(14).lineHeight(22).fontColor(this.paper.muted)
-    Row({ space: 6 }) {
       ForEach(['原文', '双语', '译文'], (title: string, i: number) => {
-        this.chip(title, () => (this.cacheOnly && this.preference.mode === 'translated' ? 'bilingual' : this.preference.mode) === modes[i],
+        this.segment(() => title,
+          () => (this.cacheOnly && this.preference.mode === 'translated' ? 'bilingual' : this.preference.mode) === modes[i],
           () => this.change(modes[i], languages[this.source], languages[this.target]))
       })
     }.width('100%').enabled(!this.pending && this.source !== this.target)
+
+    Row({ space: 8 }) {
+      Text('语向').fontColor(this.paper.muted).fontSize(13).width(32)
+      Select(labels.map((label: string): SelectOption => { return { value: label } }))
+        .selected(this.source).value(labels[this.source]).fontColor(this.paper.ink)
+        .backgroundColor(this.paper.soft).layoutWeight(1).onSelect((i: number) => {
+          if (this.target === i) this.target = this.source
+          this.source = i
+        })
+      Text('→').fontColor(this.paper.muted).fontSize(15)
+      Select(labels.map((label: string): SelectOption => { return { value: label } }))
+        .selected(this.target).value(labels[this.target]).fontColor(this.paper.ink)
+        .backgroundColor(this.paper.soft).layoutWeight(1).onSelect((i: number) => {
+          if (this.source === i) this.source = this.target
+          this.target = i
+        })
+    }.width('100%').alignItems(VerticalAlign.Center)
+
     if (this.pending) {
-      LoadingProgress().width(32).color(this.paper.accent)
+      Row({ space: 8 }) {
+        LoadingProgress().width(20).height(20).color(this.paper.accent)
+        Text('正在应用翻译设置…').fontColor(this.paper.muted).fontSize(13)
+      }.width('100%')
     } else if (this.failure) {
-      Text(this.failure).fontColor(this.paper.muted).fontSize(14)
-      Button('重试').backgroundColor(this.paper.soft).fontColor(this.paper.accent).onClick(() => this.retry())
+      Row({ space: 8 }) {
+        Text(this.failure).fontColor(this.paper.muted).fontSize(13).layoutWeight(1)
+        Button('重试', { type: ButtonType.Normal }).height(32).borderRadius(8).fontSize(13)
+          .padding({ left: 12, right: 12 }).backgroundColor(this.paper.soft).fontColor(this.paper.accent)
+          .onClick(() => this.retry())
+      }.width('100%').alignItems(VerticalAlign.Center)
     } else if (this.preference.mode !== 'original') {
-      Text('本章已有译文  ' + this.progress).fontColor(this.paper.accent).fontSize(14)
+      Text('本章已有译文  ' + this.progress + ' · 从当前屏译至章末，未缓存段落可能计费')
+        .fontColor(this.paper.muted).fontSize(12).lineHeight(18)
+    } else {
+      Text(this.source === this.target ? '原文和译文需选择不同语言' :
+        '切换双语或译文后生效，从当前可见段落译至章末，未缓存内容可能计费。')
+        .fontSize(12).lineHeight(18).fontColor(this.paper.muted)
     }
-    Button('设置或编辑翻译模型').width('100%').fontSize(15)
-      .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
-      .enabled(!this.pending).onClick(() => this.editModel())
-    Divider().color(this.paper.line)
-    if (this.preference.mode !== 'original') {
-      Button('重新翻译本书').width('100%').fontSize(15)
+
+    Row({ space: 8 }) {
+      Button('模型设置', { type: ButtonType.Normal }).layoutWeight(1).height(36).borderRadius(10).fontSize(13)
         .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
-        .enabled(!this.pending).onClick(() => this.confirmClear(true))
-    }
-    Button('清空整本译文').width('100%').fontSize(15)
-      .backgroundColor(Color.Transparent).fontColor(this.paper.accent)
-      .enabled(!this.pending).onClick(() => this.confirmClear(false))
+        .enabled(!this.pending).onClick(() => this.editModel())
+      if (this.preference.mode !== 'original') {
+        Button('重新翻译', { type: ButtonType.Normal }).layoutWeight(1).height(36).borderRadius(10).fontSize(13)
+          .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
+          .enabled(!this.pending).onClick(() => this.confirmClear(true))
+      }
+      Button('清空译文', { type: ButtonType.Normal }).layoutWeight(1).height(36).borderRadius(10).fontSize(13)
+        .backgroundColor(Color.Transparent).fontColor(this.paper.muted)
+        .border({ width: 1, color: this.paper.line })
+        .enabled(!this.pending).onClick(() => this.confirmClear(false))
+    }.width('100%')
   }
 
   build() {
-    Scroll() {
-      Column({ space: 18 }) {
-        if (this.translating) {
-          this.translation()
-        } else {
-          this.formatting()
-        }
-      }.alignItems(HorizontalAlign.Start).padding(16).width('100%')
-    }.width('100%').height('100%').align(Alignment.Top)
+    if (this.maxScrollHeight > 0) {
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.translating) {
+            this.translation()
+          } else {
+            this.formatting()
+          }
+        }.alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 18 }).width('100%')
+      }.width('100%').constraintSize({ maxHeight: this.maxScrollHeight }).align(Alignment.Top)
+    } else {
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.translating) {
+            this.translation()
+          } else {
+            this.formatting()
+          }
+        }.alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 18 }).width('100%')
+      }.width('100%').height('100%').align(Alignment.Top)
+    }
   }
 }

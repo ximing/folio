@@ -13,7 +13,7 @@ import { Options } from './Options'
 import { OfflineButton } from './OfflineButton'
 import { SavedModel } from '../features/ModelForm'
 import { TranslationSettings } from '../features/TranslationSettings'
-import { Paper, papers, Typesetting } from './Paper'
+import { isNightPaper, Paper, papers, readTypesetting, Typesetting, withNightToggle } from './Paper'
 import { Article, Surface } from './Surface'
 import { localPreference, original, Preference, preferences, remember, resetTranslations, Translation } from './Translation'
 
@@ -47,6 +47,7 @@ export struct Reader {
   @State private turnSignal: number = 0
   @State private origin: SearchOrigin | null = null
   @State private docked: boolean = true
+  @State private chrome: boolean = false
   @State private focus: boolean = false
   @State private chapter: number = 0
   @State private heading: string = ''
@@ -97,10 +98,7 @@ export struct Reader {
   private screen?: window.Window
 
   aboutToAppear(): void {
-    try {
-      const raw = folio.read('reader-style')
-      if (raw) this.settings = JSON.parse(raw) as Typesetting
-    } catch (_) {}
+    this.settings = readTypesetting(folio.read('reader-style'))
     this.paper = papers[this.settings.paper] ?? papers[0]
     this.keepAwake()
     this.tick = setInterval(() => this.reading.tick(), 5000)
@@ -238,6 +236,7 @@ export struct Reader {
 
   private move(point: Anchor, last: number, page: string, user: boolean, first: number = -1): void {
     if (this.loading || this.closed || this.failure) return
+    if (user && this.chrome) this.chrome = false
     this.last = last
     this.point = point
     const percent = Math.round(100 * (point.paragraph + 1) / Math.max(1, this.article.rows.length))
@@ -356,6 +355,7 @@ export struct Reader {
       return
     }
     if (!this.split()) this.panel = ''
+    this.chrome = false
     this.cancelTranslation()
     this.cacheOnly = true
     this.searchText = query
@@ -391,6 +391,7 @@ export struct Reader {
     this.cancelTranslation()
     this.reading.tick(true)
     this.panel = ''
+    this.chrome = false
     this.focus = false
     this.searchText = ''
     this.matchedChapters = []
@@ -415,6 +416,7 @@ export struct Reader {
     if (!this.origin || this.loading || this.failure || !this.article.rows.length) return
     this.origin = null
     this.panel = ''
+    this.chrome = false
     this.closeMatches()
     this.pendingPosition.mark(this.chapter, this.article.rows, this.point, true)
     this.save()
@@ -564,8 +566,9 @@ export struct Reader {
       this.markRevision++
       this.openingMark = false
     } else if (this.toolIndex >= 0) this.toolIndex = -1
-    else if (this.focus) this.focus = false
     else if (this.panel && (!this.split() || this.panel !== '搜索')) this.panel = ''
+    else if (this.chrome) this.chrome = false
+    else if (this.focus) this.focus = false
     else if (this.origin) this.returnToReading()
     else if (this.panel) this.panel = ''
     else this.exit()
@@ -583,7 +586,25 @@ export struct Reader {
       this.panel = ''
     } else {
       this.panel = title
+      if (!this.split() && !this.hover()) this.chrome = false
+      if (this.split() && this.focus) this.focus = false
     }
+  }
+
+  private toggleChrome(): void {
+    if (this.panel && !this.split() && !this.hover()) {
+      this.panel = ''
+      this.chrome = false
+    } else if (this.hover()) {
+      this.focus = !this.focus
+    } else {
+      this.chrome = !this.chrome
+      if (this.chrome && this.focus) this.focus = false
+    }
+  }
+
+  private toggleNight(): void {
+    this.settings = withNightToggle(this.settings)
   }
 
   private available(delta: number): boolean {
@@ -591,54 +612,163 @@ export struct Reader {
     return delta === 0 || (!this.loading && target >= 0 && target < this.book.chapterCount)
   }
 
+  private translateLabel(): string {
+    if (this.preference.mode === 'bilingual') return '双语'
+    if (this.preference.mode === 'translated') return '译文'
+    return '翻译'
+  }
+
+  private showCompactSheet(): boolean {
+    return !this.split() && !this.hover() && !!this.panel
+  }
+
   @Builder
   private action(label: string, action: () => void, delta: number = 0) {
-    Button(label, { type: ButtonType.Normal }).borderRadius(12)
-      .fontSize(14).fontColor(this.paper.accent).fontWeight(FontWeight.Medium)
-      .height(42).padding({ left: 6, right: 6 })
+    Button(label, { type: ButtonType.Normal }).borderRadius(10)
+      .fontSize(13).fontColor(this.paper.accent).fontWeight(FontWeight.Medium)
+      .height(36).padding({ left: 8, right: 8 })
       .backgroundColor(this.currentPanel() === label ? this.paper.soft : Color.Transparent)
       .enabled(this.available(delta)).opacity(this.available(delta) ? 1 : 0.4).onClick(() => action())
+  }
+
+  @Builder
+  private topIcon(icon: Resource, label: () => string, active: () => boolean, action: () => void) {
+    Row() {
+      Image(icon).width(20).height(20).fillColor(active() ? this.paper.accent : this.paper.ink)
+    }.width(40).height(40).justifyContent(FlexAlign.Center).borderRadius(12)
+      .backgroundColor(active() ? this.paper.soft : Color.Transparent)
+      .accessibilityGroup(true).accessibilityText(label()).onClick(() => action())
+  }
+
+  @Builder
+  private bottomTab(label: () => string, icon: () => Resource, active: () => boolean, action: () => void) {
+    Column({ space: 3 }) {
+      Image(icon()).width(21).height(21).fillColor(active() ? this.paper.accent : this.paper.ink)
+      Text(label()).fontSize(11).fontWeight(active() ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(active() ? this.paper.accent : this.paper.muted)
+    }.layoutWeight(1).height(52).justifyContent(FlexAlign.Center).borderRadius(12)
+      .backgroundColor(active() ? this.paper.soft : Color.Transparent)
+      .accessibilityGroup(true).accessibilityText(label()).onClick(() => action())
+  }
+
+  @Builder
+  private bottomGlyphTab(label: string, glyph: string, active: () => boolean, action: () => void) {
+    Column({ space: 3 }) {
+      Text(glyph).fontSize(17).fontWeight(FontWeight.Bold).height(21)
+        .fontColor(active() ? this.paper.accent : this.paper.ink)
+      Text(label).fontSize(11).fontWeight(active() ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(active() ? this.paper.accent : this.paper.muted)
+    }.layoutWeight(1).height(52).justifyContent(FlexAlign.Center).borderRadius(12)
+      .backgroundColor(active() ? this.paper.soft : Color.Transparent)
+      .accessibilityGroup(true).accessibilityText(label).onClick(() => action())
+  }
+
+  @Builder
+  private panelContent(compact: boolean) {
+    if ((compact ? this.panel : this.currentPanel()) === '目录') {
+      NavigationPanel({ book: this.book, chapters: () => this.chapters(), current: this.chapter, paper: this.paper,
+        finder: $finder, onChoose: (index: number) => {
+          if (index !== this.chapter || this.failure) this.load(index)
+          else if (!this.split()) this.panel = ''
+        } })
+    } else if ((compact ? this.panel : this.currentPanel()) === '搜索') {
+      NavigationPanel({ book: this.book, search: true, current: this.chapter, paper: this.paper,
+        finder: $finder, onChoose: (index: number, text: string) => this.chooseResult(index, text) })
+    } else if (this.origin && (compact ? this.panel : this.currentPanel()) === '翻译') {
+      Column({ space: 14 }) {
+        Text('临时查阅只显示已有译文。选定阅读位置后，可以继续调整翻译。')
+          .fontSize(14).lineHeight(22).fontColor(this.paper.ink)
+        Row({ space: 10 }) {
+          this.visitActions()
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+    } else {
+      Options({ paper: this.paper, preference: this.preference, settings: $settings,
+        translating: (compact ? this.panel : this.currentPanel()) === '翻译',
+        preview: false,
+        maxScrollHeight: compact ? Math.max(240, Math.floor((this.viewportHeight || 720) * 0.56)) : 0,
+        pending: this.savingMode, failure: this.translationFailure, cacheOnly: this.cacheOnly,
+        progress: this.translated + ' / ' + this.article.rows.length,
+        change: (mode: string, from: string, to: string) => this.chooseMode(mode, from, to),
+        retry: () => this.loadMode(), editModel: () => this.openModel(),
+        clear: (restart: boolean) => {
+          if (restart) {
+            if (this.preference.mode === 'translated' && this.searchText) this.closeMatches()
+            this.cacheOnly = false
+          }
+          this.loadMode(undefined, true, restart)
+        } })
+    }
   }
 
   @Builder
   private sidebar() {
     Column() {
       Row() {
-        Text(this.currentPanel()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.paper.ink).layoutWeight(1)
+        Text(this.currentPanel()).fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.paper.ink).layoutWeight(1)
         this.action('关闭', () => this.toggle(this.currentPanel()))
-      }.width('100%').height(60).padding({ left: 16, right: 10 })
+      }.width('100%').height(52).padding({ left: 16, right: 10 })
       Column() {
-        if (this.currentPanel() === '目录') {
-          NavigationPanel({ book: this.book, chapters: () => this.chapters(), current: this.chapter, paper: this.paper,
-            finder: $finder, onChoose: (index: number) => {
-              if (index !== this.chapter || this.failure) this.load(index)
-              else if (!this.split()) this.panel = ''
-            } })
-        } else if (this.currentPanel() === '搜索') {
-          NavigationPanel({ book: this.book, search: true, current: this.chapter, paper: this.paper,
-            finder: $finder, onChoose: (index: number, text: string) => this.chooseResult(index, text) })
-        } else if (this.origin && this.currentPanel() === '翻译') {
-          Column({ space: 14 }) {
-            Text('临时查阅只显示已有译文。选定阅读位置后，可以继续调整翻译。')
-              .fontSize(15).lineHeight(24).fontColor(this.paper.ink)
-            this.visitActions()
-          }.width('100%').padding(16)
-        } else {
-          Options({ paper: this.paper, preference: this.preference, settings: $settings, translating: this.currentPanel() === '翻译',
-            pending: this.savingMode, failure: this.translationFailure, cacheOnly: this.cacheOnly,
-            progress: this.translated + ' / ' + this.article.rows.length,
-            change: (mode: string, from: string, to: string) => this.chooseMode(mode, from, to),
-            retry: () => this.loadMode(), editModel: () => this.openModel(),
-            clear: (restart: boolean) => {
-              if (restart) {
-                if (this.preference.mode === 'translated' && this.searchText) this.closeMatches()
-                this.cacheOnly = false
-              }
-              this.loadMode(undefined, true, restart)
-            } })
-        }
+        this.panelContent(false)
       }.width('100%').layoutWeight(1)
-    }.width('100%').height('100%').backgroundColor(this.paper.bg)
+    }.width('100%').height('100%').backgroundColor(this.paper.panel)
+  }
+
+  @Builder
+  private compactOverlay() {
+    if (this.panel === '目录') {
+      Stack({ alignContent: Alignment.Start }) {
+        Row().width('100%').height('100%').backgroundColor('#55000000')
+          .onClick(() => { this.panel = '' })
+        Column() {
+          Row() {
+            Text('目录').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.paper.ink).layoutWeight(1)
+            this.action('关闭', () => { this.panel = '' })
+          }.width('100%').height(52).padding({ left: 16, right: 10 })
+          Column() {
+            this.panelContent(true)
+          }.width('100%').layoutWeight(1)
+        }.width('84%').constraintSize({ maxWidth: 360 }).height('100%')
+          .backgroundColor(this.paper.bg).borderRadius({ topRight: 20, bottomRight: 20 })
+          .onClick(() => {})
+      }.width('100%').height('100%')
+    } else if (this.panel === '搜索') {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Row().width('100%').height('100%').backgroundColor('#55000000')
+          .onClick(() => { this.panel = '' })
+        Column() {
+          Row().width(36).height(4).borderRadius(2).backgroundColor(this.paper.line).margin({ top: 10, bottom: 2 })
+          Row() {
+            Text('书内搜索').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.paper.ink).layoutWeight(1)
+            this.action('关闭', () => { this.panel = '' })
+          }.width('100%').height(46).padding({ left: 16, right: 10 })
+          Column() {
+            this.panelContent(true)
+          }.width('100%').layoutWeight(1)
+        }.width('100%').height('86%').constraintSize({ maxWidth: 560 })
+          .backgroundColor(this.paper.bg).borderRadius({ topLeft: 22, topRight: 22 })
+          .border({ width: { top: 1 }, color: this.paper.line })
+          .onClick(() => {})
+      }.width('100%').height('100%')
+    } else {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Row().width('100%').height('100%').backgroundColor('#14000000')
+          .onClick(() => { this.panel = '' })
+        Column() {
+          Row().width(36).height(4).borderRadius(2).backgroundColor(this.paper.line).margin({ top: 10, bottom: 2 })
+          Row() {
+            Text(this.panel === '翻译' ? '阅读翻译' : '阅读排版')
+              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.paper.ink).layoutWeight(1)
+            this.action('完成', () => { this.panel = '' })
+          }.width('100%').height(40).padding({ left: 16, right: 10 })
+          this.panelContent(true)
+        }.width('100%').constraintSize({ maxWidth: 560 })
+          .backgroundColor(this.paper.panel).borderRadius({ topLeft: 22, topRight: 22 })
+          .border({ width: { top: 1 }, color: this.paper.line })
+          .shadow({ radius: 18, color: '#26000000', offsetX: 0, offsetY: -3 })
+          .onClick(() => {})
+      }.width('100%').height('100%')
+    }
   }
 
   private scrub(value: number, mode: SliderChangeMode): void {
@@ -653,80 +783,127 @@ export struct Reader {
   }
 
   private bodyWidth(): number {
-    return this.viewportWidth - (this.split() && !this.focus && this.currentPanel() ? 299 : 0)
+    return this.viewportWidth - (this.split() && !this.focus && this.currentPanel() ? 309 : 0)
   }
 
   @Builder
-  private quickStyle() {
-    if (this.bodyWidth() >= 410) {
-      Row({ space: 3 }) {
-        ForEach(papers, (paper: Paper, index: number) => {
-          Button(this.settings.paper === index ? '✓' : '', { type: ButtonType.Circle })
-            .width(30).height(30).fontSize(15).padding(0)
-            .backgroundColor(paper.bg).fontColor(paper.ink)
-            .border({ width: this.settings.paper === index ? 2 : 1,
-              color: this.settings.paper === index ? this.paper.accent : this.paper.line })
-            .accessibilityText('切换至' + paper.name).onClick(() => { this.settings.paper = index })
-        })
-      }
-    } else {
-      Button(this.paper.name, { type: ButtonType.Normal }).borderRadius(10).height(34)
-        .padding({ left: 4, right: 4 }).fontSize(13).fontColor(this.paper.accent).backgroundColor(this.paper.soft)
-        .accessibilityText('切换纸色，当前' + this.paper.name)
-        .onClick(() => { this.settings.paper = (this.settings.paper + 1) % papers.length })
-    }
-    Button(this.settings.paged ? '滚动' : '翻页', { type: ButtonType.Normal }).borderRadius(10).height(34)
-      .padding({ left: 4, right: 4 }).fontSize(13).fontColor(this.paper.accent).backgroundColor(this.paper.soft)
-      .accessibilityText(this.settings.paged ? '改用上下滚动' : '改用左右翻页')
-      .onClick(() => { this.settings.paged = !this.settings.paged })
-  }
-
-  @Builder
-  private controls() {
+  private chapterSlider() {
     if (this.book.chapterCount > 1) {
       Row({ space: 6 }) {
         this.action('上一章', () => this.load(this.chapter - 1), -1)
         Slider({ value: this.preview < 0 ? this.chapter : this.preview, min: 0, max: this.book.chapterCount - 1, step: 1 })
-          .layoutWeight(1).height(36).trackThickness(3).blockColor(this.paper.accent)
+          .layoutWeight(1).height(34).trackThickness(3).blockColor(this.paper.accent)
           .trackColor(this.paper.line).selectedColor(this.paper.accent).enabled(!this.loading)
           .accessibilityText('阅读进度，第 ' + (this.chapter + 1) + ' 章，共 ' + this.book.chapterCount + ' 章')
           .onChange((value: number, mode: SliderChangeMode) => this.scrub(value, mode))
           .onTouch((event: TouchEvent) => { if (event.type === TouchType.Cancel) this.preview = -1 })
         this.action('下一章', () => this.load(this.chapter + 1), 1)
-      }.width('100%').height(42).padding({ left: 12, right: 12 })
+      }.width('100%').height(40).padding({ left: 8, right: 8 })
     }
-    Row() {
-      this.quickStyle()
-      this.action('目录', () => this.toggle('目录'))
-      this.action('搜索', () => this.toggle('搜索'))
-      this.action('人物', () => this.tools(this.point.paragraph, '', true))
-      this.action('翻译', () => this.toggle('翻译'))
+  }
+
+  @Builder
+  private bottomTabs() {
+    Row({ space: 4 }) {
+      this.bottomTab(() => '目录', () => $r('app.media.reader_toc'), () => this.currentPanel() === '目录',
+        () => this.toggle('目录'))
+      this.bottomTab(() => this.translateLabel(), () => $r('app.media.reader_translate'),
+        () => this.currentPanel() === '翻译' || this.preference.mode !== 'original',
+        () => this.toggle('翻译'))
+      this.bottomTab(() => isNightPaper(this.settings) ? '日间' : '夜读',
+        () => isNightPaper(this.settings) ? $r('app.media.reader_sun') : $r('app.media.reader_moon'),
+        () => false, () => this.toggleNight())
+      this.bottomGlyphTab('排版', 'Aa', () => this.currentPanel() === '排版', () => this.toggle('排版'))
+    }.width('100%').padding({ left: 8, right: 8 })
+  }
+
+  @Builder
+  private topBar() {
+    Row({ space: 4 }) {
+      this.topIcon($r('app.media.reader_back'), () => this.origin ? '回到原处' : '返回', () => false,
+        () => this.origin ? this.returnToReading() : this.exit())
+      Column({ space: 2 }) {
+        Text((this.origin ? '临时查阅 · ' : '') + this.book.title)
+          .fontColor(this.paper.muted).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text() {
+          if (this.searchText && !this.loading && !this.failure && this.article.sourceHeading) {
+            ForEach(markedRuns(this.article.sourceHeading, -1, 0, this.article.hits, false), (run: MarkedRun) => {
+              Span(run.text).textBackgroundStyle({ color: run.hit < 0 ? Color.Transparent :
+                run.hit === this.article.selected ? this.paper.accent : this.paper.highlight })
+                .fontColor(run.hit >= 0 && run.hit === this.article.selected ? this.paper.bg : this.paper.ink)
+            })
+          } else {
+            Span(this.heading || '第 ' + (this.chapter + 1) + ' 章')
+          }
+        }.fontColor(this.paper.ink).fontSize(15).fontWeight(FontWeight.Medium)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 2, right: 4 })
+      this.topIcon($r('app.media.reader_search'), () => '书内搜索', () => this.currentPanel() === '搜索',
+        () => this.toggle('搜索'))
       if (this.initialized) {
-        OfflineButton({ book: this.book, paper: this.paper })
+        OfflineButton({ book: this.book, paper: this.paper, compact: true })
       }
-    }.height(46).width('100%').justifyContent(FlexAlign.SpaceAround)
+      this.topIcon($r('app.media.reader_people'), () => '人物关系', () => false, () => {
+        this.chrome = false
+        this.tools(this.point.paragraph, '', true)
+      })
+    }.width('100%').height(56).padding({ left: 6, right: 8 })
+      .backgroundColor(this.paper.panel)
+      .border({ width: { bottom: 1 }, color: this.paper.line })
+      .shadow({ radius: 12, color: '#18000000', offsetX: 0, offsetY: 2 })
+      .onClick(() => {})
+  }
+
+  @Builder
+  private scrubBubble() {
+    Column({ space: 2 }) {
+      Text(this.titles[this.preview] || '第 ' + (this.preview + 1) + ' 章')
+        .fontColor(this.paper.ink).fontSize(14).fontWeight(FontWeight.Medium)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text('第 ' + (this.preview + 1) + ' / ' + this.book.chapterCount + ' 章 · ' +
+        bookPercent(this.preview, this.book.chapterCount, 0) + '%')
+        .fontColor(this.paper.muted).fontSize(12)
+    }.padding({ left: 16, right: 16, top: 8, bottom: 8 }).margin({ left: 20, right: 20, bottom: 8 })
+      .constraintSize({ maxWidth: 420 }).borderRadius(14)
+      .backgroundColor(this.paper.panel).border({ width: 1, color: this.paper.line })
+      .shadow({ radius: 14, color: '#22000000', offsetX: 0, offsetY: 2 })
+  }
+
+  @Builder
+  private bottomHud() {
+    Column() {
+      Column({ space: 4 }) {
+        this.chapterSlider()
+        this.bottomTabs()
+      }.width('100%').constraintSize({ maxWidth: 620 })
+    }.width('100%').padding({ top: 6, bottom: 10 })
+      .backgroundColor(this.paper.panel)
+      .border({ width: { top: 1 }, color: this.paper.line })
+      .shadow({ radius: 16, color: '#20000000', offsetX: 0, offsetY: -2 })
+      .onClick(() => {})
   }
 
   @Builder
   private statusLine() {
     Row({ space: 6 }) {
-      if (this.preview >= 0) {
+      if (this.preview >= 0 && (!this.chrome || this.hover())) {
         Text(this.titles[this.preview] || '第 ' + (this.preview + 1) + ' 章')
-          .fontColor(this.paper.accent).fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor(this.paper.accent).fontSize(13).fontWeight(FontWeight.Medium)
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text((this.preview + 1) + ' / ' + this.book.chapterCount + ' · ' +
-          bookPercent(this.preview, this.book.chapterCount, 0) + '%').fontColor(this.paper.accent).fontSize(13)
+          bookPercent(this.preview, this.book.chapterCount, 0) + '%').fontColor(this.paper.accent).fontSize(12)
       } else {
         Text('全书 ' + this.percent + '%').fontColor(this.paper.muted).fontSize(12)
         Blank()
         if (this.preference.mode !== 'original') {
           Text(this.translationFailure ? '翻译暂停' : this.cacheOnly ? '仅已有译文' : '已译 ' + this.translated + ' 段')
             .fontColor(this.paper.accent).fontSize(12).onClick(() => {
-              this.focus = false
+              this.chrome = false
               this.panel = '翻译'
             })
           if (this.translationFailure && !this.origin) {
-            Button('重试').height(26).padding({ left: 6, right: 6 }).fontSize(12)
+            Button('重试', { type: ButtonType.Normal }).height(24).borderRadius(8)
+              .padding({ left: 8, right: 8 }).fontSize(11)
               .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
               .enabled(!this.savingMode).onClick(() => this.loadMode())
           }
@@ -736,12 +913,13 @@ export struct Reader {
       }
     }.width('100%').constraintSize({ maxWidth: 760 }).height(28)
       .padding({ left: 16, right: 16 })
-      .backgroundColor(this.preview >= 0 ? this.paper.soft : Color.Transparent)
+      .backgroundColor(this.preview >= 0 && (!this.chrome || this.hover()) ? this.paper.soft : Color.Transparent)
   }
 
   @Builder
   private hitButton(label: string, delta: number) {
-    Button(label).fontColor(this.paper.accent).backgroundColor(this.paper.soft)
+    Button(label, { type: ButtonType.Normal }).borderRadius(10)
+      .fontColor(this.paper.accent).backgroundColor(this.paper.soft)
       .fontSize(13).height(34).padding({ left: 8, right: 8 })
       .constraintSize({ minWidth: 34 })
       .enabled(this.nextChapter(delta) >= 0).opacity(this.nextChapter(delta) >= 0 ? 1 : 0.4)
@@ -750,10 +928,10 @@ export struct Reader {
 
   @Builder
   private visitActions() {
-    Button('回到原处').fontSize(13).height(34).padding({ left: 7, right: 7 })
+    Button('回到原处', { type: ButtonType.Normal }).borderRadius(10).fontSize(13).height(34).padding({ left: 9, right: 9 })
       .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
       .onClick(() => this.returnToReading())
-    Button('从这里继续').fontSize(13).height(34).padding({ left: 7, right: 7 })
+    Button('从这里继续', { type: ButtonType.Normal }).borderRadius(10).fontSize(13).height(34).padding({ left: 9, right: 9 })
       .backgroundColor(this.paper.accent).fontColor(this.paper.bg)
       .enabled(!this.loading && !this.failure && !!this.article.rows.length)
       .onClick(() => this.continueHere())
@@ -771,13 +949,16 @@ export struct Reader {
         Text('临时查阅').layoutWeight(1).fontSize(13).fontColor(this.paper.muted)
       }
       this.visitActions()
-    }.height(42).width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 10, right: 8 })
+    }.height(44).width('100%').constraintSize({ maxWidth: 620 }).padding({ left: 10, right: 8 })
+      .borderRadius(14).backgroundColor(this.paper.panel)
+      .border({ width: 1, color: this.paper.line })
+      .shadow({ radius: 12, color: '#18000000', offsetX: 0, offsetY: 2 })
   }
 
   @Builder
   private screenButton(delta: number) {
     Button(delta < 0 ? '上一屏' : '下一屏', { type: ButtonType.Normal })
-      .layoutWeight(1).height(60).borderRadius(16).fontSize(18).fontWeight(FontWeight.Medium)
+      .layoutWeight(1).height(56).borderRadius(16).fontSize(17).fontWeight(FontWeight.Medium)
       .fontColor(delta < 0 ? this.paper.accent : this.paper.bg)
       .backgroundColor(delta < 0 ? this.paper.soft : this.paper.accent)
       .enabled(!this.loading && !this.failure)
@@ -793,7 +974,9 @@ export struct Reader {
         Scroll() {
           Column({ space: 10 }) {
             if (this.origin) {
-              this.hitBar()
+              Row() {
+                this.hitBar()
+              }.width('100%').padding({ left: 12, right: 12 }).justifyContent(FlexAlign.Center)
             }
             this.statusLine()
             Row({ space: 14 }) {
@@ -801,92 +984,93 @@ export struct Reader {
               this.screenButton(1)
             }.width('100%').padding({ left: 16, right: 16 })
             if (!this.focus) {
-              this.controls()
-              Row() {
-                this.action('减小字号', () => { this.settings.font = Math.max(14, this.settings.font - 1) })
-                this.action('排版', () => this.toggle('排版'))
-                this.action('增大字号', () => { this.settings.font = Math.min(34, this.settings.font + 1) })
+              this.chapterSlider()
+              this.bottomTabs()
+              Row({ space: 8 }) {
+                this.action('返回', () => this.origin ? this.returnToReading() : this.exit())
+                this.action('搜索', () => this.toggle('搜索'))
+                if (this.initialized) {
+                  OfflineButton({ book: this.book, paper: this.paper })
+                }
+                this.action('人物', () => this.tools(this.point.paragraph, '', true))
               }.width('100%').justifyContent(FlexAlign.SpaceEvenly)
             }
-          }.width('100%').constraintSize({ maxWidth: 620 }).padding({ top: 8, bottom: 8 })
+          }.width('100%').constraintSize({ maxWidth: 620 }).padding({ top: 8, bottom: 10 })
         }.width('100%').height('100%')
       }
     }.width('100%').layoutWeight(1)
   }
 
   @Builder
-  private upperScreen() {
+  private readingCanvas() {
     Column() {
-      if (!this.focus) {
-        Row({ space: 6 }) {
-          this.action('‹ 返回', () => this.origin ? this.returnToReading() : this.exit())
-          Column({ space: 3 }) {
-            Text((this.origin ? '临时查阅 · ' : '') + this.book.title).fontColor(this.paper.muted).fontSize(12).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text() {
-              if (this.searchText && !this.loading && !this.failure && this.article.sourceHeading) {
-                ForEach(markedRuns(this.article.sourceHeading, -1, 0, this.article.hits, false), (run: MarkedRun) => {
-                  Span(run.text).textBackgroundStyle({ color: run.hit < 0 ? Color.Transparent :
-                    run.hit === this.article.selected ? this.paper.accent : this.paper.highlight })
-                    .fontColor(run.hit >= 0 && run.hit === this.article.selected ? this.paper.bg : this.paper.ink)
-                })
-              } else {
-                Span(this.heading || '第 ' + (this.chapter + 1) + ' 章')
-              }
-            }.fontColor(this.paper.ink).fontSize(17).fontWeight(FontWeight.Medium)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.layoutWeight(1)
-          this.action('排版', () => this.toggle('排版'))
-        }.width('100%').height(this.hover() || this.viewportHeight < 420 ? 46 : 60).padding({ left: 8, right: 8 })
-        if (this.origin && !this.hover()) {
-          this.hitBar()
-        }
+      if (this.loading) {
+        LoadingProgress().width(40).color(this.paper.accent)
+      } else if (this.failure) {
+        Text(this.failure).fontColor(this.paper.muted).padding(16)
+        this.action('重新加载', () => this.load(this.chapter, this.searchText, this.resume, this.enterAtEnd))
+      } else if (!this.article.rows.length) {
+        Text('本章暂无正文').fontColor(this.paper.muted)
+      } else {
+        Surface({ article: this.article, style: this.settings, paper: this.paper,
+          turnSignal: this.turnSignal, onGesture: (active: boolean) => this.holdTranslations(active),
+          previous: this.chapter > 0, next: this.chapter + 1 < this.book.chapterCount,
+          onTurn: (delta: number, end: boolean) => {
+            if (!this.loading && this.available(delta)) this.load(this.chapter + delta, '', false, end)
+          },
+          onMove: (point: Anchor, last: number, page: string, user: boolean, first: number) =>
+            this.move(point, last, page, user, first),
+          onTools: (index: number, word: string) => this.tools(index, word),
+          onFocusMode: () => this.toggleChrome() })
       }
-      Column() {
-        if (this.loading) {
-          LoadingProgress().width(40).color(this.paper.accent)
-        } else if (this.failure) {
-          Text(this.failure).fontColor(this.paper.muted).padding(16)
-          this.action('重新加载', () => this.load(this.chapter, this.searchText, this.resume, this.enterAtEnd))
-        } else if (!this.article.rows.length) {
-          Text('本章暂无正文').fontColor(this.paper.muted)
-        } else {
-          Surface({ article: this.article, style: this.settings, paper: this.paper,
-            turnSignal: this.turnSignal, onGesture: (active: boolean) => this.holdTranslations(active),
-            previous: this.chapter > 0, next: this.chapter + 1 < this.book.chapterCount,
-            onTurn: (delta: number, end: boolean) => {
-              if (!this.loading && this.available(delta)) this.load(this.chapter + delta, '', false, end)
-            },
-            onMove: (point: Anchor, last: number, page: string, user: boolean, first: number) =>
-              this.move(point, last, page, user, first),
-            onTools: (index: number, word: string) => this.tools(index, word),
-            onFocusMode: () => { this.focus = !this.focus } })
-        }
-      }.layoutWeight(1).width('100%')
-        .constraintSize({ maxWidth: readingWidth(this.settings.paged, this.settings.font, this.settings.margin,
-          this.bodyWidth() > this.viewportHeight || this.hover()) })
-        .justifyContent(FlexAlign.Center)
-        .padding({ left: this.settings.margin, right: this.settings.margin, top: 12, bottom: 10 })
-    }.width('100%').height(this.hover() ? this.hingeTop : '100%').layoutWeight(this.hover() ? 0 : 1)
+    }.layoutWeight(1).width('100%')
+      .constraintSize({ maxWidth: readingWidth(this.settings.paged, this.settings.font, this.settings.margin,
+        this.bodyWidth() > this.viewportHeight || this.hover()) })
+      .justifyContent(FlexAlign.Center)
+      .padding({ left: this.settings.margin, right: this.settings.margin, top: 14, bottom: 8 })
   }
 
   @Builder
   private body() {
-    Column() {
-      this.upperScreen()
-      if (this.hover()) {
+    if (this.hover()) {
+      Column() {
+        Column() {
+          this.readingCanvas()
+        }.width('100%').height(this.hingeTop)
         Column().height(this.hingeBottom - this.hingeTop).width('100%')
         this.lowerScreen()
-      } else {
-        this.statusLine()
-        if (!this.focus) {
-          Divider().color(this.paper.line)
+      }.width('100%').height('100%')
+    } else {
+      Stack() {
+        Column() {
+          this.readingCanvas()
+          this.statusLine()
+        }.width('100%').height('100%')
+
+        if ((this.chrome || this.loading || !!this.failure) && !this.showCompactSheet()) {
           Column() {
-            this.controls()
-          }.width('100%').constraintSize({ maxWidth: 620 })
+            this.topBar()
+          }.width('100%').height('100%').justifyContent(FlexAlign.Start).hitTestBehavior(HitTestMode.None)
         }
-      }
-    }.width('100%').height('100%')
+
+        if (((this.chrome && !this.showCompactSheet()) || (this.origin && !this.showCompactSheet())) && !this.loading) {
+          Column() {
+            if (this.preview >= 0 && this.chrome) {
+              this.scrubBubble()
+            }
+            if (this.origin) {
+              Row() {
+                this.hitBar()
+              }.width('100%').padding({ left: 12, right: 12, bottom: this.chrome ? 8 : 34 })
+                .justifyContent(FlexAlign.Center)
+            }
+            if (this.chrome) {
+              this.bottomHud()
+            }
+          }.width('100%').height('100%').justifyContent(FlexAlign.End).hitTestBehavior(HitTestMode.None)
+        }
+      }.width('100%').height('100%')
+    }
   }
 
   build() {
@@ -895,15 +1079,15 @@ export struct Reader {
         if (this.split() && !this.focus && this.currentPanel()) {
           Column() {
             this.sidebar()
-          }.width(298).height('100%')
+          }.width(308).height('100%')
           Divider().vertical(true).color(this.paper.line)
         }
         Column() {
           this.body()
         }.layoutWeight(1).height('100%')
       }.height('100%').width('100%')
-      if (!this.split() && !this.hover() && this.panel && !this.focus) {
-        this.sidebar()
+      if (this.showCompactSheet()) {
+        this.compactOverlay()
       }
       if (this.characterAt >= 0) {
         Characters({ book: this.book, chapterIndex: this.chapter, paragraphIndex: this.characterAt,
@@ -932,7 +1116,7 @@ export struct Reader {
   }
 
   private styleChanged(): void {
-    this.paper = papers[this.settings.paper]
+    this.paper = papers[this.settings.paper] ?? papers[0]
     folio.write('reader-style', JSON.stringify(this.settings))
     this.keepAwake()
   }

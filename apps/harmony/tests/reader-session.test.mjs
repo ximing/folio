@@ -25,7 +25,8 @@ const stubs = [
 const code = [stubs, ...['Reading', 'Paper', 'Resume', 'Search', 'Translation'].map(source),
   controller('Surface'), controller('Reader')].join('\n')
 const { Reader, Surface, anchor, folio, pageColumns, textWidth, readingWidth, tabletop,
-  blocks, paginate, pageFor, facingPages, withBoundaries } = await import(
+  blocks, paginate, pageFor, facingPages, withBoundaries,
+  Typesetting, readTypesetting, matchingPreset, withPreset, withPaper, withNightToggle, isNightPaper } = await import(
   'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(code)).toString('base64'))
 
 async function open() {
@@ -331,4 +332,82 @@ test('a slow native animation keeps the pending turn until the chapter boundary 
   surface.finishAnimation(1)
   assert.deepEqual(turns, [[-1,true]])
   surface.aboutToDisappear()
+})
+
+test('typesetting presets, saved migration and day-night memory stay consistent', () => {
+  const legacy = readTypesetting('{"paper":1,"font":22,"leading":1.7,"margin":22,"gap":12,"paged":true}')
+  assert.equal(legacy.paper, 1)
+  assert.equal(legacy.dayPaper, 1)
+  assert.equal(matchingPreset(legacy), 1)
+  assert.equal(isNightPaper(legacy), false)
+
+  const night = withNightToggle(legacy)
+  assert.equal(isNightPaper(night), true)
+  assert.equal(night.dayPaper, 1)
+
+  const restored = withNightToggle(night)
+  assert.equal(restored.paper, 1)
+  assert.equal(isNightPaper(restored), false)
+
+  const compact = withPreset(restored, 0)
+  assert.equal(matchingPreset(compact), 0)
+  assert.equal(compact.leading, 1.5)
+  assert.equal(compact.gap, 6)
+  assert.equal(compact.margin, 16)
+
+  compact.margin = 24
+  assert.equal(matchingPreset(compact), -1)
+
+  const white = withPaper(night, 0)
+  assert.equal(white.paper, 0)
+  assert.equal(white.dayPaper, 0)
+  assert.equal(readTypesetting('invalid').font, new Typesetting().font)
+})
+
+test('floating HUD starts hidden, dismisses on gesture or sheet open and follows back priority', async () => {
+  const { reader } = await open()
+  reader.viewportWidth = 390
+  reader.viewportHeight = 844
+  let exited = false
+  reader.onExit = () => { exited = true }
+
+  assert.equal(reader.chrome, false)
+  assert.equal(reader.panel, '')
+
+  reader.toggleChrome()
+  assert.equal(reader.chrome, true)
+
+  reader.move(anchor(1, 0), 2, '', true)
+  assert.equal(reader.chrome, false)
+
+  reader.toggleChrome()
+  assert.equal(reader.chrome, true)
+  reader.toggle('排版')
+  assert.equal(reader.panel, '排版')
+  assert.equal(reader.chrome, false)
+
+  reader.toggleChrome()
+  assert.equal(reader.panel, '')
+  assert.equal(reader.chrome, false)
+
+  reader.toggleChrome()
+  reader.toggle('翻译')
+  assert.equal(reader.panel, '翻译')
+  reader.back()
+  assert.equal(reader.panel, '')
+  assert.equal(exited, false)
+
+  reader.toggleChrome()
+  assert.equal(reader.chrome, true)
+  reader.back()
+  assert.equal(reader.chrome, false)
+  assert.equal(exited, false)
+
+  reader.toggleNight()
+  assert.equal(isNightPaper(reader.settings), true)
+  reader.toggleNight()
+  assert.equal(isNightPaper(reader.settings), false)
+
+  reader.back()
+  assert.equal(exited, true)
 })
