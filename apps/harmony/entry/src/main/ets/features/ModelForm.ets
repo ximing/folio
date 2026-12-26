@@ -3,11 +3,14 @@ export const providerNames = ['OpenAI', 'DeepSeek', 'Anthropic', 'Google Gemini'
 export const languageIds = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'it', 'ru', 'pt']
 export const languageNames = ['中文', '英语', '日语', '韩语', '法语', '德语', '西班牙语', '意大利语', '俄语', '葡萄牙语']
 
-interface ModelSettings {
-  providerId: string
-  model: string
+export interface Direction {
   sourceLanguage: string
   targetLanguage: string
+}
+
+interface ModelSettings extends Direction {
+  providerId: string
+  model: string
   parameters: Object
   baseUrl?: string
 }

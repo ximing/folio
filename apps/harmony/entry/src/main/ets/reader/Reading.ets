@@ -107,6 +107,17 @@ export interface Block {
 
 export interface Page {
   blocks: Block[]
+  turn?: number
+}
+
+// The native Swiper handles distance, velocity and cancelled swipes. Only
+// landing on one of these boundary pages requests a chapter change.
+export function withBoundaries(pages: Page[], previous: boolean, next: boolean): Page[] {
+  const result: Page[] = []
+  if (previous) result.push({ blocks: [], turn: -1 })
+  for (const page of pages) result.push(page)
+  if (next) result.push({ blocks: [], turn: 1 })
+  return result
 }
 
 export function blocks(rows: string[], lines: (string | null)[], mode: string): Block[] {

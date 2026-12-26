@@ -9,7 +9,7 @@ import { inject } from '../tests/preview-data.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const [screen = 'shelf', ...sizes] = process.argv.slice(2)
-if (!['login', 'shelf', 'detail', 'reader', 'resize', 'paged'].includes(screen)) throw Error('Unknown screen')
+if (!['login', 'shelf', 'detail', 'reader', 'resize', 'paged', 'turns', 'characters', 'scrub', 'translation'].includes(screen)) throw Error('Unknown screen')
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const bin = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const staging = mkdtempSync(join(tmpdir(), 'folio-preview-'))
@@ -78,7 +78,9 @@ async function capture(size) {
     while (!image && engine.exitCode === null && Date.now() < end) await pause(50)
     if (!image) throw Error('Missing frame for ' + size)
     let saved
-    for (const stage of screen === 'resize' ? ['outer', 'inner', 'split'] : [screen]) {
+    const stages = screen === 'resize' ? ['outer', 'inner', 'split'] :
+      screen === 'turns' ? ['start', 'previous', 'next', 'jump'] : [screen]
+    for (const stage of stages) {
       await pause(saved ? 2500 : 1400)
       if (saved && saved.equals(image)) throw Error('No reflow at ' + stage)
       const dest = join(staging, stage + '-' + size + '.jpg')
@@ -94,6 +96,7 @@ async function capture(size) {
     pipe.close()
   }
 }
-for (const size of sizes.length ? sizes : screen === 'resize' ? ['840x780'] : ['360x780','820x780','1160x820']) {
+for (const size of sizes.length ? sizes : screen === 'resize' ? ['840x780'] :
+    screen === 'turns' ? ['360x720'] : ['360x780','820x780','1160x820']) {
   await capture(size)
 }

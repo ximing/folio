@@ -83,9 +83,9 @@ struct Index {
     }
   }
 
-  private exitReader(progress: Progress | null): void {
+  private exitReader(progress: Progress | null, edition: Book): void {
     if (this.opened && progress) {
-      const book = JSON.parse(JSON.stringify(this.opened)) as Book
+      const book = JSON.parse(JSON.stringify(edition)) as Book
       book.readingProgress = progress
       this.finished = book
     }
@@ -175,7 +175,7 @@ struct Index {
         this.home()
         if (this.opened) {
           Reader({ book: this.opened, active: this.active, backSignal: this.backSignal,
-            onExit: (progress: Progress | null) => this.exitReader(progress) })
+            onExit: (progress: Progress | null, edition: Book) => this.exitReader(progress, edition) })
         } else if (this.characters) {
           Characters({ book: this.characters, onClose: () => this.characters = null })
         } else if (this.panel === 'stats') {

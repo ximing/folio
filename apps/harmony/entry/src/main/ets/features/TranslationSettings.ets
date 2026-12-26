@@ -1,4 +1,4 @@
-import { folio } from '../data/Folio'
+import { Cancellation, folio } from '../data/Folio'
 import { Chooser, FeatureBar, confirmRemoval } from './FeatureUI'
 import { SavedModel, keepKey, languageIds, languageNames, modelInput, providerIds, providerNames } from './ModelForm'
 
@@ -11,6 +11,8 @@ interface Trial {
 @Component
 export struct TranslationSettings {
   onClose: () => void = () => {}
+  onSaved: (model: SavedModel | null) => void = () => {}
+  private signal: Cancellation = new Cancellation()
   @State private model: string = ''
   @State private provider: number = 0
   @State private baseUrl: string = ''
@@ -29,6 +31,7 @@ export struct TranslationSettings {
   }
 
   aboutToDisappear(): void {
+    this.signal.cancel()
     this.keyText = ''
   }
 
@@ -45,32 +48,39 @@ export struct TranslationSettings {
   }
 
   private async sync(action: string): Promise<void> {
-    if (this.busy) return
+    if (this.busy || this.signal.cancelled) return
     this.busy = true
     this.error = ''
     this.message = ''
     try {
       if (action === 'load') {
-        this.apply(await folio.request<SavedModel | null>(PATH))
+        const saved = await folio.request<SavedModel | null>(PATH, 'GET', undefined, this.signal)
+        if (!this.signal.cancelled) this.apply(saved)
       } else if (action === 'delete') {
-        await folio.request<void>(PATH, 'DELETE')
+        await folio.request<void>(PATH, 'DELETE', undefined, this.signal)
+        if (this.signal.cancelled) return
         this.apply(null)
         this.message = '已删除翻译配置'
+        this.onSaved(null)
       } else {
         const input = modelInput(this.saved, providerIds[this.provider], this.model, this.baseUrl,
           this.keyText, languageIds[this.source], languageIds[this.target], this.params)
         if (action === 'test') {
-          const trial = await folio.request<Trial>(PATH + '/test', 'POST', input)
+          const trial = await folio.request<Trial>(PATH + '/test', 'POST', input, this.signal)
+          if (this.signal.cancelled) return
           this.message = '试译结果  ' + trial.translation
         } else {
-          this.apply(await folio.request<SavedModel>(PATH, 'PUT', input))
+          const saved = await folio.request<SavedModel>(PATH, 'PUT', input, this.signal)
+          if (this.signal.cancelled) return
+          this.apply(saved)
           this.message = '已保存，可在阅读时开启翻译'
+          this.onSaved(saved)
         }
       }
     } catch (e) {
-      this.error = (e as Error).message
+      if (!this.signal.cancelled) this.error = (e as Error).message
     } finally {
-      this.busy = false
+      if (!this.signal.cancelled) this.busy = false
     }
   }
 

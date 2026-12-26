@@ -25,6 +25,20 @@ const items = books.map((title, i) => ({
 }))
 const chaptersList = chapters.map((title, index) => ({ title: '第' + (index + 1) + '章  ' + title, index, wordCount: 2400 }))
 
+const characters = ['柳真', '老船长', '江宁', '沈岸', '林清'].map((name, i) => ({
+  id: String(i), name, aliases: [], note: i ? '' : '在渡船上捡到信封的女孩',
+  excerpts: [{ id: 'e' + i, chapterIndex: i % 4, paragraphIndex: i, text: text.split('\n')[i + 1] }]
+}))
+const relations = [[0, 1, '同行'], [0, 2, '同学'], [2, 3, '表亲'], [1, 4, '师徒']].map(([a, b, label], i) => ({
+  id: 'r' + i, fromId: String(a), toId: String(b), fromName: characters[a].name, toName: characters[b].name,
+  label, note: '', chapterIndex: 3, paragraphIndex: 1
+}))
+const graph = {
+  bookId: items[0].id, cacheKey: items[0].id + ':4:2:part',
+  view: { chapterIndex: 4, paragraphIndex: 2, fullChapter: false, chapterTitle: chaptersList[4].title },
+  characters, relations, chapters: chaptersList.slice(0, 5)
+}
+
 // Change only the disposable copy. The preview service has no network or credential access.
 export function inject(app, screen) {
   const file = name => join(app, 'entry/src/main/ets', name + '.ets')
@@ -34,21 +48,53 @@ export function inject(app, screen) {
     .replace(/    if \(this.user\) return this.user[^]*?return this.open\(auth, user, false\)/,
       screen === 'login' ? '    return null' : '    this.user = JSON.parse(' + literal(user) + ') as User\n    return this.user')
     .replace(/    return send<OidcStatus>.*$/m, '    return Promise.resolve({enabled: true} as OidcStatus)')
-    .replace('    return this.connection().request<T>(path, method, body)', [
+    .replace('    if (!this.files) return false', '    if (!this.files) return true')
+    .replace('    return this.connection().request<T>(path, method, body, operation)', [
+      '    if (path.endsWith("/characters")) return JSON.parse(' + literal(graph) + ') as T',
+      '    if (path === "/api/books/' + items[0].id + '") return JSON.parse(' + literal(items[0]) + ') as T',
       '    if (path.startsWith("/api/books?")) return JSON.parse(' + literal({items, total: items.length}) + ') as T',
       '    if (path.endsWith("/chapters")) return JSON.parse(' + literal({chapters:chaptersList}) + ') as T',
-      '    if (path.includes("/chapters/")) return JSON.parse(' + literal({title:chaptersList[4].title,content:(text+'\n').repeat(4)}) + ') as T',
+      '    if (path.includes("/chapters/")) {',
+      '      const chapter = JSON.parse(' + literal({content:(text+'\n').repeat(4)}) + ') as Chapter',
+      '      chapter.title = (JSON.parse(' + literal(chaptersList) + ') as ChapterSummary[])[Number(path.split("/").pop())].title',
+      '      return JSON.parse(JSON.stringify(chapter)) as T',
+      '    }',
       '    if (path.endsWith("/translation")) return JSON.parse("null") as T',
       '    throw new Error("预览模式")'
     ].join('\n'))
     .replace('https://folio.aimo.plus', 'https://folio.example.test')
-    .replace('    try {\n      return this.files ?', (screen === 'paged' ? '    if (key === "reader-style") return ' +
+    .replace('    try {\n      return this.files ?', (['paged','turns'].includes(screen) ? '    if (key === "reader-style") return ' +
       literal({paper:2,font:19,leading:1.7,margin:22,gap:12,paged:true,awake:false}) + '\n' : '') +
       '    try {\n      return this.files ?'))
+  if (screen === 'turns') {
+    // Drive the native Swiper through both boundary items, then commit a slider jump.
+    edit('reader/Surface', source => source
+      .replace('export class Article', 'let turns = 0\nexport class Article')
+      .replace('        this.didPage(this.page, true)', [
+        '        this.didPage(this.page, true)',
+        '        if (turns < 2 && this.article.chapter === 4 - turns) {',
+        '          const step = turns++',
+        '          setTimeout(() => {',
+        '            this.userTurn = true',
+        '            if (step === 0) this.swiper.showPrevious()',
+        '            else this.swiper.showNext()',
+        '          }, step ? 2200 : 2400)',
+        '        }'
+      ].join('\n')))
+    edit('reader/Reader', source => source.replace('    this.open()',
+      '    this.open()\n    setTimeout(() => this.scrub(8, SliderChangeMode.End), 7400)'))
+  }
+  if (screen === 'scrub' || screen === 'translation') {
+    const action = screen === 'scrub' ? 'this.scrub(8, SliderChangeMode.Moving)' : 'this.toggle("翻译")'
+    edit('reader/Reader', source => source.replace('    this.open()', '    this.open()\n    setTimeout(() => ' + action + ', 700)'))
+  }
   edit('pages/Index', source => {
-    const reader = ['reader','resize','paged'].includes(screen)
+    const reader = ['reader','resize','paged','turns','scrub','translation'].includes(screen)
+    // Open an old shelf snapshot. The fresh detail above must win.
+    const snapshot = { ...items[0], readingProgress: { chapterIndex: 0, scrollRatio: 0, updatedAt: '2026-01-01' } }
     let page = source.replace('if (user) this.enter(user)', [
-      'if (user) this.user = user', reader ? '      this.opened = JSON.parse(' + literal(items[0]) + ') as Book' : '',
+      'if (user) this.user = user', reader ? '      this.opened = JSON.parse(' + literal(snapshot) + ') as Book' : '',
+      screen === 'characters' ? '      this.characters = JSON.parse(' + literal(items[0]) + ') as Book' : '',
       screen === 'detail' ? '      this.pane = "detail"' : '',
       screen === 'resize' ? '      setTimeout(() => {this.viewport = 820}, 2400)\n      setTimeout(() => {this.viewport = 320}, 4900)' : ''
     ].join('\n'))

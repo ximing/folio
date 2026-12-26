@@ -7,13 +7,14 @@ const reader = new URL('../entry/src/main/ets/reader/', import.meta.url)
 const source = ['Reading', 'Translation', 'Activity'].map(name =>
   readFileSync(new URL(name + '.ets', reader), 'utf8').replace(/^import .*$/gm, '')).join('\n')
 const platform = [
+  'export class Cancellation { cancelled = false; cancel() { this.cancelled = true } }',
   'export const folio = { user: {}, read: () => "", write: () => {} }',
   'const util = { generateRandomUUID: () => crypto.randomUUID() }',
   'const i18n = { getTimeZone: () => ({ getID: () => "UTC" }) }',
   'export const Date = class extends globalThis.Date { static now() { return this.time } }'
 ].join('\n')
-const { paragraphs, segments, fingerprint, locate, anchor, blocks, pageFor, paginate, nextBatch,
-  words, scrollBlocks, scrollIndex, Translation, folio, Activity, flushSessions, Date: clock } =
+const { paragraphs, segments, fingerprint, locate, anchor, blocks, pageFor, paginate, withBoundaries, nextBatch,
+  words, scrollBlocks, scrollIndex, Translation, Cancellation, preferences, resetTranslations, localPreference, folio, Activity, flushSessions, Date: clock } =
   await import('data:text/javascript;base64,' + Buffer.from(platform + '\n' + stripTypeScriptTypes(source)).toString('base64'))
 
 test('source indices, UTF-16 fingerprint and segment boundaries match the Folio DTO', () => {
@@ -88,8 +89,8 @@ test('leaving the chapter during a request stops subsequent model calls and loca
   const rows = ['first', 'second', 'third']
   let release
   const pending = new Promise(resolve => { release = resolve })
-  folio.request = async (path, method, body) => {
-    requests.push({ path, body })
+  folio.request = async (path, method, body, signal) => {
+    requests.push({ path, body, signal })
     if (path.endsWith('/translations')) return { cacheKey: 'key', lines: [null, null, null] }
     return pending
   }
@@ -99,7 +100,8 @@ test('leaving the chapter during a request stops subsequent model calls and loca
   await new Promise(setImmediate)
   assert.equal(requests[1].path, '/api/books/book/chapters/3/translate')
   assert.deepEqual(requests[1].body.paragraphs, ['second'])
-  translation.cancelled = true
+  translation.cancel()
+  assert.equal(requests[1].signal.cancelled, true)
   release({ translations: ['two'] })
   await new Promise(setImmediate)
   assert.equal(requests.length, 2)
@@ -132,6 +134,7 @@ test('translation hydrates matching local rows, prioritizes visible gaps and bac
   const offline = new Translation('book', 2, rows, pref, true, (lines, failure) => updates.push({ lines, failure }))
   offline.focus(0, 1)
   assert.equal(updates.at(-1).lines[0], 'EN第一')
+  assert.equal(updates.at(-1).failure, '')
   assert.deepEqual(calls, [1, 3, 0])
   const stale = new Translation('book', 2, rows, { ...pref, cacheKey: 'different' }, true,
     (lines, failure) => updates.push({ lines, failure }))
@@ -166,4 +169,100 @@ test('idle and background periods are not counted, failed submissions retain eve
   activity.tick()
   assert.equal(send[2][0].activeSeconds, 4)
   assert.equal(send.length, 3)
+})
+
+test('new books inherit account languages without switching on translation or overwriting existing choices', async () => {
+  const account = { sourceLanguage: 'ja', targetLanguage: 'fr', model: 'fixture', apiKeySet: true }
+  const previous = { sourceLanguage: 'zh', targetLanguage: 'en', mode: 'translated', cacheKey: 'old' }
+  const calls = []
+  folio.request = async (path, method) => {
+    calls.push([path, method])
+    if (path === '/api/books/existing/translation') return previous
+    if (path === '/api/me/translation') return account
+    return null
+  }
+  assert.deepEqual(await preferences('new', new Cancellation()), {
+    sourceLanguage: 'ja', targetLanguage: 'fr', mode: 'original', cacheKey: ''
+  })
+  assert.deepEqual(await preferences('existing', new Cancellation()), previous)
+  assert.deepEqual(calls, [
+    ['/api/books/new/translation', 'GET'], ['/api/me/translation', 'GET'], ['/api/books/existing/translation', 'GET']
+  ])
+  folio.request = async () => null
+  assert.deepEqual(await preferences('plain', new Cancellation()), {
+    sourceLanguage: 'zh', targetLanguage: 'en', mode: 'original', cacheKey: ''
+  })
+})
+
+test('confirmed retranslation clears both copies and restores the original direction with a new key at the visible paragraph', async () => {
+  const previous = { mode: 'translated', sourceLanguage: 'fr', targetLanguage: 'ja', cacheKey: 'old' }
+  const io = []
+  const local = new Map()
+  folio.read = key => local.get(key) ?? ''
+  folio.write = (key, value) => { local.set(key, value); return true }
+  folio.clearTranslations = async book => { io.push(['local', book]) }
+  folio.request = async (path, method, body) => {
+    io.push([method, path, body])
+    if (method === 'PUT') return { ...body, cacheKey: 'new' }
+    if (method === 'DELETE') return
+    if (path.endsWith('/translations')) return { lines: [null, null, null], cacheKey: 'new' }
+    return { translations: ['三'] }
+  }
+  const profile = await resetTranslations('book', previous, () => true, new Cancellation())
+  assert.deepEqual(profile, { ...previous, cacheKey: 'new' })
+  assert.deepEqual(io, [
+    ['DELETE', '/api/books/book/translations', undefined], ['local', 'book'],
+    ['PUT', '/api/books/book/translation', { mode: 'translated', sourceLanguage: 'fr', targetLanguage: 'ja' }]
+  ])
+  const job = new Translation('book', 5, ['un', 'deux', 'trois'], profile, false, () => {})
+  job.focus(2, 2)
+  await new Promise(setImmediate)
+  assert.equal(io.length, 5)
+  assert.deepEqual(io[4], ['POST', '/api/books/book/chapters/5/translate', {
+    start: 2, paragraphs: ['trois'], sourceLanguage: 'fr', targetLanguage: 'ja', cacheKey: 'new'
+  }])
+})
+
+test('a failed clear keeps cached reading available, while change of chapter, cancellation or failed restart never restores deleted translations', async () => {
+  const old = { mode: 'bilingual', sourceLanguage: 'ko', targetLanguage: 'en', cacheKey: 'old' }
+  let raw = JSON.stringify(old)
+  let clears = 0
+  folio.read = () => raw
+  folio.write = (_, data) => { raw = data; return true }
+  folio.clearTranslations = async () => { clears++ }
+  folio.request = async () => { throw new Error('offline') }
+  await assert.rejects(resetTranslations('book', old, () => true, new Cancellation()), /offline/)
+  assert.equal(clears, 0)
+  assert.deepEqual(localPreference('book'), old)
+  let puts = 0
+  folio.request = async (_, method) => {
+    if (method === 'PUT') { puts++; throw new Error('offline') }
+  }
+  const cleared = await resetTranslations('book', old, () => false, new Cancellation())
+  assert.deepEqual(cleared, { ...old, mode: 'original', cacheKey: '' })
+  const signal = new Cancellation()
+  folio.clearTranslations = async () => signal.cancel()
+  assert.deepEqual(await resetTranslations('book', old, () => true, signal), cleared)
+  assert.equal(puts, 0)
+  await assert.rejects(resetTranslations('book', old, () => true, new Cancellation()), /译文已清空/)
+  assert.equal(puts, 1)
+  assert.deepEqual(localPreference('book'), cleared)
+})
+
+test('chapter turns are only reachable beyond real pages, including one-page chapters', () => {
+  for (const rows of [['独页'], ['第一页', '第二页', '末页']]) {
+    const pages = paginate(blocks(rows, [], 'original'), rows, 30, 20, 4, () => [0])
+    const end = locate(rows, undefined, 0, 1, '')
+    assert.equal(pageFor(pages, end), pages.length - 1)
+    for (const previous of [true, false]) {
+      for (const next of [true, false]) {
+        const turns = withBoundaries(pages, previous, next)
+        assert.equal(turns.length, pages.length + Number(previous) + Number(next))
+        assert.equal(turns[0].turn, previous ? -1 : undefined)
+        assert.equal(turns.at(-1).turn, next ? 1 : undefined)
+        assert.deepEqual(turns.filter(page => !page.turn), pages)
+        assert.equal(turns[pageFor(pages, end) + Number(previous)], pages.at(-1))
+      }
+    }
+  }
 })

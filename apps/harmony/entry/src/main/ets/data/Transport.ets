@@ -96,19 +96,14 @@ function responseError(status: number, text: string): ApiError {
   return new ApiError(status, message)
 }
 
-export class Transfer {
-  path: string
-  progress: (done: number, total: number) => void
+// One request at a time per handle. Token refresh is shared across
+// requests, so cancelling a reader operation never cancels a refresh.
+export class Cancellation {
   cancelled: boolean = false
   private job?: rcp.Session
 
-  constructor(path: string, progress: (done: number, total: number) => void) {
-    this.path = path
-    this.progress = progress
-  }
-
   ensureActive(): void {
-    if (this.cancelled) throw new Error('已取消下载')
+    if (this.cancelled) throw new Error('请求已取消')
   }
 
   bind(job?: rcp.Session): void {
@@ -125,10 +120,21 @@ export class Transfer {
   }
 }
 
+export class Transfer extends Cancellation {
+  path: string
+  progress: (done: number, total: number) => void
+
+  constructor(path: string, progress: (done: number, total: number) => void) {
+    super()
+    this.path = path
+    this.progress = progress
+  }
+}
+
 export async function send<T>(base: string, path: string, method: string, token: string = '',
-  body?: Object, transfer?: Transfer): Promise<T> {
+  body?: Object, operation?: Cancellation): Promise<T> {
   if (!path.startsWith('/api/')) throw new Error('接口路径无效')
-  transfer?.ensureActive()
+  operation?.ensureActive()
   const headers: rcp.RequestHeaders = {}
   if (token) headers['authorization'] = 'Bearer ' + token
   if (body !== undefined) headers['content-type'] = 'application/json'
@@ -136,13 +142,13 @@ export async function send<T>(base: string, path: string, method: string, token:
   const config: rcp.Configuration = {
     transfer: {
       autoRedirect: false,
-      timeout: { connectMs: 10000, transferMs: transfer ? 600000 : (path === '/api/auth/logout' ? 3000 : 120000) }
+      timeout: { connectMs: 10000, transferMs: operation instanceof Transfer ? 600000 : (path === '/api/auth/logout' ? 3000 : 120000) }
     },
     // Inspect 401 and API error bodies ourselves. TLS uses system trust.
     processing: { validateResponse: (_response: rcp.Response): boolean => true }
   }
-  if (transfer) {
-    const current = transfer
+  if (operation instanceof Transfer) {
+    const current = operation
     config.tracing = {
       httpEventsHandler: {
         onDownloadProgress: (total: number, done: number): void => {
@@ -150,23 +156,23 @@ export async function send<T>(base: string, path: string, method: string, token:
         }
       }
     }
-    request.destination = { kind: 'file', file: transfer.path, keepLocal: false }
+    request.destination = { kind: 'file', file: operation.path, keepLocal: false }
   }
   request.configuration = config
   let session: rcp.Session | undefined
   let response: rcp.Response
   try {
     session = rcp.createSession()
-    transfer?.bind(session)
+    operation?.bind(session)
     response = await session.fetch(request)
   } catch (e) {
-    transfer?.ensureActive()
+    operation?.ensureActive()
     throw new ApiError(0, '连接失败，请检查网络和服务器地址')
   } finally {
-    transfer?.bind()
+    operation?.bind()
     session?.close()
   }
-  transfer?.ensureActive()
+  operation?.ensureActive()
   const raw = response.body ? response.toString() ?? '' : ''
   if (response.statusCode < 200 || response.statusCode >= 300) {
     throw responseError(response.statusCode, raw)
@@ -229,12 +235,12 @@ export class Session {
     }
   }
 
-  async request<T>(path: string, method: string = 'GET', body?: Object, transfer?: Transfer): Promise<T> {
+  async request<T>(path: string, method: string = 'GET', body?: Object, operation?: Cancellation): Promise<T> {
     this.ensureActive()
     for (let attempt = 0; attempt < 2; attempt++) {
       const auth = this.credentials
       try {
-        const value = await send<T>(auth.base, path, method, auth.accessToken, body, transfer)
+        const value = await send<T>(auth.base, path, method, auth.accessToken, body, operation)
         this.ensureActive()
         return value
       } catch (e) {

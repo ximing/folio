@@ -2,7 +2,9 @@ import { Book } from '../data/Models'
 import { folio } from '../data/Folio'
 import { Chooser, FeatureBar, confirmRemoval } from './FeatureUI'
 import { CardFields, Edge, Graph, LinkFields, NewCard, Person, Quote, QuoteFields,
-  aliases, quoteFrom, safeView } from './Notebook'
+  CharacterMap, aliases, cacheNotebook, characterMap, quoteFrom, quoteLocation, recallNotebook, safeView,
+  shownRelations } from './Notebook'
+import { RelationshipMap } from './RelationshipMap'
 
 @Component
 export struct Characters {
@@ -25,10 +27,16 @@ export struct Characters {
   @State private offline: boolean = false
   @State private error: string = ''
   @State private wide: boolean = false
+  @State private showMap: boolean = true
+  @State private relatedOnly: boolean = false
+  @State private chart: CharacterMap | null = null
+  @State private edges: Edge[] = []
+  private viewport: number = 288
   private closed: boolean = false
 
   aboutToAppear(): void {
     this.closed = false
+    this.showMap = !this.text
     this.quote = this.text.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')
     this.request()
   }
@@ -46,6 +54,23 @@ export struct Characters {
     this.other = 0
     this.others = (this.graph?.characters ?? []).filter((item: Person) => item.id !== person?.id)
     this.editing = false
+    if (!person) this.relatedOnly = false
+    this.rebuild()
+  }
+
+  private rebuild(): void {
+    if (!this.graph) return
+    const selected = this.selected?.id ?? ''
+    this.chart = characterMap(this.graph, selected, this.relatedOnly, this.viewport)
+    this.edges = shownRelations(this.graph, selected, this.relatedOnly)
+  }
+
+  private resize(width: number): void {
+    const viewport = Math.floor(width) - 32
+    if (viewport <= 0 || viewport === this.viewport) return
+    this.viewport = viewport
+    this.wide = width >= 680
+    this.rebuild()
   }
 
   private restore(key: string): void {
@@ -53,8 +78,9 @@ export struct Characters {
     const chapter = this.chapterIndex >= 0 ? this.chapterIndex : (progress?.chapterIndex ?? -1)
     const paragraph = this.chapterIndex >= 0 ? this.paragraphIndex : (progress?.paragraphIndex ?? 0)
     try {
-      const saved = JSON.parse(folio.read(key, 'null')) as Graph | null
-      if (saved && safeView(saved, this.book.id, chapter, paragraph, true)) {
+      const full = chapter >= 0 && (progress?.chapterIndex ?? -1) > chapter
+      const saved = recallNotebook(folio.read(key), this.book.id, chapter, paragraph, full)
+      if (saved) {
         this.graph = saved
         this.select(saved.characters[0] ?? null)
         this.offline = true
@@ -93,7 +119,9 @@ export struct Characters {
         this.getUIContext().getPromptAction().showToast({ message: method === 'DELETE' ? '已删除' : '已保存' })
       }
       try {
-        folio.write(key, JSON.stringify(graph))
+        // Drop older snapshots on mutation so deleted notes cannot reappear offline.
+        const raw = method === 'GET' ? folio.read(key) : ''
+        if (!folio.write(key, cacheNotebook(raw, graph))) this.error = '人物已同步，本机缓存未更新'
       } catch {
         this.error = '人物已同步，本机缓存未更新'
       }
@@ -156,10 +184,48 @@ export struct Characters {
           this.personChip('新建人物', null)
         }
         ForEach(this.graph?.characters ?? [], (person: Person) => {
-          this.personChip(person.name, person)
+          if (!this.relatedOnly || this.chart?.nodes.some((node) => node.id === person.id)) {
+            this.personChip(person.name, person)
+          }
         })
       }
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+  }
+
+  @Builder
+  private browser() {
+    Row({ space: 8 }) {
+      Row({ space: 2 }) {
+        ForEach(['关系图', '人物'], (title: string, index: number) => {
+          Button(title).fontSize(14).height(36).borderRadius(11).padding({ left: 13, right: 13 })
+            .fontColor(this.showMap === (index === 0) ? $r('app.color.accent') : $r('app.color.muted'))
+            .backgroundColor(this.showMap === (index === 0) ? $r('app.color.card') : Color.Transparent)
+            .accessibilitySelected(this.showMap === (index === 0))
+            .onClick(() => { this.showMap = index === 0 })
+        })
+      }.padding(3).backgroundColor($r('app.color.soft')).borderRadius(14)
+      Blank()
+      if (this.selected) {
+        Button(this.relatedOnly ? '查看全部' : '只看关联').fontSize(14).height(38)
+          .padding({ left: 10, right: 10 }).borderRadius(12)
+          .backgroundColor(this.relatedOnly ? $r('app.color.accent') : $r('app.color.card'))
+          .fontColor(this.relatedOnly ? $r('app.color.on_accent') : $r('app.color.accent'))
+          .onClick(() => {
+            this.relatedOnly = !this.relatedOnly
+            this.rebuild()
+          })
+      }
+    }.width('100%')
+    if (this.showMap && this.chart) {
+      RelationshipMap({ chart: this.chart, onChoose: (id: string) => {
+        this.select(this.graph?.characters.find((p: Person) => p.id === id) ?? null)
+      } })
+      if (this.text && !this.offline) {
+        this.personChip('新建人物', null)
+      }
+    } else {
+      this.people()
+    }
   }
 
   @Builder
@@ -202,6 +268,8 @@ export struct Characters {
     if (person.aliases.length) {
       Text(person.aliases.join('、')).fontSize(14).fontColor($r('app.color.muted'))
     }
+    Text('首次划线  ·  ' + quoteLocation(this.graph, person.excerpts[0]))
+      .fontSize(13).fontColor($r('app.color.accent'))
     if (person.note) {
       Text(person.note).fontSize(15).lineHeight(23).fontColor($r('app.color.ink'))
     }
@@ -209,7 +277,7 @@ export struct Characters {
       Divider().color($r('app.color.line'))
       Text(item.text).fontFamily('serif').fontSize(16).lineHeight(25).fontColor($r('app.color.ink'))
       Row() {
-        Text('第 ' + (item.chapterIndex + 1) + ' 章  ·  第 ' + (item.paragraphIndex + 1) + ' 段')
+        Text(quoteLocation(this.graph, item))
           .fontSize(13).layoutWeight(1).fontColor($r('app.color.muted'))
         if (!this.offline) {
           this.removeButton('/' + encodeURIComponent(person.id) + '/excerpts/' + encodeURIComponent(item.id),
@@ -249,7 +317,7 @@ export struct Characters {
   @Builder
   private links() {
     Column({ space: 12 }) {
-      Text('人物关系').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      Text(this.relatedOnly ? '与「' + this.selected?.name + '」有关' : '人物关系').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
       if (this.selected && this.others.length && !this.offline) {
         Text('将「' + this.selected.name + '」与下方人物关联').fontSize(14).fontColor($r('app.color.muted'))
         Chooser({ options: this.others.map((person: Person) => person.name), index: this.other,
@@ -265,10 +333,10 @@ export struct Characters {
             })
         }.width('100%')
       }
-      if (!this.graph?.relations.length) {
+      if (!this.edges.length) {
         Text('选中一位人物后，可与其他人物建立关系。').fontSize(14).lineHeight(22).fontColor($r('app.color.muted'))
       }
-      ForEach(this.graph?.relations ?? [], (link: Edge) => {
+      ForEach(this.edges, (link: Edge) => {
         Divider().color($r('app.color.line'))
         Row({ space: 6 }) {
           Text(link.fromName).fontSize(15).layoutWeight(1).fontColor($r('app.color.accent'))
@@ -306,7 +374,9 @@ export struct Characters {
           if (this.graph && this.graph.view) {
             Text('范围到第 ' + (this.graph.view.chapterIndex + 1) + ' 章' + (this.graph.view.fullChapter ? '末尾' :
               '第 ' + (this.graph.view.paragraphIndex + 1) + ' 段')).fontSize(14).fontColor($r('app.color.muted'))
-            this.people()
+            if (this.graph.characters.length) {
+              this.browser()
+            }
             GridRow({ columns: this.wide ? 2 : 1, gutter: 14 }) {
               GridCol() {
                 this.card()
@@ -319,7 +389,7 @@ export struct Characters {
             Text('先读过一段再长按正文，人物会随阅读进度出现。').fontSize(15).fontColor($r('app.color.muted'))
           }
         }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 960 })
-          .padding(16).enabled(!this.busy).onAreaChange((_, area: Area) => this.wide = Number(area.width) >= 680)
+          .padding(16).enabled(!this.busy).onAreaChange((_, area: Area) => this.resize(Number(area.width)))
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
   }

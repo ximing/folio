@@ -11,6 +11,7 @@ export struct NavigationPanel {
   @Link query: string
   @Link results: Match[]
   onChoose: (chapter: number, query: string) => void = () => {}
+  chapters: () => Promise<ChapterSummary[]> = () => folio.chapters(this.book)
   private toc: Items<ChapterSummary> = new Items<ChapterSummary>()
   private scroller: ListScroller = new ListScroller()
   private revision: number = 0
@@ -50,7 +51,7 @@ export struct NavigationPanel {
         this.results = results
         if (!results.length) this.notice = '本书中没有找到相关段落'
       } else {
-        const rows = await folio.chapters(this.book)
+        const rows = await this.chapters()
         if (revision !== this.revision) return
         this.toc.replace(rows)
         this.center()

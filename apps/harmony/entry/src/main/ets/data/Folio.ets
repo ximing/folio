@@ -1,12 +1,13 @@
 import { common } from '@kit.AbilityKit'
 import { Book, Chapter, ChapterList, ChapterSummary, Match, OidcStatus, Progress, SearchResponse, User } from './Models'
+import { ChapterCache } from './ChapterCache'
 import { ProgressStore } from './ProgressStore'
 import { checkBookId, normalizeBase } from './Rules'
 import { accountDirectory, makeDirectory, readText, replaceText, Storage } from './Storage'
-import { AuthResponse, Credentials, restoreCredentials, send, Session, storeCredentials } from './Transport'
+import { AuthResponse, Cancellation, Credentials, restoreCredentials, send, Session, storeCredentials } from './Transport'
 
 export { normalizeBase } from './Rules'
-export { ApiError } from './Transport'
+export { ApiError, Cancellation } from './Transport'
 
 interface PasswordInput {
   email: string
@@ -25,6 +26,7 @@ class Folio {
   private root: string = ''
   private session: Session | null = null
   private files: Storage | null = null
+  private recent: ChapterCache | null = null
   private progress: ProgressStore | null = null
 
   get expired(): boolean {
@@ -59,6 +61,7 @@ class Folio {
     }
     this.baseUrl = auth.base
     this.files = files
+    this.recent = new ChapterCache(dir)
     this.session = session
     this.progress = progress
     this.user = user
@@ -101,6 +104,7 @@ class Folio {
     this.session = null
     this.user = null
     this.files = null
+    this.recent = null
     this.progress = null
   }
 
@@ -114,8 +118,8 @@ class Folio {
     return this.files
   }
 
-  async request<T>(path: string, method: string = 'GET', body?: Object): Promise<T> {
-    return this.connection().request<T>(path, method, body)
+  async request<T>(path: string, method: string = 'GET', body?: Object, operation?: Cancellation): Promise<T> {
+    return this.connection().request<T>(path, method, body, operation)
   }
 
   read(key: string, fallback: string = ''): string {
@@ -159,7 +163,13 @@ class Folio {
   }
 
   async download(book: Book, progress: (done: number, total: number) => void): Promise<void> {
+    const recent = this.recent
     await this.library().download(this.connection(), book, progress)
+    try {
+      recent?.clear(book.id)
+    } catch (_) {
+      // The verified full-book copy already supersedes chapter cache entries.
+    }
   }
 
   cancelDownload(): void {
@@ -167,11 +177,15 @@ class Folio {
   }
 
   async remove(book: Book): Promise<void> {
+    const recent = this.recent
     await this.library().remove(book)
+    recent?.clear(book.id)
   }
 
   async clear(): Promise<void> {
+    const recent = this.recent
     await this.library().clear()
+    recent?.clear()
   }
 
   async clearTranslations(bookId: string): Promise<void> {
@@ -179,8 +193,19 @@ class Folio {
   }
 
   async chapter(book: Book, index: number): Promise<Chapter> {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= book.chapterCount) throw new Error('章节编号无效')
     if (this.isOffline(book)) return this.library().chapter(book, index)
-    return this.request<Chapter>('/api/books/' + checkBookId(book.id) + '/chapters/' + index)
+    const path = '/api/books/' + checkBookId(book.id) + '/chapters/' + index
+    if (!this.recent) return this.request<Chapter>(path)
+    const session = this.connection()
+    return this.recent.get(book, index, () => session.request<Chapter>(path))
+  }
+
+  prefetchNeighbors(book: Book, index: number): void {
+    if (!this.recent || this.expired || this.isOffline(book)) return
+    for (const next of [index + 1, index + 2, index - 1]) {
+      if (next >= 0 && next < book.chapterCount) this.chapter(book, next).catch(() => {})
+    }
   }
 
   async chapters(book: Book): Promise<ChapterSummary[]> {

@@ -24,7 +24,7 @@ export function readText(path: string, fallback: string = ''): string {
   }
 }
 
-function discard(path: string): void {
+export function discard(path: string): void {
   try {
     if (fs.accessSync(path)) fs.unlinkSync(path)
   } catch (error) {
@@ -82,7 +82,7 @@ export function listFiles(path: string): string[] {
   }
 }
 
-function revision(book: Book): string {
+export function revision(book: Book): string {
   if (!/^[a-f0-9]{64}$/.test(book.contentSha256)) throw new Error('无效的书籍版本')
   return checkBookId(book.id) + '-' + book.contentSha256
 }

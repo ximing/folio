@@ -123,7 +123,7 @@ export struct Account {
             this.item('阅读偏好', '翻页方式、纸张、字号和屏幕常亮', () => this.panel = 'preferences')
             this.item('翻译模型', '管理服务商与密钥，试译示例句', () => this.panel = 'translation')
             this.item('清理离线缓存', '', () => {
-              confirmRemoval(this.getUIContext(), '清理本机的书籍、译文、人物和统计缓存？云端内容及本机阅读进度会保留。',
+              confirmRemoval(this.getUIContext(), '清理本机的离线书籍、已读和预加载章节、译文、人物和统计缓存？云端内容及本机阅读进度会保留。',
                 () => this.clear())
             })
             this.item('Folio  0.1.0', '查看 ECDICT 离线词典许可', () => this.license())

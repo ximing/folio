@@ -1,5 +1,5 @@
 import { text } from '@kit.ArkGraphics2D'
-import { Anchor, Block, blocks, Page, pageFor, paginate, words, anchor, scrollBlocks, scrollIndex } from './Reading'
+import { Anchor, Block, blocks, Page, pageFor, paginate, words, anchor, scrollBlocks, scrollIndex, withBoundaries } from './Reading'
 import { Items, Paper, Typesetting } from './Paper'
 
 export class Article {
@@ -16,7 +16,10 @@ export struct Surface {
   @Require @Prop @Watch('articleChanged') article: Article
   @Require @Prop @Watch('reflow') style: Typesetting
   @Require @Prop paper: Paper
-  onMove: (point: Anchor, last: number, page: string) => void = () => {}
+  @Prop previous: boolean = false
+  @Prop next: boolean = false
+  onTurn: (delta: number, atEnd: boolean) => void = () => {}
+  onMove: (point: Anchor, last: number, page: string, user: boolean, first: number) => void = () => {}
   onTools: (paragraph: number, word: string) => void = () => {}
   onFocusMode: () => void = () => {}
 
@@ -71,9 +74,9 @@ export struct Surface {
     this.reflow()
   }
 
-  private move(point: Anchor, last: number, page: string): void {
+  private move(point: Anchor, last: number, page: string, user: boolean, first: number): void {
     this.cursor = point
-    this.onMove(point, last, page)
+    this.onMove(point, last, page, user, first)
   }
 
   private reflow(): void {
@@ -97,8 +100,8 @@ export struct Surface {
       }
       const pages = paginate(items, article.rows, this.heightVp - 4, this.lineHeight(),
         this.style.gap, (value: string) => this.measure(value))
-      this.page = pageFor(pages, point)
-      this.pages.replace(pages)
+      this.page = pageFor(pages, point) + (this.previous ? 1 : 0)
+      this.pages.replace(withBoundaries(pages, this.previous, this.next))
       this.timer = setTimeout(() => {
         this.swiper.changeIndex(this.page, false)
         this.restoring = false
@@ -125,7 +128,8 @@ export struct Surface {
           const fraction = Math.max(0, point.offset - item.at.offset) / Math.max(1, end - item.at.offset)
           if (fraction && rect && rect.height > 0) this.list.scrollBy(0, rect.y + fraction * rect.height)
           this.restoring = false
-          this.move(point, this.paragraphs.getData(this.last)?.at.paragraph ?? point.paragraph, '')
+          this.move(point, this.paragraphs.getData(this.last)?.at.paragraph ?? point.paragraph,
+            '', false, this.paragraphs.getData(this.first)?.at.paragraph ?? point.paragraph)
         }, 24)
       }, 20)
     }
@@ -133,12 +137,18 @@ export struct Surface {
 
   private didPage(index: number, restored: boolean): void {
     const current = this.pages.getData(index)
-    if (this.restoring || (!restored && !this.userTurn) || !current || !current.blocks.length) return
+    if (this.restoring || (!restored && !this.userTurn) || !current) return
     this.userTurn = false
+    if (current.turn) {
+      if (!restored) this.onTurn(current.turn, current.turn < 0)
+      return
+    }
     this.page = index
     const first = restored ? this.cursor : current.blocks[0].at
+    const offset = this.previous ? 1 : 0
+    const count = this.pages.totalCount() - offset - (this.next ? 1 : 0)
     this.move(first, current.blocks[current.blocks.length - 1].at.paragraph,
-      (index + 1) + ' / ' + this.pages.totalCount())
+      (index + 1 - offset) + ' / ' + count, !restored, current.blocks[0].at.paragraph)
   }
 
   private rect(index: number): RectResult | null {
@@ -160,7 +170,7 @@ export struct Surface {
     const span = (item.end ?? length) - item.at.offset
     const offset = Math.min(length - 1, item.at.offset + Math.floor(ratio * span))
     this.move(anchor(item.at.paragraph, offset, item.at.parallel),
-      this.paragraphs.getData(this.last)?.at.paragraph ?? item.at.paragraph, '')
+      this.paragraphs.getData(this.last)?.at.paragraph ?? item.at.paragraph, '', true, item.at.paragraph)
   }
 
   @Builder
@@ -195,12 +205,24 @@ export struct Surface {
     .edgeEffect(EdgeEffect.None)
   }
 
+  @Builder
+  private turnButton(delta: number) {
+    Button(delta < 0 ? '上一章' : '下一章').layoutWeight(1).height(42)
+      .backgroundColor(this.paper.soft).fontColor(this.paper.accent).fontSize(15)
+      .onClick(() => this.onTurn(delta, false))
+  }
+
   build() {
     Column() {
       if (this.style.paged) {
         Swiper(this.swiper) {
           LazyForEach(this.pages, (page: Page) => {
-            this.pageView(page)
+            if (page.turn) {
+              Text(page.turn < 0 ? '上一章' : '下一章')
+                .textAlign(TextAlign.Center).width('100%').height('100%').fontColor(this.paper.muted)
+            } else {
+              this.pageView(page)
+            }
           }, (_item: Page, index: number) => this.generation + ':' + index)
         }
         .index(this.page).loop(false).indicator(false).cachedCount(1).duration(220)
@@ -209,8 +231,16 @@ export struct Surface {
         .onChange((index: number) => this.didPage(index, false))
         .onClick((event: ClickEvent) => {
           if (event.x < this.widthVp * 0.3 || event.x > this.widthVp * 0.7) {
-            this.userTurn = !this.restoring
-            if (event.x < this.widthVp * 0.3) this.swiper.showPrevious()
+            if (this.restoring) return
+            const delta = event.x < this.widthVp * 0.3 ? -1 : 1
+            const target = this.pages.getData(this.page + delta)
+            if (!target) return
+            if (target.turn) {
+              this.onTurn(delta, delta < 0)
+              return
+            }
+            this.userTurn = true
+            if (delta < 0) this.swiper.showPrevious()
             else this.swiper.showNext()
           } else this.onFocusMode()
         })
@@ -221,6 +251,18 @@ export struct Surface {
               this.passage(item)
             }.padding({ bottom: item.end !== undefined && item.end < (this.article.rows[item.at.paragraph]?.length ?? 0) ? 0 : this.style.gap })
           }, (_item: Block, index: number) => this.generation + ':' + index)
+          if (this.previous || this.next) {
+            ListItem() {
+              Row({ space: 12 }) {
+                if (this.previous) {
+                  this.turnButton(-1)
+                }
+                if (this.next) {
+                  this.turnButton(1)
+                }
+              }.width('100%').padding({ top: 12, bottom: 12 })
+            }
+          }
         }
         .width('100%').height('100%')
         // On fold, ArkUI can briefly report index 0 *before* onAreaChange.
@@ -232,8 +274,8 @@ export struct Surface {
             source === ScrollSource.SCROLL_BAR_FLING)
         })
         .onScrollIndex((first: number, last: number) => {
-          this.first = first
-          this.last = last
+          this.first = Math.min(first, this.paragraphs.totalCount() - 1)
+          this.last = Math.min(last, this.paragraphs.totalCount() - 1)
           this.didScroll()
         })
         .onScrollStop(() => {

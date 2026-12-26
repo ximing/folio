@@ -1,33 +1,29 @@
-import { folio } from '../data/Folio'
+import { ApiError, Cancellation, folio } from '../data/Folio'
+import { Direction, SavedModel } from '../features/ModelForm'
 import { fingerprint, nextBatch, segments, Segment } from './Reading'
 
-export interface Preference {
+export interface Preference extends Direction {
   mode: string
-  sourceLanguage: string
-  targetLanguage: string
   cacheKey: string
   dirty?: boolean
 }
 
-export function original(): Preference {
-  return { mode: 'original', sourceLanguage: 'zh', targetLanguage: 'en', cacheKey: '' }
+export function original(pair?: Direction | null): Preference {
+  return {
+    mode: 'original', sourceLanguage: pair?.sourceLanguage ?? 'zh',
+    targetLanguage: pair?.targetLanguage ?? 'en', cacheKey: ''
+  }
 }
 
-interface PreferenceInput {
+interface PreferenceInput extends Direction {
   mode: string
-  sourceLanguage: string
-  targetLanguage: string
 }
 
-interface CacheInput {
-  sourceLanguage: string
-  targetLanguage: string
+interface CacheInput extends Direction {
   chapterFingerprint: string
 }
 
-interface TranslationInput {
-  sourceLanguage: string
-  targetLanguage: string
+interface TranslationInput extends Direction {
   cacheKey: string
   start: number
   paragraphs: string[]
@@ -54,15 +50,44 @@ export function remember(book: string, preference: Preference): void {
   folio.write('translation-mode-' + book, JSON.stringify(preference))
 }
 
-export async function preferences(book: string, change?: Preference): Promise<Preference> {
+export async function preferences(book: string, signal: Cancellation, change?: Preference): Promise<Preference> {
   const url = '/api/books/' + encodeURIComponent(book) + '/translation'
   if (change) {
     const body: PreferenceInput = {
       mode: change.mode, sourceLanguage: change.sourceLanguage, targetLanguage: change.targetLanguage
     }
-    return folio.request<Preference>(url, 'PUT', body)
+    return folio.request<Preference>(url, 'PUT', body, signal)
   }
-  return (await folio.request<Preference | null>(url)) ?? original()
+  const saved = await folio.request<Preference | null>(url, 'GET', undefined, signal)
+  if (saved) return saved
+  if (signal.cancelled) throw new Error('已取消')
+  // Inherit the direction only. Never save a book preference or start a paid
+  // translation just because the account has a model configured.
+  const model = await folio.request<SavedModel | null>('/api/me/translation', 'GET', undefined, signal)
+  return original(model)
+}
+
+// Server DELETE rotates the cache version and switches the book to original.
+// Mirror this state before any fallible work so a failed PUT cannot replay
+// the previous model or show a stale local translation.
+export async function resetTranslations(book: string, previous: Preference, restart: () => boolean,
+  signal: Cancellation): Promise<Preference> {
+  const owner = folio.user
+  await folio.request<void>('/api/books/' + encodeURIComponent(book) + '/translations', 'DELETE', undefined, signal)
+  if (owner !== folio.user) throw new Error('账号已切换')
+  const cleared = original(previous)
+  remember(book, cleared)
+  try {
+    await folio.clearTranslations(book)
+  } catch (_) {
+    throw new Error('云端译文已清空，本机清理失败，请重试')
+  }
+  if (!restart() || previous.mode === 'original' || signal.cancelled || owner !== folio.user) return cleared
+  try {
+    return await preferences(book, signal, previous)
+  } catch (error) {
+    throw new Error('译文已清空，未能重新开启翻译。' + (error as Error).message)
+  }
 }
 
 // Only the currently displayed chapter owns a queue. Check cancelled after
@@ -81,7 +106,7 @@ export class Translation {
   private loaded: boolean = false
   private offline: boolean
   private update: (lines: (string | null)[], failure: string) => void
-  cancelled: boolean = false
+  private signal: Cancellation = new Cancellation()
 
   constructor(book: string, chapter: number, rows: string[], pref: Preference, offline: boolean,
     update: (lines: (string | null)[], failure: string) => void) {
@@ -109,10 +134,14 @@ export class Translation {
       cache.lines.every((row: string | null) => row === null || (typeof row === 'string' && !!row.trim()))
   }
 
+  cancel(): void {
+    this.signal.cancel()
+  }
+
   focus(first: number, last: number): void {
     this.first = first
     this.last = Math.max(first, last)
-    if (!this.pending && !this.cancelled) this.pump()
+    if (!this.pending && !this.signal.cancelled) this.pump()
   }
 
   private publish(): void {
@@ -127,27 +156,30 @@ export class Translation {
     this.pending = true
     try {
       if (!this.loaded) {
-        if (this.offline) throw new Error('当前仅显示本机缓存的译文')
+        if (this.offline) {
+          if (this.lines.every((line: string | null) => !!line)) return
+          throw new Error('当前仅显示本机缓存的译文')
+        }
         const query: CacheInput = {
           chapterFingerprint: this.checksum,
           sourceLanguage: this.pref.sourceLanguage, targetLanguage: this.pref.targetLanguage
         }
-        const cache = await folio.request<Cache>(this.base + '/translations', 'POST', query)
-        if (this.cancelled) return
+        const cache = await folio.request<Cache>(this.base + '/translations', 'POST', query, this.signal)
+        if (this.signal.cancelled) return
         if (!this.valid(cache)) throw new Error('章节或翻译设置已更改，请重新加载')
         this.lines = cache.lines
         this.loaded = true
         this.publish()
       }
-      while (!this.cancelled) {
+      while (!this.signal.cancelled) {
         const batch = nextBatch(this.parts, this.lines, this.partial, this.first, this.last)
         if (!batch) return
         const input: TranslationInput = {
           sourceLanguage: this.pref.sourceLanguage, targetLanguage: this.pref.targetLanguage,
           start: batch.start, paragraphs: batch.paragraphs, cacheKey: this.pref.cacheKey
         }
-        const result = await folio.request<TranslationResponse>(this.base + '/translate', 'POST', input)
-        if (this.cancelled) return
+        const result = await folio.request<TranslationResponse>(this.base + '/translate', 'POST', input, this.signal)
+        if (this.signal.cancelled) return
         if (result.translations.length !== input.paragraphs.length ||
           result.translations.some((line: string) => !line.trim())) throw new Error('译文段落不完整')
         result.translations.forEach((line: string, offset: number) => {
@@ -163,9 +195,11 @@ export class Translation {
         this.publish()
       }
     } catch (err) {
-      if (!this.cancelled) {
-        this.cancelled = true
-        this.update(this.lines.slice(), (err as Error).message || '未能加载译文')
+      if (!this.signal.cancelled) {
+        this.cancel()
+        const complete = this.lines.every((line: string | null) => !!line)
+        const cached = complete && (err as ApiError).status === 0
+        this.update(this.lines.slice(), cached ? '' : (err as Error).message || '未能加载译文')
       }
     } finally {
       this.pending = false

@@ -1,14 +1,18 @@
 import { window } from '@kit.ArkUI'
-import { ApiError, folio } from '../data/Folio'
-import { Book, Match, Progress } from '../data/Models'
+import { ApiError, Cancellation, folio } from '../data/Folio'
+import { Book, ChapterSummary, Match, Progress } from '../data/Models'
+import { Characters } from '../features/Characters'
 import { ReaderTools } from '../components/ReaderTools'
 import { Activity, flushSessions } from './Activity'
 import { anchor, Anchor, locate, paragraphs } from './Reading'
+import { bookPercent, chapterRatio, ReadingPosition, resumeBook } from './Resume'
 import { NavigationPanel } from './Navigation'
 import { Options } from './Options'
+import { SavedModel } from '../features/ModelForm'
+import { TranslationSettings } from '../features/TranslationSettings'
 import { Paper, papers, Typesetting } from './Paper'
 import { Article, Surface } from './Surface'
-import { localPreference, original, Preference, preferences, remember, Translation } from './Translation'
+import { localPreference, original, Preference, preferences, remember, resetTranslations, Translation } from './Translation'
 
 @Component
 export struct Reader {
@@ -16,7 +20,7 @@ export struct Reader {
   @Prop startChapter: number = -1
   @Prop @Watch('back') backSignal: number = 0
   @Prop @Watch('foreground') active: boolean = true
-  onExit: (progress: Progress | null) => void = () => {}
+  onExit: (progress: Progress | null, edition: Book) => void = () => {}
 
   @State @Watch('styleChanged') private settings: Typesetting = new Typesetting()
   @State private paper: Paper = papers[0]
@@ -26,29 +30,41 @@ export struct Reader {
   @State private focus: boolean = false
   @State private chapter: number = 0
   @State private heading: string = ''
+  @State private initialized: boolean = false
   @State private loading: boolean = true
   @State private failure: string = ''
   @State private article: Article = new Article()
   @State private location: string = ''
+  @State private percent: number = 0
+  @State private preview: number = -1
+  @State private titles: string[] = []
   @State private query: string = ''
   @State private searchDraft: string = ''
   @State private results: Match[] = []
   @State private toolIndex: number = -1
   @State private word: string = ''
+  @State private characterAt: number = -1
   @State private openingMark: boolean = false
   @State private preference: Preference = original()
   @State private savingMode: boolean = false
+  @State private editingModel: boolean = false
   @State private translationFailure: string = ''
   @State private translated: number = 0
 
   private reading: Activity = new Activity()
+  private pendingPosition: ReadingPosition = new ReadingPosition()
+  private opening: Cancellation = new Cancellation()
+  private directory?: Promise<ChapterSummary[]>
+  private enterAtEnd: boolean = false
   private saveTimer: number = -1
+  private savingProgress: Promise<void> = Promise.resolve()
   private tick: number = -1
   private revision: number = 0
   private markRevision: number = 0
-  private modeRevision: number = 0
+  private modeRequest: Cancellation = new Cancellation()
   private closed: boolean = false
   private point: Anchor = anchor(0)
+  private firstVisible: number = -1
   private last: number = 0
   private latest: Progress | null = null
   private searchText: string = ''
@@ -66,11 +82,34 @@ export struct Reader {
     this.paper = papers[this.settings.paper] ?? papers[0]
     this.keepAwake()
     this.tick = setInterval(() => this.reading.tick(), 5000)
-    this.latest = this.book.readingProgress ?? null
-    const initial = this.startChapter < 0 ? this.latest?.chapterIndex ?? 0 : this.startChapter
-    this.load(Math.min(initial, Math.max(0, this.book.chapterCount - 1)), '', this.startChapter < 0)
+    this.open()
     this.loadMode()
     flushSessions()
+  }
+
+  private async open(): Promise<void> {
+    const revision = this.revision
+    const resolved = await resumeBook(this.book, this.opening)
+    if (this.closed || revision !== this.revision) return
+    this.book = resolved
+    this.initialized = true
+    this.latest = resolved.readingProgress ?? null
+    const initial = this.startChapter < 0 ? this.latest?.chapterIndex ?? 0 : this.startChapter
+    this.load(Math.min(initial, Math.max(0, resolved.chapterCount - 1)), '', this.startChapter < 0)
+    this.chapters().catch(() => {})
+  }
+
+  private chapters(): Promise<ChapterSummary[]> {
+    if (!this.directory) {
+      this.directory = folio.chapters(this.book).then((items: ChapterSummary[]) => {
+        if (!this.closed) this.titles = items.map((item: ChapterSummary) => item.title)
+        return items
+      }).catch((error: Error) => {
+        this.directory = undefined
+        throw error
+      })
+    }
+    return this.directory
   }
 
   aboutToDisappear(): void {
@@ -80,8 +119,9 @@ export struct Reader {
   private stop(): void {
     if (this.closed) return
     this.closed = true
+    this.opening.cancel()
     this.revision++
-    this.modeRevision++
+    this.modeRequest.cancel()
     this.cancelTranslation()
     clearInterval(this.tick)
     clearTimeout(this.saveTimer)
@@ -104,7 +144,8 @@ export struct Reader {
     this.keepAwake()
     if (this.active) {
       this.interact()
-      this.startTranslation()
+      folio.sync().catch(() => {})
+      if (!this.editingModel && !this.savingMode) this.loadMode()
       flushSessions()
     } else {
       this.cancelTranslation()
@@ -114,21 +155,24 @@ export struct Reader {
   }
 
   private interact(): void {
-    if (this.active && !this.loading && !this.failure && !this.closed) {
+    if (this.active && !this.editingModel && !this.loading && !this.failure && !this.closed) {
       this.reading.touch(this.book.id, this.chapter, this.point.paragraph)
     }
   }
 
-  private async load(index: number, query: string = '', resume: boolean = false): Promise<void> {
+  private async load(index: number, query: string = '', resume: boolean = false, atEnd: boolean = false): Promise<void> {
     if (index < 0 || index >= this.book.chapterCount) {
       this.failure = '本书暂无可读章节'
       this.loading = false
       return
     }
     const revision = ++this.revision
+    this.save()
     this.reading.tick(true)
     this.cancelTranslation()
-    clearTimeout(this.saveTimer)
+    this.preview = -1
+    this.enterAtEnd = atEnd
+    this.firstVisible = -1
     this.loading = true
     this.failure = ''
     this.chapter = index
@@ -141,10 +185,11 @@ export struct Reader {
     try {
       const chapter = await folio.chapter(this.book, index)
       if (revision !== this.revision) return
+      folio.prefetchNeighbors(this.book, index)
       const rows = paragraphs(chapter.content, chapter.title)
       const saved = resume ? this.latest : null
       this.heading = chapter.title
-      this.point = locate(rows, saved?.paragraphIndex, saved?.paragraphOffset ?? 0, saved?.scrollRatio ?? 0, query)
+      this.point = locate(rows, saved?.paragraphIndex, saved?.paragraphOffset ?? 0, atEnd ? 1 : saved?.scrollRatio ?? 0, query)
       this.last = this.point.paragraph
       const article = new Article()
       article.chapter = index
@@ -154,8 +199,7 @@ export struct Reader {
       this.article = article
       this.loading = false
       this.interact()
-      this.move(this.point, this.last, '')
-      this.startTranslation()
+      this.move(this.point, this.last, '', !resume)
     } catch (error) {
       if (revision !== this.revision) return
       this.failure = (error as Error).message || '无法读取本章'
@@ -163,28 +207,37 @@ export struct Reader {
     }
   }
 
-  private move(point: Anchor, last: number, page: string): void {
+  private move(point: Anchor, last: number, page: string, user: boolean, first: number = -1): void {
     if (this.loading || this.closed || this.failure) return
     this.last = last
     this.point = point
     const percent = Math.round(100 * (point.paragraph + 1) / Math.max(1, this.article.rows.length))
-    this.location = page || percent + '%'
-    this.translator?.focus(point.paragraph, last)
+    this.location = page || '本章 ' + percent + '%'
+    this.percent = bookPercent(this.chapter, this.book.chapterCount, chapterRatio(this.article.rows, point))
+    // A saved anchor can lie halfway down the restored page. Translate
+    // the visible page from its first row without moving that anchor.
+    if (first >= 0) {
+      const initial = this.firstVisible < 0
+      this.firstVisible = first
+      if (initial) this.startTranslation()
+      else this.translator?.focus(first, last)
+    }
+    if (!this.pendingPosition.mark(this.chapter, this.article.rows, point, user)) return
     clearTimeout(this.saveTimer)
     this.saveTimer = setTimeout(() => this.save(), 900)
   }
 
-  private async save(): Promise<void> {
+  private save(): Promise<void> {
     clearTimeout(this.saveTimer)
-    if (this.loading || this.failure) return
-    const rows = this.article.rows
-    const p = this.point
-    const ratio = (p.paragraph + p.offset / Math.max(1, rows[p.paragraph]?.length ?? 1)) / Math.max(1, rows.length)
-    const value: Progress = {
-      chapterIndex: this.chapter, paragraphIndex: p.paragraph, paragraphOffset: p.offset,
-      scrollRatio: Math.min(1, ratio), updatedAt: new Date().toISOString()
+    const value = this.pendingPosition.take()
+    if (value) {
+      this.latest = value
+      this.savingProgress = this.persist(value)
     }
-    this.latest = value
+    return this.savingProgress
+  }
+
+  private async persist(value: Progress): Promise<void> {
     try {
       await folio.saveProgress(this.book, value)
     } catch (_) {
@@ -196,22 +249,32 @@ export struct Reader {
     }
   }
 
-  private async tools(index: number, word: string): Promise<void> {
+  private async tools(index: number, word: string, graph: boolean = false): Promise<void> {
+    if (this.loading || this.failure || this.closed) return
     const revision = this.revision
     if (!word) {
       const mark = ++this.markRevision
       this.openingMark = true
-      if (this.point.paragraph !== index) this.point = anchor(index)
+      // The server limits characters to the saved position. A plain graph
+      // view can wait for a previous gesture, but must not create a new one.
+      if (!graph) {
+        if (this.point.paragraph !== index) this.point = anchor(index)
+        this.pendingPosition.mark(this.chapter, this.article.rows, this.point, true)
+      }
       await this.save()
       if (revision !== this.revision || mark !== this.markRevision) return
       this.openingMark = false
+      if (graph) {
+        this.characterAt = index
+        return
+      }
     }
     this.word = word
     this.toolIndex = index
   }
 
   private cancelTranslation(): void {
-    if (this.translator) this.translator.cancelled = true
+    this.translator?.cancel()
     this.translator = null
   }
 
@@ -232,42 +295,44 @@ export struct Reader {
 
   private startTranslation(): void {
     this.cancelTranslation()
-    if (!this.ready || !this.active || this.loading || this.failure || !this.article.rows.length) return
+    if (!this.ready || !this.active || this.editingModel || this.firstVisible < 0 || this.loading || this.failure || !this.article.rows.length) return
     if (this.preference.mode === 'original') {
       if (this.article.mode !== 'original') this.display([], '')
       return
     }
     this.translator = new Translation(this.book.id, this.chapter, this.article.rows, this.preference, this.offline,
       (lines: (string | null)[], error: string) => this.display(lines, error))
-    this.translator.focus(this.point.paragraph, this.last)
+    this.translator.focus(this.firstVisible, this.last)
   }
 
-  private async loadMode(change?: Preference, clear: boolean = false): Promise<void> {
-    const revision = ++this.modeRevision
+  private async loadMode(change?: Preference, clear: boolean = false, restart: boolean = false): Promise<void> {
+    if (this.closed) return
+    this.modeRequest.cancel()
+    const signal = new Cancellation()
+    this.modeRequest = signal
     this.cancelTranslation()
     this.ready = false
     this.translationFailure = ''
     this.savingMode = true
     const local = localPreference(this.book.id)
     const intent = change ?? (local.dirty ? local : undefined)
+    const chapter = this.revision
+    let failure = ''
     if (change?.mode === 'original') {
       this.preference = change
       this.display([], '')
     }
     try {
-      if (clear) {
-        await folio.request<void>('/api/books/' + encodeURIComponent(this.book.id) + '/translations', 'DELETE')
-        if (revision !== this.modeRevision) return
-        await folio.clearTranslations(this.book.id)
-      }
-      if (revision !== this.modeRevision) return
-      const saved = clear ? original() : await preferences(this.book.id, intent)
-      if (revision !== this.modeRevision) return
+      const saved = clear ?
+        await resetTranslations(this.book.id, this.preference,
+          () => restart && this.active && this.revision === chapter, signal) :
+        await preferences(this.book.id, signal, intent)
+      if (signal.cancelled) return
       this.preference = saved
       this.offline = false
       remember(this.book.id, saved)
     } catch (error) {
-      if (revision !== this.modeRevision) return
+      if (signal.cancelled) return
       this.offline = true
       if (change && (error as ApiError).status === 0 && (change.mode === 'original' || (local.cacheKey &&
         change.sourceLanguage === local.sourceLanguage && change.targetLanguage === local.targetLanguage))) {
@@ -275,15 +340,40 @@ export struct Reader {
         this.preference = change
         remember(this.book.id, change)
       } else {
-        this.preference = local
-        if (clear || change) this.translationFailure = (error as Error).message || '请检查翻译模型设置'
+        this.preference = clear ? localPreference(this.book.id) : local
+        if (clear || change || !local.cacheKey || (error as ApiError).status !== 0) {
+          failure = (error as Error).message || '请检查翻译模型设置'
+        }
       }
     } finally {
-      if (revision === this.modeRevision) {
+      if (!signal.cancelled) {
         this.savingMode = false
         this.ready = true
         this.startTranslation()
+        if (failure) this.translationFailure = failure
       }
+    }
+  }
+
+  private openModel(): void {
+    this.cancelTranslation()
+    this.reading.tick(true)
+    this.editingModel = true
+  }
+
+  private closeModel(saved?: SavedModel | null): void {
+    if (!this.editingModel || this.closed) return
+    this.editingModel = false
+    this.interact()
+    if (saved === undefined) {
+      this.startTranslation()
+    } else if (saved === null) {
+      this.loadMode(original(this.preference))
+    } else {
+      // A changed model can produce a different cache key even for the same
+      // languages. Refresh the book profile before requesting another batch.
+      if (!this.preference.cacheKey) remember(this.book.id, original(saved))
+      this.loadMode(this.preference.mode === 'original' ? undefined : this.preference)
     }
   }
 
@@ -296,11 +386,14 @@ export struct Reader {
   }
 
   private currentPanel(): string {
+    if (!this.initialized) return ''
     return this.panel || (this.wide && this.docked ? '目录' : '')
   }
 
   private back(): void {
-    if (this.openingMark) {
+    if (this.characterAt >= 0) this.characterAt = -1
+    else if (this.editingModel) this.closeModel()
+    else if (this.openingMark) {
       this.markRevision++
       this.openingMark = false
     } else if (this.toolIndex >= 0) this.toolIndex = -1
@@ -311,10 +404,11 @@ export struct Reader {
 
   private exit(): void {
     this.stop()
-    this.onExit(this.latest)
+    this.onExit(this.latest, this.book)
   }
 
   private toggle(title: string): void {
+    if (!this.initialized) return
     if (this.currentPanel() === title) {
       if (title === '目录') this.docked = false
       this.panel = ''
@@ -325,7 +419,7 @@ export struct Reader {
 
   private available(delta: number): boolean {
     const target = this.chapter + delta
-    return delta === 0 || (target >= 0 && target < this.book.chapterCount)
+    return delta === 0 || (!this.loading && target >= 0 && target < this.book.chapterCount)
   }
 
   @Builder
@@ -346,7 +440,7 @@ export struct Reader {
       }.width('100%').height(60).padding({ left: 16, right: 10 })
       Column() {
         if (this.currentPanel() === '目录') {
-          NavigationPanel({ book: this.book, current: this.chapter, paper: this.paper, query: $query, input: $searchDraft, results: $results,
+          NavigationPanel({ book: this.book, chapters: () => this.chapters(), current: this.chapter, paper: this.paper, query: $query, input: $searchDraft, results: $results,
             onChoose: (index: number) => this.load(index) })
         } else if (this.currentPanel() === '搜索') {
           NavigationPanel({ book: this.book, search: true, current: this.chapter, paper: this.paper,
@@ -356,10 +450,71 @@ export struct Reader {
             pending: this.savingMode, failure: this.translationFailure,
             progress: this.translated + ' / ' + this.article.rows.length,
             change: (mode: string, from: string, to: string) => this.chooseMode(mode, from, to),
-            retry: () => this.loadMode(), clear: () => this.loadMode(undefined, true) })
+            retry: () => this.loadMode(), editModel: () => this.openModel(),
+            clear: (restart: boolean) => this.loadMode(undefined, true, restart) })
         }
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor(this.paper.bg)
+  }
+
+  private scrub(value: number, mode: SliderChangeMode): void {
+    const target = Math.max(0, Math.min(Math.round(value), this.book.chapterCount - 1))
+    if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+      this.preview = target
+      if (!this.directory) this.chapters().catch(() => {})
+    } else {
+      this.preview = -1
+      if (!this.loading && target !== this.chapter) this.load(target)
+    }
+  }
+
+  @Builder
+  private controls() {
+    if (this.book.chapterCount > 1) {
+      Row({ space: 6 }) {
+        this.action('上一章', () => this.load(this.chapter - 1), -1)
+        Slider({ value: this.preview < 0 ? this.chapter : this.preview, min: 0, max: this.book.chapterCount - 1, step: 1 })
+          .layoutWeight(1).height(36).trackThickness(3).blockColor(this.paper.accent)
+          .trackColor(this.paper.line).selectedColor(this.paper.accent).enabled(!this.loading)
+          .accessibilityText('阅读进度，第 ' + (this.chapter + 1) + ' 章，共 ' + this.book.chapterCount + ' 章')
+          .onChange((value: number, mode: SliderChangeMode) => this.scrub(value, mode))
+          .onTouch((event: TouchEvent) => { if (event.type === TouchType.Cancel) this.preview = -1 })
+        this.action('下一章', () => this.load(this.chapter + 1), 1)
+      }.width('100%').height(42).padding({ left: 12, right: 12 })
+    }
+    Row() {
+      this.action('目录', () => this.toggle('目录'))
+      this.action('搜索', () => this.toggle('搜索'))
+      this.action('人物', () => this.tools(this.point.paragraph, '', true))
+      this.action('翻译', () => this.toggle('翻译'))
+    }.height(46).width('100%').justifyContent(FlexAlign.SpaceAround)
+  }
+
+  @Builder
+  private statusLine() {
+    Row({ space: 6 }) {
+      if (this.preview >= 0) {
+        Text(this.titles[this.preview] || '第 ' + (this.preview + 1) + ' 章')
+          .fontColor(this.paper.accent).fontSize(14).fontWeight(FontWeight.Medium)
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text((this.preview + 1) + ' / ' + this.book.chapterCount + ' · ' +
+          bookPercent(this.preview, this.book.chapterCount, 0) + '%').fontColor(this.paper.accent).fontSize(13)
+      } else {
+        Text('全书 ' + this.percent + '%').fontColor(this.paper.muted).fontSize(12)
+        Blank()
+        if (this.preference.mode !== 'original') {
+          Text(this.translationFailure ? '翻译暂停' : '已译 ' + this.translated + ' 段')
+            .fontColor(this.paper.accent).fontSize(12).onClick(() => {
+              this.focus = false
+              this.panel = '翻译'
+            })
+        }
+        Blank()
+        Text(this.location).fontColor(this.paper.muted).fontSize(12)
+      }
+    }.width('100%').constraintSize({ maxWidth: 760 }).height(28)
+      .padding({ left: 16, right: 16 })
+      .backgroundColor(this.preview >= 0 ? this.paper.soft : Color.Transparent)
   }
 
   @Builder
@@ -383,42 +538,29 @@ export struct Reader {
           LoadingProgress().width(40).color(this.paper.accent)
         } else if (this.failure) {
           Text(this.failure).fontColor(this.paper.muted).padding(16)
-          this.action('重新加载', () => this.load(this.chapter, this.searchText, this.resume))
+          this.action('重新加载', () => this.load(this.chapter, this.searchText, this.resume, this.enterAtEnd))
         } else if (!this.article.rows.length) {
           Text('本章暂无正文').fontColor(this.paper.muted)
         } else {
           Surface({ article: this.article, style: this.settings, paper: this.paper,
-            onMove: (point: Anchor, last: number, page: string) => this.move(point, last, page),
+            previous: this.chapter > 0, next: this.chapter + 1 < this.book.chapterCount,
+            onTurn: (delta: number, end: boolean) => {
+              if (!this.loading && this.available(delta)) this.load(this.chapter + delta, '', false, end)
+            },
+            onMove: (point: Anchor, last: number, page: string, user: boolean, first: number) =>
+              this.move(point, last, page, user, first),
             onTools: (index: number, word: string) => this.tools(index, word),
             onFocusMode: () => { this.focus = !this.focus } })
         }
       }.layoutWeight(1).width('100%').constraintSize({ maxWidth: 760 })
         .justifyContent(FlexAlign.Center)
         .padding({ left: this.settings.margin, right: this.settings.margin, top: 12, bottom: 10 })
-      Row() {
-        Text((this.chapter + 1) + ' / ' + this.book.chapterCount + ' 章').fontColor(this.paper.muted).fontSize(12)
-        Blank()
-        if (this.preference.mode !== 'original') {
-          Text(this.translationFailure ? '翻译暂停' : '已译 ' + this.translated + ' 段')
-            .fontColor(this.paper.accent).fontSize(12).onClick(() => {
-              this.focus = false
-              this.panel = '翻译'
-            })
-        }
-        Blank()
-        Text(this.location).fontColor(this.paper.muted).fontSize(12)
-      }.width('100%').constraintSize({ maxWidth: 760 }).height(26)
-        .padding({ left: this.settings.margin, right: this.settings.margin })
+      this.statusLine()
       if (!this.focus) {
         Divider().color(this.paper.line)
-        Row() {
-          this.action('目录', () => this.toggle('目录'))
-          this.action('搜索', () => this.toggle('搜索'))
-          this.action('上一章', () => this.load(this.chapter - 1), -1)
-          this.action('下一章', () => this.load(this.chapter + 1), 1)
-          this.action('翻译', () => this.toggle('翻译'))
-        }.height(54).width('100%').constraintSize({ maxWidth: 600 })
-          .justifyContent(FlexAlign.SpaceEvenly)
+        Column() {
+          this.controls()
+        }.width('100%').constraintSize({ maxWidth: 620 })
       }
     }.width('100%').height('100%')
   }
@@ -439,10 +581,16 @@ export struct Reader {
       if (!this.wide && this.panel && !this.focus) {
         this.sidebar()
       }
-      if (this.openingMark) {
+      if (this.characterAt >= 0) {
+        Characters({ book: this.book, chapterIndex: this.chapter, paragraphIndex: this.characterAt,
+          onClose: () => { this.characterAt = -1 } })
+      } else if (this.editingModel) {
+        TranslationSettings({ onClose: () => this.closeModel(),
+          onSaved: (saved: SavedModel | null) => this.closeModel(saved) })
+      } else if (this.openingMark) {
         Column({ space: 12 }) {
           LoadingProgress().width(36).color(this.paper.accent)
-          Text('正在同步摘录位置').fontColor(this.paper.ink).fontSize(15)
+          Text('正在同步阅读位置').fontColor(this.paper.ink).fontSize(15)
           this.action('取消', () => this.back())
         }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(this.paper.bg)
       } else if (this.toolIndex >= 0) {

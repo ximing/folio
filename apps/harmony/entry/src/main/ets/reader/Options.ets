@@ -1,14 +1,13 @@
 import { Paper, papers, Typesetting } from './Paper'
 import { Preference } from './Translation'
+import { languageIds as languages, languageNames as labels } from '../features/ModelForm'
 
-const languages: string[] = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'it', 'ru', 'pt']
-const labels: string[] = ['中文', '英语', '日语', '韩语', '法语', '德语', '西班牙语', '意大利语', '俄语', '葡萄牙语']
 const modes: string[] = ['original', 'bilingual', 'translated']
 
 @Component
 export struct Options {
   @Require @Prop paper: Paper
-  @Require @Prop preference: Preference
+  @Require @Prop @Watch('syncPair') preference: Preference
   @Link settings: Typesetting
   @Prop translating: boolean = false
   @Prop pending: boolean = false
@@ -18,9 +17,14 @@ export struct Options {
   @State private target: number = 1
   change: (mode: string, from: string, to: string) => void = () => {}
   retry: () => void = () => {}
-  clear: () => void = () => {}
+  clear: (restart: boolean) => void = () => {}
+  editModel: () => void = () => {}
 
   aboutToAppear(): void {
+    this.syncPair()
+  }
+
+  private syncPair(): void {
     this.source = Math.max(0, languages.indexOf(this.preference.sourceLanguage))
     this.target = Math.max(0, languages.indexOf(this.preference.targetLanguage))
   }
@@ -69,19 +73,38 @@ export struct Options {
       .fontColor(this.paper.muted).lineHeight(22).fontSize(14)
   }
 
+  private confirmClear(restart: boolean): void {
+    const source = labels[languages.indexOf(this.preference.sourceLanguage)]
+    const target = labels[languages.indexOf(this.preference.targetLanguage)]
+    const prompt = restart ? '将按当前阅读方向（' + source + ' → ' + target +
+      '）从当前屏重新翻译至本章末尾，可能再次计费。' : '清空后切回原文。'
+    this.getUIContext().showAlertDialog({
+      title: restart ? '清空并重新翻译？' : '清空整本译文？',
+      message: '本书所有语言的云端和本机译文都会被删除，无法恢复。' + prompt,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: restart ? '清空并重译' : '清空', action: () => this.clear(restart) }
+    })
+  }
+
   @Builder
   private translation() {
     Row({ space: 8 }) {
       Text('原文').fontColor(this.paper.muted).fontSize(14)
       Select(labels.map((label: string): SelectOption => { return { value: label } }))
         .selected(this.source).value(labels[this.source]).fontColor(this.paper.accent)
-        .backgroundColor(this.paper.soft).onSelect((i: number) => { this.source = i })
+        .backgroundColor(this.paper.soft).onSelect((i: number) => {
+          if (this.target === i) this.target = this.source
+          this.source = i
+        })
     }
     Row({ space: 8 }) {
       Text('译文').fontColor(this.paper.muted).fontSize(14)
       Select(labels.map((label: string): SelectOption => { return { value: label } }))
         .selected(this.target).value(labels[this.target]).fontColor(this.paper.accent)
-        .backgroundColor(this.paper.soft).onSelect((i: number) => { this.target = i })
+        .backgroundColor(this.paper.soft).onSelect((i: number) => {
+          if (this.source === i) this.source = this.target
+          this.target = i
+        })
     }
     Text(this.source === this.target ? '原文和译文需选择不同语言' :
       '选择阅读模式后生效。从当前段落译至本章末，回看会补译前文。未缓存的内容会发送给所选的模型，可能产生费用。')
@@ -100,14 +123,18 @@ export struct Options {
     } else if (this.preference.mode !== 'original') {
       Text('本章已有译文  ' + this.progress).fontColor(this.paper.accent).fontSize(14)
     }
-    Button('清空整本译文').backgroundColor(this.paper.soft).fontColor(this.paper.accent)
-      .enabled(!this.pending).onClick(() => {
-        this.getUIContext().showAlertDialog({
-          title: '清空整本译文？', message: '服务器上的译文会被清除。重新翻译可能再次计费。',
-          primaryButton: { value: '取消', action: () => {} },
-          secondaryButton: { value: '清空', action: () => this.clear() }
-        })
-      })
+    Button('设置或编辑翻译模型').width('100%').fontSize(15)
+      .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
+      .enabled(!this.pending).onClick(() => this.editModel())
+    Divider().color(this.paper.line)
+    if (this.preference.mode !== 'original') {
+      Button('重新翻译本书').width('100%').fontSize(15)
+        .backgroundColor(this.paper.soft).fontColor(this.paper.accent)
+        .enabled(!this.pending).onClick(() => this.confirmClear(true))
+    }
+    Button('清空整本译文').width('100%').fontSize(15)
+      .backgroundColor(Color.Transparent).fontColor(this.paper.accent)
+      .enabled(!this.pending).onClick(() => this.confirmClear(false))
   }
 
   build() {
