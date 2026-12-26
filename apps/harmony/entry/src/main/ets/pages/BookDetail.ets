@@ -1,9 +1,10 @@
 import { common } from '@kit.AbilityKit'
 import { Book, BookSourceLink } from '../data/Models'
-import { folio } from '../data/Folio'
+import { Cancellation, folio } from '../data/Folio'
 import { BookCover } from '../components/BookCover'
+import { choosePhoto, saveCover } from '../components/CoverPhoto'
 import { saveText } from '../components/ExportText'
-import { bytes, CATEGORIES, fileDate, meta, percent, STATUSES, STATUS_NAMES } from '../components/Library'
+import { bytes, CATEGORIES, fileDate, mergeTags, meta, percent, STATUSES, STATUS_NAMES } from '../components/Library'
 import { Chooser, confirmRemoval } from '../features/FeatureUI'
 
 interface BookPatch {
@@ -39,6 +40,8 @@ export struct BookDetail {
   @Link pane: string
   @Prop downloaded: number = -1
   @Prop cached: boolean = false
+  @Prop paused: boolean = false
+  @Prop offlineBook: Book | null = null
   onRead: (book: Book) => void = () => {}
   onCache: (book: Book) => void = () => {}
   onCharacters: (book: Book) => void = () => {}
@@ -48,7 +51,12 @@ export struct BookDetail {
   @State description: string = ''
   @State category: number = 0
   @State status: number = 0
-  @State tags: string = ''
+  @State tags: string[] = []
+  @State private draftTag: string = ''
+  @State private photo: string = ''
+  @State private removePhoto: boolean = false
+  @State private newer: Book | null = null
+  private editing: Cancellation = new Cancellation()
   @State busy: boolean = false
   @State message: string = ''
   @State private data: Book | null = null
@@ -68,6 +76,7 @@ export struct BookDetail {
   }
 
   aboutToDisappear(): void {
+    this.editing.cancel()
     this.requestId++
     this.exportId++
   }
@@ -82,9 +91,10 @@ export struct BookDetail {
       const detail = await folio.request<Book>(path)
       if (seq !== this.requestId || detail.id !== book.id) return
       if (detail.contentSha256 !== book.contentSha256) {
-        this.metadataError = '服务器有新版本，请刷新书架后查看'
+        this.newer = folio.withProgress(detail)
         return
       }
+      this.newer = null
       this.data = detail
       if (detail.missingChapterCount > 0) {
         const rows = await folio.request<MissingList>(path + '/missing-chapters')
@@ -102,9 +112,10 @@ export struct BookDetail {
     if (this.currentKey === key) return
     if (this.currentKey && this.pane !== 'edit') this.scroll.scrollEdge(Edge.Top)
     this.currentKey = key
+    this.newer = null
     this.exportId++
     this.exporting = false
-    this.message = ''
+    if (this.pane !== 'edit') this.message = ''
     this.data = null
     this.missing = []
     this.missingLimit = 5
@@ -118,15 +129,50 @@ export struct BookDetail {
 
   private edit(): void {
     const latest = this.current()
+    this.editing.cancel()
+    this.editing = new Cancellation()
+    this.photo = ''
+    this.removePhoto = false
     this.title = latest.title
     this.author = latest.author
     this.description = latest.description ?? ''
-    this.tags = latest.tags.join('，')
+    this.tags = latest.tags.slice()
+    this.draftTag = ''
     this.category = CATEGORIES.indexOf(latest.category ?? '') + 1
     this.status = STATUSES.indexOf(latest.serialStatus) - 1
     this.pane = 'edit'
     this.message = ''
     this.scroll.scrollEdge(Edge.Top)
+  }
+
+  private addTags(): boolean {
+    try {
+      this.tags = mergeTags(this.tags, this.draftTag)
+      this.draftTag = ''
+      this.message = ''
+      return true
+    } catch (error) {
+      this.message = (error as Error).message
+      return false
+    }
+  }
+
+  private async pickPhoto(): Promise<void> {
+    if (this.busy) return
+    const operation = this.editing
+    this.busy = true
+    this.message = ''
+    try {
+      const uri = await choosePhoto()
+      if (!operation.cancelled && uri) {
+        this.photo = uri
+        this.removePhoto = false
+      }
+    } catch (error) {
+      if (!operation.cancelled) this.message = (error as Error).message
+    } finally {
+      if (!operation.cancelled) this.busy = false
+    }
   }
 
   private async save(): Promise<void> {
@@ -135,21 +181,47 @@ export struct BookDetail {
       this.message = '书名不能为空'
       return
     }
+    if (!this.addTags()) return
+    const operation = this.editing
+    const initial = this.current()
     const body: BookPatch = {
       title: this.title.trim(), author: this.author.trim(), description: this.description.trim() || null,
-      tags: this.tags.split(/[,，、;\n]+/).map((tag: string) => tag.trim()).filter((tag: string) => tag.length > 0),
+      tags: this.tags,
       category: CATEGORIES[this.category - 1] ?? null, serialStatus: STATUSES[this.status + 1]
     }
+    const changed = body.title !== initial.title || body.author !== initial.author ||
+      body.description !== initial.description || body.category !== initial.category ||
+      body.serialStatus !== initial.serialStatus || JSON.stringify(body.tags) !== JSON.stringify(initial.tags)
+    if (!changed && !this.photo && !this.removePhoto) {
+      this.pane = 'detail'
+      return
+    }
+    let updated: Book | null = null
     this.busy = true
     try {
-      const result = await folio.request<Book>('/api/books/' + this.book.id, 'PATCH', body)
+      if (changed) {
+        updated = await folio.request<Book>('/api/books/' + initial.id, 'PATCH', body, operation)
+        if (operation.cancelled || initial.id !== this.book.id) return
+        updated.readingProgress = this.book.readingProgress
+        folio.updateOfflineMetadata(updated)
+      }
+      let result = updated ?? initial
+      if (this.photo) {
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+        result = await saveCover(context.cacheDir, this.photo, result, operation)
+      } else if (this.removePhoto) {
+        result = await folio.removeCover(result)
+      }
+      if (operation.cancelled || initial.id !== this.book.id) return
       result.readingProgress = this.book.readingProgress
       this.pane = 'detail'
       this.onUpdate(result)
     } catch (error) {
-      this.message = (error as Error).message
+      if (operation.cancelled || initial.id !== this.book.id) return
+      if (updated) this.onUpdate(updated)
+      this.message = (updated ? '书籍资料已保存，封面更新失败。' : '') + (error as Error).message
     } finally {
-      this.busy = false
+      if (!operation.cancelled) this.busy = false
     }
   }
 
@@ -185,8 +257,21 @@ export struct BookDetail {
   }
 
   private offlineLabel(): string {
-    if (this.downloaded >= 0) return '取消下载  ' + this.downloaded + '%'
-    return this.cached ? '清理本书缓存  ·  ' + bytes(this.book.fileSizeBytes) : '离线缓存整本'
+    if (this.cached && !this.newer) return '清理本书缓存  ·  ' + bytes(this.book.fileSizeBytes)
+    const target = this.newer ?? this.current()
+    const partial = folio.partialPercent(target)
+    if (partial >= 0) return '继续下载  ·  ' + partial + '%'
+    return this.offlineBook ? '更新离线版本  ·  ' + bytes(target.fileSizeBytes) : '离线缓存整本'
+  }
+
+  private async togglePause(): Promise<void> {
+    const id = this.book.id
+    try {
+      if (this.paused) await folio.resumeDownload(id)
+      else await folio.pauseDownload(id)
+    } catch (error) {
+      if (id === this.book.id) this.message = (error as Error).message
+    }
   }
 
   private async exportOriginal(): Promise<void> {
@@ -218,11 +303,54 @@ export struct BookDetail {
 
   @Builder
   private editor() {
+    Row({ space: 16 }) {
+      if (this.photo) {
+        Image(this.photo).width(76).height(108).objectFit(ImageFit.Cover).borderRadius(6)
+      } else {
+        BookCover({ book: this.current(), coverSize: 76, hideImage: this.removePhoto })
+      }
+      Column({ space: 4 }) {
+        Button(this.photo || this.current().coverKey ? '更换封面' : '选择封面').width('100%')
+          .fontSize(14).height(40).fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+          .onClick(() => this.pickPhoto())
+        if (this.photo || this.removePhoto) {
+          Button('撤销封面修改').width('100%').fontSize(14).height(38).fontColor($r('app.color.muted'))
+            .backgroundColor(Color.Transparent).onClick(() => {
+              this.photo = ''
+              this.removePhoto = false
+            })
+        } else if (this.current().coverKey || this.current().coverUrl) {
+          Button('移除封面').width('100%').fontSize(14).height(38).fontColor($r('app.color.danger'))
+            .backgroundColor(Color.Transparent).onClick(() => { this.removePhoto = true })
+        }
+      }.layoutWeight(1)
+    }.width('100%')
+    if (this.photo || this.removePhoto) {
+      Text(this.photo ? '保存修改时会上传处理后的封面。' : '保存修改后将恢复默认封面。')
+        .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+    }
     TextInput({ text: this.title, placeholder: '书名' }).maxLength(200).onChange(v => this.title = v)
     TextInput({ text: this.author, placeholder: '作者' }).maxLength(120).onChange(v => this.author = v)
     TextArea({ text: this.description, placeholder: '简介' }).height(148).maxLength(4000)
       .onChange(v => this.description = v)
-    TextInput({ text: this.tags, placeholder: '标签，逗号分隔' }).onChange(v => this.tags = v)
+    Text('标签  ·  ' + this.tags.length + ' / 20').width('100%').fontSize(14).fontColor($r('app.color.muted'))
+    if (this.tags.length) {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.tags, (tag: string) => {
+          Button(tag + '   ×').fontSize(14).height(36).padding({ left: 12, right: 12 })
+            .constraintSize({ maxWidth: '96%' }).margin({ right: 6, bottom: 6 })
+            .fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+            .accessibilityText('移除标签' + tag)
+            .onClick(() => { this.tags = this.tags.filter((item: string) => item !== tag) })
+        }, (tag: string) => tag)
+      }.width('100%')
+    }
+    Row({ space: 8 }) {
+      TextInput({ text: this.draftTag, placeholder: '标签，逗号分隔' }).layoutWeight(1)
+        .onChange(v => this.draftTag = v).onSubmit(() => { this.addTags() })
+      Button('添加').height(40).fontSize(14).fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+        .enabled(!!this.draftTag.trim()).onClick(() => { this.addTags() })
+    }.width('100%')
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
       Chooser({ options: ['未分类'].concat(CATEGORIES), index: this.category, onPick: i => this.category = i })
       Chooser({ options: STATUS_NAMES.slice(1), index: this.status, onPick: i => this.status = i })
@@ -308,8 +436,40 @@ export struct BookDetail {
   }
 
   @Builder
+  private offlineActions() {
+    if (this.offlineBook && (this.newer || !this.cached)) {
+      Column({ space: 7 }) {
+        Text('离线版本可更新').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Text('本机 ' + this.offlineBook.chapterCount + ' 章  ·  云端 ' + (this.newer ?? this.book).chapterCount +
+          ' 章。更新完成前仍可阅读本机版本。').fontSize(14).lineHeight(21).fontColor($r('app.color.muted'))
+        if (!this.cached) {
+          Button('阅读本机版本').fontSize(14).fontColor($r('app.color.accent')).backgroundColor(Color.Transparent)
+            .onClick(() => { if (this.offlineBook) this.onRead(this.offlineBook) })
+        }
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.canvas'))
+    }
+    if (this.downloaded >= 0) {
+      Row({ space: 8 }) {
+        Button((this.paused ? '继续' : '暂停') + '  ' + this.downloaded + '%').layoutWeight(1).height(44)
+          .fontSize(15).fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
+          .onClick(() => this.togglePause())
+        Button('取消下载').fontSize(14).height(44).backgroundColor($r('app.color.canvas'))
+          .fontColor($r('app.color.danger')).onClick(() => folio.cancelDownload(this.book.id))
+      }.width('100%')
+    } else if (this.newer && !this.offlineBook) {
+      this.action('查看云端新版本', () => { if (this.newer) this.onUpdate(this.newer) })
+    } else {
+      this.action('', () => this.onCache(this.newer ?? this.current()))
+      if (this.offlineBook && (this.newer || !this.cached)) {
+        Button('清理旧版本').fontSize(14).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
+          .onClick(() => { if (this.offlineBook) this.onCache(this.offlineBook) })
+      }
+    }
+  }
+
+  @Builder
   private details() {
-    BookCover({ book: this.book, coverSize: 128 })
+    BookCover({ book: this.current(), coverSize: 128 })
     Text(this.current().title).fontSize(24).fontWeight(FontWeight.Bold)
       .fontColor($r('app.color.ink')).textAlign(TextAlign.Center)
     Text([this.current().author || '佚名', this.current().category || '未分类',
@@ -320,7 +480,7 @@ export struct BookDetail {
       ' 章  ·  ' + percent(this.book) + '%' : '开始阅读')
       .width('100%').height(50).borderRadius(14).fontColor($r('app.color.on_accent'))
       .backgroundColor($r('app.color.accent')).onClick(() => this.onRead(this.book))
-    this.action('', () => this.onCache(this.current()))
+    this.offlineActions()
     this.action('人物关系', () => this.onCharacters(this.book))
     if (this.current().missingChapterCount > 0) {
       this.missingPanel()
@@ -371,6 +531,10 @@ export struct BookDetail {
           Text(this.downloaded >= 0 ? '下载原文  ' + this.downloaded + '%' : '正在保存 TXT…')
             .layoutWeight(1).fontSize(14).fontColor($r('app.color.ink'))
           if (this.downloaded >= 0) {
+            if (this.paused) {
+              Button('继续').fontSize(14).fontColor($r('app.color.accent')).backgroundColor(Color.Transparent)
+                .onClick(() => this.togglePause())
+            }
             Button('取消下载').fontSize(14).fontColor($r('app.color.accent')).backgroundColor(Color.Transparent)
               .onClick(() => folio.cancelDownload(this.book.id))
           }

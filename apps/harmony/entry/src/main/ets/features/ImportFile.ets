@@ -1,13 +1,14 @@
 import { common } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
-import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit'
-import { Cancellation, folio } from '../data/Folio'
+import { fileIo as fs, fileUri, hash, picker } from '@kit.CoreFileKit'
+import { ApiError, Cancellation, folio } from '../data/Folio'
 import { Book } from '../data/Models'
 
 export interface SelectedText {
   uri: string
   filename: string
   size: number
+  duplicateDigest?: string
 }
 
 export interface SuggestedTitle {
@@ -53,24 +54,51 @@ export async function chooseText(context: common.UIAbilityContext): Promise<Sele
   options.maxSelectNumber = 1
   const uris = await new picker.DocumentViewPicker(context).select(options)
   if (uris.length !== 1 || !uris[0]) return null
-  const filename = new fileUri.FileUri(uris[0]).name
+  return describeText(uris[0])
+}
+
+export async function describeText(uri: string): Promise<SelectedText> {
+  if (!uri.startsWith('file://')) throw new Error('请选择有效的 TXT 文件')
+  const filename = new fileUri.FileUri(uri).name
   if (!/\.txt$/i.test(filename) || /[\/\\"\x00-\x1f\x7f]/.test(filename)) {
     throw new Error('请选择有效的 TXT 文件')
   }
-  return { uri: uris[0], filename: filename, size: await inspect(uris[0]) }
+  return { uri: uri, filename: filename, size: await inspect(uri) }
+}
+
+async function fingerprint(path: string): Promise<string> {
+  try {
+    return await hash.hash(path, 'sha256')
+  } catch (_) {
+    throw new Error('无法校验所选文件，请重新选择')
+  }
 }
 
 export async function importText(cacheDir: string, file: SelectedText, title: string, author: string,
-  signal: Cancellation): Promise<Book> {
+  signal: Cancellation, onDuplicate: string = 'error'): Promise<Book> {
   const owner = folio.user
   signal.ensureActive()
   if (!owner) throw new Error('请先登录')
   const path = cacheDir + '/folio-import-' + util.generateRandomUUID() + '.txt'
   try {
     await inspect(file.uri, path, file.size)
+    // A provider can change a document without changing its URI or byte count.
+    // Never apply a conflict decision to bytes the user did not submit.
+    if (onDuplicate !== 'error' && (!file.duplicateDigest || await fingerprint(path) !== file.duplicateDigest)) {
+      throw new Error('文件内容已变化，请重新选择并确认')
+    }
     signal.ensureActive()
     if (owner !== folio.user) throw new Error('账号已切换')
-    return await folio.uploadText(path, file.filename, title, author, signal)
+    try {
+      return await folio.uploadText(path, file.filename, title, author, signal, onDuplicate)
+    } catch (error) {
+      if ((error as ApiError).errorCode === 'DUPLICATE_BOOK') {
+        file.duplicateDigest = await fingerprint(path)
+        signal.ensureActive()
+        if (owner !== folio.user) throw new Error('账号已切换')
+      }
+      throw error as Error
+    }
   } finally {
     // Only the private copy is ours. The selected document is always read-only.
     try {

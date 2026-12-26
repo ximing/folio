@@ -52,6 +52,14 @@ export struct Options {
 
   @Builder
   private formatting() {
+    Column({ space: this.settings.gap }) {
+      ForEach(['山风吹过竹林。', '归舟停在岸边。'], (sample: string) => {
+        Text(sample).width('100%').fontSize(this.settings.font + 'vp')
+          .lineHeight(Math.round(this.settings.font * this.settings.leading) + 'vp')
+          .fontColor(this.paper.ink)
+      })
+    }.width('100%').padding({ left: this.settings.margin, right: this.settings.margin, top: 14, bottom: 14 })
+      .borderRadius(12).border({ width: 1, color: this.paper.line }).backgroundColor(this.paper.bg)
     Row({ space: 8 }) {
       ForEach(papers, (item: Paper, i: number) => {
         this.chip(item.name, () => this.settings.paper === i, () => { this.settings.paper = i })

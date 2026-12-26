@@ -3,7 +3,7 @@ import { Book, BookList, TagCount, CategoryCount } from '../data/Models'
 import { DownloadState, folio } from '../data/Folio'
 import { BookCover } from '../components/BookCover'
 import { appendBooks, CATEGORIES, categoryLabels, columns, localCategories, localTags, matchTags, meta, PAGE_SIZE,
-  percent, shelfRows, ShelfFilter, SORT_NAMES, splitWidth, STATUSES, STATUS_NAMES } from '../components/Library'
+  percent, recentBook, recentLabel, shelfRows, ShelfFilter, SORT_NAMES, splitWidth, STATUSES, STATUS_NAMES } from '../components/Library'
 import { Chooser, confirmRemoval } from '../features/FeatureUI'
 import { BookDetail } from './BookDetail'
 
@@ -23,6 +23,8 @@ export struct Shelf {
   onRead: (book: Book) => void = () => {}
   onCharacters: (book: Book) => void = () => {}
   onLogout: () => void = () => {}
+  onDiscover: () => void = () => {}
+  onRecent: (book: Book | null) => void = () => {}
   @State books: Book[] = []
   @State selection: Book | null = null
   @State total: number = 0
@@ -45,7 +47,7 @@ export struct Shelf {
   @State error: string = ''
   @State widthVp: number = 360
   @State downloads: DownloadState[] = []
-  @State cacheIds: string[] = []
+  @State cache: Book[] = []
   private scroll: Scroller = new Scroller()
   private requestId: number = 0
   private filterId: number = 0
@@ -78,7 +80,7 @@ export struct Shelf {
   }
 
   private refreshCache(): void {
-    this.cacheIds = folio.offlineBooks().map((b: Book) => b.id + b.contentSha256)
+    this.cache = folio.offlineBooks()
   }
 
   private readFinished(): void {
@@ -87,6 +89,7 @@ export struct Shelf {
   }
 
   private replace(book: Book): void {
+    this.refreshCache()
     const list = this.books.map((item: Book) => item.id === book.id ? book : item)
     if (this.filters.sort === 0) {
       list.sort((a: Book, b: Book) => (b.readingProgress?.updatedAt ?? '').localeCompare(a.readingProgress?.updatedAt ?? ''))
@@ -143,6 +146,13 @@ export struct Shelf {
         if (seq !== this.requestId) return
         books = response.items.map((book: Book) => folio.withProgress(book))
         total = response.total
+        if (this.cache.length) {
+          for (const item of books) {
+            if (this.cached(item)) folio.updateOfflineMetadata(item)
+          }
+          this.refreshCache()
+        }
+        if (!page && !this.filters.filtered() && this.filters.sort === 0) this.onRecent(recentBook(books))
       }
       if (!books.length && page > 0) {
         if (append) this.total = this.books.length
@@ -165,7 +175,7 @@ export struct Shelf {
         return
       }
       this.error = folio.expired ? '登录已过期，仍可阅读本地缓存' : (error as Error).message
-      if (!local && this.cacheIds.length && (!this.books.length || wasFallback)) {
+      if (!local && this.cache.length && (!this.books.length || wasFallback)) {
         this.localFallback = true
         this.page = 0
         this.updateLocal()
@@ -203,7 +213,7 @@ export struct Shelf {
     return this.downloads.find((item: DownloadState) => item.bookId === book.id)?.percent ?? -1
   }
 
-  private async cache(book: Book): Promise<void> {
+  private async cacheBook(book: Book): Promise<void> {
     if (this.downloadPercent(book) >= 0) {
       folio.cancelDownload(book.id)
       return
@@ -216,10 +226,29 @@ export struct Shelf {
     }
     try {
       await folio.download(book)
+      if (this.unsubscribe && !this.offline && !this.localFallback && this.selection?.id === book.id &&
+        this.selection.contentSha256 !== book.contentSha256 && this.selection.updatedAt <= book.updatedAt) {
+        this.replace(folio.withProgress(book))
+      }
       if (this.unsubscribe) notify(this.getUIContext(), '已缓存《' + book.title + '》')
     } catch (error) {
       if (this.unsubscribe) notify(this.getUIContext(), (error as Error).message)
     }
+  }
+
+  private async togglePause(task: DownloadState): Promise<void> {
+    try {
+      if (task.paused) await folio.resumeDownload(task.bookId)
+      else await folio.pauseDownload(task.bookId)
+    } catch (error) {
+      if (this.unsubscribe) notify(this.getUIContext(), (error as Error).message)
+    }
+  }
+
+  private resetFilters(): void {
+    this.draft = ''
+    this.filters = new ShelfFilter()
+    this.load()
   }
 
   private select(book: Book): void {
@@ -237,7 +266,11 @@ export struct Shelf {
   }
 
   private cached(book: Book): boolean {
-    return this.cacheIds.includes(book.id + book.contentSha256)
+    return this.cache.some((b: Book) => b.id === book.id && b.contentSha256 === book.contentSha256)
+  }
+
+  private localVersion(book: Book): Book | null {
+    return this.cache.find((b: Book) => b.id === book.id) ?? null
   }
 
   @Builder
@@ -249,10 +282,20 @@ export struct Shelf {
           .backgroundColor($r('app.color.accent')).padding(4).borderRadius(4)
       } else if (this.cached(book)) {
         Text('离线').fontSize(11).fontColor(Color.White).backgroundColor('#CC203630').padding(4).borderRadius(4)
+      } else if (this.localVersion(book)) {
+        Text('可更新').fontSize(11).fontColor($r('app.color.on_accent'))
+          .backgroundColor($r('app.color.accent')).padding(4).borderRadius(4)
       }
     }
     .onClick(() => this.onRead(book))
     .gesture(LongPressGesture().onAction(() => this.select(book)))
+  }
+
+  @Builder
+  private badge(label: string, warning: boolean = false) {
+    Text(label).fontSize(12).fontColor(warning ? $r('app.color.danger') : $r('app.color.accent'))
+      .backgroundColor(warning ? $r('app.color.canvas') : $r('app.color.soft'))
+      .padding({ left: 6, right: 6, top: 3, bottom: 3 }).borderRadius(6).margin({ right: 5, bottom: 3 })
   }
 
   @Builder
@@ -262,7 +305,7 @@ export struct Shelf {
         this.thumbnail(book)
         Text(book.title).fontWeight(FontWeight.Medium).fontSize(15).fontColor($r('app.color.ink'))
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 4 })
-        Text(book.author || '佚名').fontSize(12).fontColor($r('app.color.muted'))
+        Text(book.readingProgress ? '已读 ' + percent(book) + '%' : book.author || '佚名').fontSize(12).fontColor($r('app.color.muted'))
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Progress({ value: percent(book), total: 100 }).width('100%').color($r('app.color.accent'))
           .backgroundColor($r('app.color.line')).style({ strokeWidth: 2 })
@@ -276,8 +319,29 @@ export struct Shelf {
           Text(book.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(book.author || '佚名').fontSize(14).fontColor($r('app.color.muted')).maxLines(1)
-          Text(meta(book) + (book.readingProgress ? '   ·   ' + percent(book) + '%' : ''))
-            .fontSize(13).fontColor($r('app.color.muted')).maxLines(1)
+          Text(meta(book)).fontSize(13).fontColor($r('app.color.muted')).maxLines(1)
+          if (book.category || book.serialStatus !== 'unknown' || book.missingChapterCount > 0) {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              if (book.category) {
+                this.badge(book.category)
+              }
+              if (book.serialStatus === 'ongoing' || book.serialStatus === 'completed') {
+                this.badge(book.serialStatus === 'ongoing' ? '连载中' : '已完结')
+              }
+              if (book.missingChapterCount > 0) {
+                this.badge('缺 ' + book.missingChapterCount + ' 章', true)
+              }
+            }.width('100%')
+          }
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+            Text(book.readingProgress ? '第 ' + (book.readingProgress.chapterIndex + 1) + ' 章 · ' + percent(book) + '%' :
+              '尚未阅读').fontSize(12).fontColor($r('app.color.accent')).margin({ right: 8 })
+            Text(recentLabel(book)).fontSize(12).fontColor($r('app.color.muted'))
+          }.width('100%')
+          if (book.readingProgress) {
+            Progress({ value: percent(book), total: 100 }).width('100%').color($r('app.color.accent'))
+              .backgroundColor($r('app.color.line')).style({ strokeWidth: 2 })
+          }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Text('›').fontSize(22).fontColor($r('app.color.muted'))
       }.width('100%').padding(10).borderRadius(12).margin({ bottom: 8 })
@@ -363,6 +427,10 @@ export struct Shelf {
               Text(task.title).constraintSize({ maxWidth: 116 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .fontSize(13).fontColor($r('app.color.ink'))
               Text(task.percent + '%').fontSize(13).fontColor($r('app.color.accent'))
+              Button(task.paused ? '继续' : '暂停').fontSize(13).fontColor($r('app.color.accent'))
+                .backgroundColor(Color.Transparent).height(36).padding({ left: 4, right: 4 })
+                .accessibilityText((task.paused ? '继续下载' : '暂停下载') + task.title)
+                .onClick(() => this.togglePause(task))
               Button('取消').fontSize(13).fontColor($r('app.color.accent')).backgroundColor(Color.Transparent)
                 .height(36).padding({ left: 6, right: 8 }).accessibilityText('取消下载' + task.title)
                 .onClick(() => folio.cancelDownload(task.bookId))
@@ -488,16 +556,22 @@ export struct Shelf {
         LoadingProgress().width(42).height(42).color($r('app.color.accent')).margin({ top: 40 })
       } else if (this.books.length === 0) {
         Column({ space: 10 }) {
-          Text(this.offline ? '尚无离线书籍' : this.total === 0 && !this.filters.q ? '书架暂无书籍' : '没有匹配的书籍')
+          Text(this.filters.filtered() ? '没有匹配的书籍' : this.offline ? '尚无离线书籍' : '书架暂无书籍')
             .fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          Text(this.offline ? '在详情中选择「离线缓存整本」' : '试试其他条件，或前往「找书」导入')
-            .fontColor($r('app.color.muted')).fontSize(14)
-          this.chip('刷新书架', -2, () => this.reload())
+          Text(this.filters.filtered() ? '试试其他关键词或清除筛选条件' : this.offline ?
+            '在详情中选择「离线缓存整本」' : '搜索书源，或从设备导入 TXT')
+            .fontColor($r('app.color.muted')).fontSize(14).textAlign(TextAlign.Center)
+          if (this.filters.filtered()) {
+            this.chip('清除筛选', -2, () => this.resetFilters())
+          } else if (!this.offline) {
+            this.chip('去找书', -2, this.onDiscover)
+          }
+          this.chip('刷新书架', -3, () => this.reload())
         }.margin({ top: 40 })
       } else {
         Refresh({ refreshing: $$this.refreshing }) {
           List({ scroller: this.scroll }) {
-            if (!this.firstPage && this.filters.sort === 0 && !this.filters.q && this.books[0]?.readingProgress) {
+            if (!this.firstPage && this.filters.sort === 0 && !this.filters.filtered() && this.books[0]?.readingProgress) {
               ListItem() {
                 Column() {
                   ForEach(this.books.slice(0, 1), (item: Book) => {
@@ -544,7 +618,9 @@ export struct Shelf {
         Column() {
           BookDetail({ book: this.selection, split: this.widthVp >= 680, pane: this.$pane,
             downloaded: this.downloadPercent(this.selection), cached: this.cached(this.selection),
-            onCache: (book: Book) => this.cache(book), onRead: this.onRead, onCharacters: this.onCharacters,
+            offlineBook: this.localVersion(this.selection),
+            paused: this.downloads.some((task: DownloadState) => task.bookId === this.selection?.id && !!task.paused),
+            onCache: (book: Book) => this.cacheBook(book), onRead: this.onRead, onCharacters: this.onCharacters,
             onUpdate: (book: Book | null) => {
               if (book) this.replace(book)
               else {

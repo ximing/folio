@@ -10,6 +10,7 @@ import test from 'node:test'
 const source = readFileSync(new URL('../entry/src/main/ets/features/ImportFile.ets', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '')
 const platform = [
+  "import { hash } from '" + new URL('./data-kit.mjs', import.meta.url).href + "'",
   'export const folio = {}, fs = { OpenMode: { READ_ONLY: "r" } }',
   'const util = {generateRandomUUID: () => crypto.randomUUID()}',
   'const fileUri = {FileUri: class { constructor(uri) { this.name = decodeURIComponent(uri.split("/").pop()) } }}',
@@ -17,7 +18,7 @@ const platform = [
   '  select(options) { return picker.select(options) }',
   '} }'
 ].join('\n')
-const { folio, fs, picker, chooseText, importText, suggestTitle } =
+const { folio, fs, picker, chooseText, describeText, importText, suggestTitle } =
   await import('data:text/javascript;base64,' + Buffer.from(platform + '\n' + stripTypeScriptTypes(source)).toString('base64'))
 
 const name = '《沿江的信》作者：叶青舟.txt'
@@ -64,6 +65,30 @@ test('TXT title and author suggestions match common filename formats', () => {
   }
   assert.equal(suggestTitle('书'.repeat(199) + '🌕.txt').title, '书'.repeat(199))
   assert.deepEqual(suggestTitle(' 书名.txt'), {title:'书名', author:''})
+})
+
+test('a shared TXT supplies only metadata until the user explicitly submits a duplicate choice', async t => {
+  const { dir, uri, signal } = device(t)
+  await assert.rejects(describeText('https://example.test/private.txt'), /TXT/)
+  const selected = await describeText(uri)
+  assert.deepEqual(selected, { uri, filename: name, size: initial.length })
+  assert.deepEqual(readdirSync(dir), [name])
+  const policies = []
+  folio.uploadText = async (path, filename, title, author, operation, policy) => {
+    assert.equal(operation, signal)
+    assert.deepEqual(readFileSync(path), initial)
+    policies.push(policy)
+    if (policy === 'error') throw Object.assign(Error('conflict'), { errorCode: 'DUPLICATE_BOOK' })
+    return { title }
+  }
+  await assert.rejects(importText(dir, selected, '书名', '作者', signal), /conflict/)
+  for (const policy of ['keep', 'replace']) {
+    await importText(dir, selected, '书名', '作者', signal, policy)
+  }
+  assert.deepEqual(policies, ['error', 'keep', 'replace'])
+  writeFileSync(fileURLToPath(uri), Buffer.alloc(initial.length))
+  await assert.rejects(importText(dir, selected, '书名', '作者', signal, 'replace'), /内容已变化/)
+  assert.equal(policies.length, 3)
 })
 
 test('choosing a file reads only its metadata and rejects invalid or empty documents', async t => {

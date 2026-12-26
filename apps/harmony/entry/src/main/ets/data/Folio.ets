@@ -4,7 +4,7 @@ import { ChapterCache } from './ChapterCache'
 import { ProgressStore } from './ProgressStore'
 import { checkBookId, normalizeBase } from './Rules'
 import { accountDirectory, DownloadListener, makeDirectory, readText, replaceText, Storage } from './Storage'
-import { AuthResponse, Cancellation, Credentials, restoreCredentials, send, Session, storeCredentials, TextUpload } from './Transport'
+import { AuthResponse, Cancellation, Credentials, restoreCredentials, send, Session, storeCredentials, FileUpload } from './Transport'
 
 export { DownloadState } from './Storage'
 export { normalizeBase } from './Rules'
@@ -26,7 +26,7 @@ class Folio {
   baseUrl: string = DEFAULT_SERVER
   user: User | null = null
   private root: string = ''
-  private uploadRoot: string = ''
+  private context?: common.UIAbilityContext
   private uploads: Set<Cancellation> = new Set()
   private session: Session | null = null
   private files: Storage | null = null
@@ -39,7 +39,7 @@ class Folio {
 
   async init(context: common.UIAbilityContext): Promise<User | null> {
     if (this.user) return this.user
-    this.uploadRoot = context.cacheDir
+    this.context = context
     this.root = makeDirectory(context.filesDir + '/folio')
     this.baseUrl = normalizeBase(readText(this.root + '/server', DEFAULT_SERVER))
     const auth = restoreCredentials()
@@ -56,7 +56,8 @@ class Folio {
   private open(auth: Credentials, user: User, persist: boolean): User {
     if (this.user) throw new Error('已有登录账号，请先退出')
     const dir = accountDirectory(this.root, auth.base, user.id)
-    const files = new Storage(dir)
+    if (!this.context) throw new Error('请先初始化书库')
+    const files = new Storage(dir, this.context)
     const session = new Session(auth)
     const progress = new ProgressStore(dir, session)
     if (persist) {
@@ -70,6 +71,7 @@ class Folio {
     this.session = session
     this.progress = progress
     this.user = user
+    files.restoreDownloads(session, user.id)
     return user
   }
 
@@ -199,18 +201,74 @@ class Folio {
     return this.user?.id === book.userId && (this.files?.has(book) ?? false)
   }
 
+  offlineVersion(book: Book): Book | null {
+    if (this.user?.id !== book.userId) return null
+    const saved = this.files?.offlineVersion(book)
+    return saved ? this.withProgress(saved) : null
+  }
+
+  hasOfflineUpdate(book: Book): boolean {
+    return this.offlineVersion(book) !== null && !this.isOffline(book)
+  }
+
+  updateOfflineMetadata(book: Book): void {
+    if (this.user?.id === book.userId) this.files?.updateMetadata(book)
+  }
+
+  partialPercent(book: Book): number {
+    return this.user?.id === book.userId ? (this.files?.partialPercent(book) ?? -1) : -1
+  }
+
+  checkDownloads(): void {
+    this.files?.checkDownloads()
+  }
+
+  pauseDownload(bookId: string): Promise<void> {
+    return this.library().pause(checkBookId(bookId), true)
+  }
+
+  resumeDownload(bookId: string): Promise<void> {
+    return this.library().pause(checkBookId(bookId), false)
+  }
+
   subscribeDownloads(listener: DownloadListener): () => void {
     if (this.files) return this.files.subscribeDownloads(listener)
     listener([], true)
     return () => {}
   }
 
-  async uploadText(path: string, filename: string, title: string, author: string, operation: Cancellation): Promise<Book> {
+  async uploadText(path: string, filename: string, title: string, author: string, operation: Cancellation,
+    onDuplicate: string = 'error'): Promise<Book> {
     operation.ensureActive()
-    const upload = new TextUpload(this.uploadRoot, path, filename, title, author)
+    const upload = new FileUpload(this.context?.cacheDir ?? '', path, filename, title, author, onDuplicate)
+    return this.upload('/api/books/upload', upload, operation)
+  }
+
+  async uploadCover(book: Book, path: string, filename: string, operation: Cancellation): Promise<Book> {
+    this.requireOwner(book)
+    operation.ensureActive()
+    const upload = new FileUpload(this.context?.cacheDir ?? '', path, filename, '', '', 'error', true)
+    const result = await this.upload('/api/books/' + checkBookId(book.id) + '/cover', upload, operation)
+    return this.coverResult(book, result)
+  }
+
+  async removeCover(book: Book): Promise<Book> {
+    this.requireOwner(book)
+    const result = await this.request<Book>('/api/books/' + checkBookId(book.id) + '/cover', 'DELETE')
+    return this.coverResult(book, result)
+  }
+
+  private coverResult(book: Book, result: Book): Book {
+    if (!result || book.id !== result.id) throw new Error('无法确认封面状态，请刷新书架')
+    this.requireOwner(result)
+    this.updateOfflineMetadata(result)
+    return this.withProgress(result)
+  }
+
+  private async upload(url: string, upload: FileUpload, operation: Cancellation): Promise<Book> {
     this.uploads.add(operation)
     try {
-      const book = await this.request<Book>('/api/books/upload', 'POST', upload, operation)
+      const book = await this.request<Book>(url, 'POST', upload, operation)
       operation.ensureActive()
       if (!book) throw new Error('无法确认导入结果，请刷新书架')
       this.requireOwner(book)

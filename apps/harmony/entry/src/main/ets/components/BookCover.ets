@@ -5,6 +5,7 @@ import { coverColor } from './Library'
 export struct BookCover {
   @Require @Prop book: Book
   @Prop coverSize: number = 100
+  @Prop hideImage: boolean = false
   @State failedUrl: string = ''
 
   build() {
@@ -22,7 +23,7 @@ export struct BookCover {
       }.width('100%').height('100%').padding({ top: this.coverSize * 0.16, left: 8, right: 6, bottom: 5 }).clip(true)
       Row().width('88%').height('92%').border({ color: '#88E7C994', width: 0.8 })
       Row().width('4%').height('100%').backgroundColor('#44202120').position({ x: 0, y: 0 })
-      if (this.book.coverUrl?.startsWith('https://') && this.book.coverUrl !== this.failedUrl) {
+      if (!this.hideImage && this.book.coverUrl?.startsWith('https://') && this.book.coverUrl !== this.failedUrl) {
         Image(this.book.coverUrl).width('100%').height('100%').objectFit(ImageFit.Cover)
           .onError(() => { this.failedUrl = this.book.coverUrl ?? '' })
       }

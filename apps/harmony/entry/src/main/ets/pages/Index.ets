@@ -5,6 +5,10 @@ import { Cancellation, folio } from '../data/Folio'
 import { Book, Progress, User } from '../data/Models'
 import { Characters } from '../features/Characters'
 import { Discover } from '../features/Discover'
+import { SelectedText } from '../features/ImportFile'
+import { Folding } from '../system/Folding'
+import { inbox } from '../system/Launch'
+import { Publisher } from '../widget/Publisher'
 import { TextImport } from '../features/TextImport'
 import { Statistics } from '../features/Statistics'
 import { TranslationSettings } from '../features/TranslationSettings'
@@ -20,6 +24,13 @@ const TABS: string[] = ['书架', '找书', '我的']
 @Component
 struct Index {
   @StorageProp('active') @Watch('foreground') active: boolean = true
+  @StorageProp('folioInbox') @Watch('consume') incoming: number = 0
+  @State private shared: SelectedText | null = null
+  @State private hingeTop: number = 0
+  @State private hingeBottom: number = 0
+  private fold: Folding = new Folding()
+  private publisher: Publisher = new Publisher()
+  private contentArea?: Area
   @State ready: boolean = false
   @State user: User | null = null
   @State tab: number = 0
@@ -40,12 +51,51 @@ struct Index {
     this.boot()
   }
 
+  private measureFold(): void {
+    const gap = this.fold.locate(this.getUIContext(), this.contentArea)
+    this.hingeTop = gap.top
+    this.hingeBottom = gap.bottom
+  }
+
+  private bindCard(user: User | null): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      this.publisher.bind(context.filesDir, folio.baseUrl, user?.id ?? '')
+    } catch (_) {}
+  }
+
+  private consume(): void {
+    if (!this.user || !this.ready || !this.active) return
+    const item = inbox.take()
+    if (!item) return
+    if (item.error) {
+      notify(this.getUIContext(), item.error)
+    } else if (item.file) {
+      if (this.shared || this.panel === 'upload') {
+        notify(this.getUIContext(), '请先完成当前导入，再分享其他文件')
+        return
+      }
+      this.cancelOpen()
+      this.shared = item.file
+    } else if (!this.opened && !this.opening && !this.shared && !this.characters &&
+      this.pane !== 'edit' && this.panel !== 'upload') {
+      const book = this.publisher.target(item.ticket)
+      this.selectTab(0)
+      if (book) this.readById(book)
+    }
+  }
+
   private async boot(): Promise<void> {
     this.failure = ''
     this.ready = false
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      try {
+        this.fold.stop()
+        this.fold.start(context.windowStage.getMainWindowSync(), () => this.measureFold())
+      } catch (_) {}
       const user = await folio.init(context)
+      if (!user) this.bindCard(null)
       if (user) {
         this.enter(user)
         this.refreshProfile(user)
@@ -54,6 +104,7 @@ struct Index {
       this.failure = (error as Error).message || '无法打开本地书库'
     } finally {
       this.ready = true
+      this.consume()
     }
   }
 
@@ -69,12 +120,19 @@ struct Index {
   private enter(user: User): void {
     AppStorage.setOrCreate('loginCallback', '')
     this.user = user
+    this.bindCard(user)
+    this.consume()
     folio.sync().catch(() => {})
     applyTheme(this.getUIContext(), Number(folio.read('theme', '0')))
     flushSessions()
   }
 
   private foreground(): void {
+    if (this.active) {
+      this.measureFold()
+      folio.checkDownloads()
+      this.consume()
+    }
     if (this.active && this.user && !this.opened) {
       folio.sync().catch(() => {})
       flushSessions()
@@ -85,6 +143,9 @@ struct Index {
   private async logout(): Promise<void> {
     try {
       await folio.logout()
+      inbox.clear()
+      this.shared = null
+      this.publisher.logout()
       this.user = null
       this.tab = 0
       this.finished = null
@@ -106,6 +167,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.fold.stop()
     this.cancelOpen()
   }
 
@@ -140,7 +202,8 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.opening) this.cancelOpen()
+    if (this.shared) this.shared = null
+    else if (this.opening) this.cancelOpen()
     else if (this.opened) this.backSignal++
     else if (this.characters) this.characters = null
     else if (this.panel) this.panel = ''
@@ -183,11 +246,13 @@ struct Index {
       Column() {
         Stack() {
           Shelf({ pane: this.$pane, revision: this.revision, finished: this.finished,
+            onDiscover: () => this.selectTab(1),
+            onRecent: (book: Book | null) => this.publisher.recent(book),
             onRead: (book: Book) => { this.opened = book },
             onCharacters: (book: Book) => { this.characters = book },
             onLogout: () => this.logout()
           }).visibility(this.tab === 0 ? Visibility.Visible : Visibility.None)
-          Discover({ active: this.active && this.tab === 1 && !this.opened && !this.panel,
+          Discover({ active: this.active && !this.shared && this.tab === 1 && !this.opened && !this.panel,
             onUpload: () => { this.panel = 'upload' },
             onRead: (id: string) => this.readById(id) })
             .visibility(this.tab === 1 ? Visibility.Visible : Visibility.None)
@@ -205,7 +270,7 @@ struct Index {
         }
       }.layoutWeight(1).height('100%')
     }.height('100%').width('100%')
-      .visibility(this.opened || this.characters || this.panel === 'stats' || this.panel === 'translation' || this.panel === 'upload'
+      .visibility(this.opened || this.shared || this.characters || this.panel === 'stats' || this.panel === 'translation' || this.panel === 'upload'
         ? Visibility.Hidden : Visibility.Visible)
   }
 
@@ -224,7 +289,9 @@ struct Index {
       } else {
         this.home()
         if (this.opened) {
-          Reader({ book: this.opened, active: this.active, backSignal: this.backSignal,
+          Reader({ book: this.opened, active: this.active && !this.shared, backSignal: this.backSignal,
+            hingeTop: this.hingeTop, hingeBottom: this.hingeBottom,
+            onPosition: (book: Book, point: Progress) => this.publisher.recent(book, point),
             onExit: (progress: Progress | null, edition: Book) => this.exitReader(progress, edition) })
         } else if (this.characters) {
           Characters({ book: this.characters, onClose: () => this.characters = null })
@@ -238,6 +305,13 @@ struct Index {
         } else if (this.panel === 'translation') {
           TranslationSettings({ onClose: () => this.panel = '' })
         }
+        if (this.shared) {
+          TextImport({ initial: this.shared, onClose: () => this.shared = null, onImported: (book: Book) => {
+            this.shared = null
+            if (!this.opened && !this.characters && !this.panel && !this.pane) this.selectTab(0)
+            notify(this.getUIContext(), '《' + book.title + '》已加入书架')
+          } })
+        }
         if (this.opening) {
           Column({ space: 14 }) {
             LoadingProgress().width(36).height(36).color($r('app.color.accent'))
@@ -245,11 +319,12 @@ struct Index {
             Button('取消').fontColor($r('app.color.accent')).backgroundColor($r('app.color.soft'))
               .onClick(() => this.cancelOpen())
           }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.canvas'))
-            .hitTestBehavior(HitTestMode.Block)
         }
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
       .onAreaChange((_, area) => {
+        this.contentArea = area
+        this.measureFold()
         this.split = Number(area.width) >= 680
         this.sidebar = Number(area.width) >= 960 && Number(area.height) >= 420
       })

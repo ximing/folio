@@ -29,13 +29,24 @@ interface ErrorResponse {
 
 interface ErrorDetail {
   message?: string
+  code?: string
+  details?: ErrorContext
+}
+
+interface ErrorContext {
+  existingBookId?: string
 }
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  errorCode: string
+  existingBookId: string
+
+  constructor(status: number, message: string, errorCode: string = '', existingBookId: string = '') {
     super(message)
     this.status = status
+    this.errorCode = errorCode
+    this.existingBookId = existingBookId
   }
 }
 
@@ -91,6 +102,9 @@ function responseError(status: number, text: string): ApiError {
   try {
     const info = JSON.parse(text) as ErrorResponse
     message = info.error?.message || info.message || message
+    const code = info.error?.code ?? ''
+    const existing = info.error?.details?.existingBookId ?? ''
+    return new ApiError(status, message, code, existing)
   } catch (e) {
     // A reverse proxy's HTML error page does not belong in the UI.
   }
@@ -121,57 +135,73 @@ export class Cancellation {
   }
 }
 
-export class Transfer extends Cancellation {
-  path: string
-  progress: (done: number, total: number) => void
-
-  constructor(path: string, progress: (done: number, total: number) => void) {
-    super()
-    this.path = path
-    this.progress = progress
-  }
-}
-
-// Keep the picked document out of ArkTS memory. Each authenticated attempt
-// gets a fresh multipart body and RCP generates its matching boundary.
-export class TextUpload {
+// Each authenticated attempt gets a fresh local multipart body. RCP reads
+// the sandbox file directly and generates its matching multipart boundary.
+export class FileUpload {
   private path: string
   private filename: string
+  private mime: string
   private title: string
   private author: string
+  private duplicate: string
 
-  constructor(cacheDir: string, path: string, filename: string, title: string, author: string) {
-    const name = /^folio-import-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.txt$/i
-    if (!cacheDir || !path.startsWith(cacheDir + '/') || !name.test(path.slice(cacheDir.length + 1))) {
+  constructor(cacheDir: string, path: string, filename: string, title: string, author: string,
+    duplicate: string, cover: boolean = false) {
+    const name = /^folio-(import|cover)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(txt|png|jpe?g|webp)$/i
+    const part = path.slice(cacheDir.length + 1)
+    if (!cacheDir || !path.startsWith(cacheDir + '/') || !name.test(part) ||
+      !part.startsWith(cover ? 'folio-cover-' : 'folio-import-')) {
       throw new Error('导入文件路径无效')
     }
-    if (!/\.txt$/i.test(filename) || /[\/\\"\x00-\x1f\x7f]/.test(filename)) {
-      throw new Error('请选择有效的 TXT 文件')
+    const mime = this.contentType(filename)
+    if (!mime || mime !== this.contentType(part) || cover !== mime.startsWith('image/') ||
+      /[\/\\"\x00-\x1f\x7f]/.test(filename)) {
+      throw new Error(cover ? '请选择 JPG、PNG 或 WebP 封面' : '请选择有效的 TXT 文件')
+    }
+    if (duplicate !== 'error' && duplicate !== 'keep' && duplicate !== 'replace') {
+      throw new Error('请选择重复书籍的处理方式')
     }
     this.path = path
     this.filename = filename
+    this.mime = mime
     this.title = title.trim()
     this.author = author.trim()
+    this.duplicate = duplicate
     if (this.title.length > 200 || this.author.length > 120) {
       throw new Error('书名最多 200 个字符，作者最多 120 个字符')
     }
   }
 
+  private contentType(filename: string): string {
+    if (/\.txt$/i.test(filename)) return 'text/plain'
+    if (/\.jpe?g$/i.test(filename)) return 'image/jpeg'
+    if (/\.png$/i.test(filename)) return 'image/png'
+    if (/\.webp$/i.test(filename)) return 'image/webp'
+    return ''
+  }
+
   form(): rcp.MultipartForm {
-    let valid = false
+    let size = 0
     try {
       const info = fs.lstatSync(this.path)
-      valid = info.isFile() && info.size > 0
+      if (info.isFile()) size = info.size
     } catch (_) {
       throw new Error('导入文件不可用，请重新选择')
     }
-    if (!valid) throw new Error('导入文件为空或无效，请重新选择')
+    if (size <= 0) throw new Error('导入文件为空或无效')
     const file: rcp.FormFieldFileValue = {
-      contentOrPath: this.path, contentType: 'text/plain', remoteFileName: this.filename
+      contentOrPath: this.path, contentType: this.mime, remoteFileName: this.filename
     }
-    const fields: rcp.MultipartFormFields = { file: file, onDuplicate: 'error' }
-    if (this.title) fields['title'] = this.title
-    if (this.author) fields['author'] = this.author
+    const fields: rcp.MultipartFormFields = {}
+    if (this.mime.startsWith('image/')) {
+      if (size > 10 * 1024 * 1024) throw new Error('封面文件不能超过 10 MB')
+      fields['cover'] = file
+    } else {
+      fields['file'] = file
+      fields['onDuplicate'] = this.duplicate
+      if (this.title) fields['title'] = this.title
+      if (this.author) fields['author'] = this.author
+    }
     return new rcp.MultipartForm(fields)
   }
 }
@@ -183,14 +213,14 @@ export async function send<T>(base: string, path: string, method: string, token:
   const headers: rcp.RequestHeaders = {}
   if (token) headers['authorization'] = 'Bearer ' + token
   let content: rcp.RequestContent | undefined = undefined
-  if (body instanceof TextUpload) {
+  if (body instanceof FileUpload) {
     content = body.form()
   } else if (body !== undefined) {
     headers['content-type'] = 'application/json'
     content = JSON.stringify(body)
   }
   const request = new rcp.Request(base + path, method, headers, content)
-  const largeTransfer = operation instanceof Transfer || body instanceof TextUpload
+  const largeTransfer = body instanceof FileUpload
   const config: rcp.Configuration = {
     transfer: {
       autoRedirect: false,
@@ -198,17 +228,6 @@ export async function send<T>(base: string, path: string, method: string, token:
     },
     // Inspect 401 and API error bodies ourselves. TLS uses system trust.
     processing: { validateResponse: (_response: rcp.Response): boolean => true }
-  }
-  if (operation instanceof Transfer) {
-    const current = operation
-    config.tracing = {
-      httpEventsHandler: {
-        onDownloadProgress: (total: number, done: number): void => {
-          if (!current.cancelled) current.progress(done, total)
-        }
-      }
-    }
-    request.destination = { kind: 'file', file: operation.path, keepLocal: false }
   }
   request.configuration = config
   let session: rcp.Session | undefined
@@ -288,11 +307,16 @@ export class Session {
   }
 
   async request<T>(path: string, method: string = 'GET', body?: Object, operation?: Cancellation): Promise<T> {
+    return this.authorized<T>((base: string, token: string) => send<T>(base, path, method, token, body, operation))
+  }
+
+  // Use the same one-refresh policy for JSON, uploads and system downloads.
+  async authorized<T>(perform: (base: string, token: string) => Promise<T>): Promise<T> {
     this.ensureActive()
     for (let attempt = 0; attempt < 2; attempt++) {
       const auth = this.credentials
       try {
-        const value = await send<T>(auth.base, path, method, auth.accessToken, body, operation)
+        const value = await perform(auth.base, auth.accessToken)
         this.ensureActive()
         return value
       } catch (e) {

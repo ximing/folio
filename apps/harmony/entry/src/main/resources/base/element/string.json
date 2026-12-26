@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "continue_label", "value": "继续阅读" },
+    { "name": "continue_description", "value": "查看最近读过的书和阅读进度，轻点接着读。" }
+  ]
+}

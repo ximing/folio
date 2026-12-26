@@ -1,4 +1,4 @@
-import { copyText } from '../components/Feedback'
+import { copyText, notify } from '../components/Feedback'
 import { folio } from '../data/Folio'
 import { Hit, ImportRequest, Job, Jobs, Results, RetryRequest, SourceProblem,
   hasWork, jobPercent, pageSize, stateLabels, states, updatedLabel, validLink } from './Discovery'
@@ -28,7 +28,9 @@ export struct Discover {
   private generation: number = 0
   private timer: number = -1
   private polling: boolean = false
-  private posting: boolean = false
+  @State private pending: string[] = []
+  @State private submitted: string[] = []
+  private closed: boolean = false
 
   private visibilityChanged(): void {
     clearInterval(this.timer)
@@ -45,6 +47,7 @@ export struct Discover {
   }
 
   aboutToDisappear(): void {
+    this.closed = true
     this.generation++
     clearInterval(this.timer)
   }
@@ -66,6 +69,7 @@ export struct Discover {
     this.busy = true
     this.error = ''
     this.warnings = ''
+    this.submitted = []
     this.hits = []
     this.searched = ''
     this.resultPage = 1
@@ -121,34 +125,43 @@ export struct Discover {
     }
   }
 
-  private async submit(path: string, body?: Object): Promise<void> {
-    if (this.busy) return
-    const seq = ++this.generation
-    this.busy = true
+  private showLatest(): void {
+    this.filter = 0
+    this.page = 1
+    this.jobs = []
+    this.total = 0
+    this.switchTo(2)
+  }
+
+  private async submit(key: string, path: string, body?: Object): Promise<void> {
+    if (this.closed || this.pending.includes(key)) return
+    const owner = folio.user
+    const origin = this.tab
+    this.pending = this.pending.concat([key])
     this.error = ''
-    this.posting = true
     try {
       await folio.request<Job>(path, 'POST', body)
-      if (seq !== this.generation) return
-      this.getUIContext().getPromptAction().showToast({ message: path === JOBS ? '已加入任务队列' : '操作成功' })
+      if (this.closed || owner !== folio.user) return
+      if (this.active) notify(this.getUIContext(), path === JOBS ? '已加入任务队列' : '操作成功')
       if (path === JOBS) {
-        if (this.tab === 1) this.draft = ''
-        this.filter = 0
-        this.page = 1
-        this.jobs = []
-        this.total = 0
-        this.switchTo(2)
-      } else {
-        this.refresh()
+        if (this.hits.some((item: Hit) => item.url === key)) this.submitted = this.submitted.concat([key])
+        if (origin === 1 && this.draft.trim() === key) {
+          this.draft = ''
+          if (this.active && this.tab === 1) {
+            this.showLatest()
+            return
+          }
+        }
       }
+      if (this.active && this.tab === 2) this.refresh(true)
     } catch (e) {
-      if (seq === this.generation) {
-        this.error = (e as Error).message
-        this.scroller.scrollEdge(Edge.Top)
+      if (!this.closed && owner === folio.user && this.active) {
+        const message = (e as Error).message || '提交失败，请重试'
+        if (origin === this.tab) this.error = message
+        notify(this.getUIContext(), message)
       }
     } finally {
-      this.posting = false
-      if (seq === this.generation) this.busy = false
+      if (!this.closed) this.pending = this.pending.filter((id: string) => id !== key)
     }
   }
 
@@ -163,12 +176,12 @@ export struct Discover {
       input.title = hit.title
       if (hit.author) input.author = hit.author
     }
-    this.submit(JOBS, input)
+    this.submit(input.url, JOBS, input)
   }
 
   private retry(job: Job, mode: string): void {
     const input: RetryRequest = { mode: mode }
-    this.submit(JOBS + '/' + encodeURIComponent(job.id) + '/retry', input)
+    this.submit(job.id, JOBS + '/' + encodeURIComponent(job.id) + '/retry', input)
   }
 
   private cancel(job: Job): void {
@@ -177,7 +190,7 @@ export struct Discover {
       message: job.title || job.sourceUrl,
       primaryButton: { value: '继续同步', action: () => {} },
       secondaryButton: { value: '取消任务', fontColor: $r('app.color.danger'),
-        action: () => this.submit(JOBS + '/' + encodeURIComponent(job.id) + '/cancel') }
+        action: () => this.submit(job.id, JOBS + '/' + encodeURIComponent(job.id) + '/cancel') }
     })
   }
 
@@ -204,6 +217,7 @@ export struct Discover {
   private searchPanel() {
     Row({ space: 8 }) {
       TextInput({ text: this.keyword, placeholder: '按书名或作者搜索' }).layoutWeight(1)
+        .cancelButton({ style: CancelButtonStyle.INPUT })
         .maxLength(100).showCounter(false).enterKeyType(EnterKeyType.Search)
         .backgroundColor($r('app.color.card')).fontColor($r('app.color.ink')).fontSize(15)
         .onChange((v: string) => this.keyword = v).onSubmit(() => this.search())
@@ -230,11 +244,20 @@ export struct Discover {
               if (hit.latestChapter) {
                 Text(hit.latestChapter).fontSize(13).fontColor($r('app.color.muted')).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
+              } else {
+                Text(hit.url).fontSize(13).fontColor($r('app.color.muted')).maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             Column({ space: 4 }) {
-              Button('导入').fontSize(14).height(36).backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
-                .onClick(() => this.importBook(hit))
+              if (this.submitted.includes(hit.url)) {
+                Button('查看任务').fontSize(14).height(36).backgroundColor($r('app.color.soft'))
+                  .fontColor($r('app.color.accent')).onClick(() => this.showLatest())
+              } else {
+                Button(this.pending.includes(hit.url) ? '提交中' : '导入').fontSize(14).height(36)
+                  .backgroundColor($r('app.color.soft')).fontColor($r('app.color.accent'))
+                  .enabled(!this.pending.includes(hit.url)).onClick(() => this.importBook(hit))
+              }
               Button('复制网址').fontSize(13).height(34).backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
                 .onClick(() => copyText(this.getUIContext(), hit.url, '已复制书籍网址'))
             }
@@ -257,8 +280,9 @@ export struct Discover {
       this.draft.trim() && !validLink(this.draft.trim()) ? '请填写完整的 HTTP 或 HTTPS 网址' :
       '系统会根据网址匹配服务器上已配置的书源。请确认你有权导入该作品。')
       .fontSize(14).lineHeight(23).fontColor($r('app.color.muted'))
-    Button('加入任务队列').width('100%').fontSize(16).height(46).backgroundColor($r('app.color.accent'))
-      .fontColor($r('app.color.on_accent')).enabled(validLink(this.draft.trim()) && !this.busy)
+    Button(this.pending.includes(this.draft.trim()) ? '提交中…' : '加入任务队列')
+      .width('100%').fontSize(16).height(46).backgroundColor($r('app.color.accent'))
+      .fontColor($r('app.color.on_accent')).enabled(validLink(this.draft.trim()) && !this.pending.includes(this.draft.trim()))
       .onClick(() => this.importBook())
   }
 
@@ -278,7 +302,7 @@ export struct Discover {
       if (job.status !== 'skipped') {
         Progress({ value: jobPercent(job), total: 100, type: ProgressType.Linear }).width('100%')
           .color($r('app.color.accent')).backgroundColor($r('app.color.soft'))
-        Text(job.fetchedChapters + ' / ' + (job.totalChapters || '—') + ' 章' +
+        Text(jobPercent(job) + '%  ·  ' + job.fetchedChapters + ' / ' + (job.totalChapters || '—') + ' 章' +
           (job.failedChapters ? '  ·  失败 ' + job.failedChapters + ' 章' : ''))
           .fontSize(13).fontColor($r('app.color.muted'))
       }
@@ -289,7 +313,9 @@ export struct Discover {
         Button('去阅读').fontSize(14).fontColor($r('app.color.on_accent')).backgroundColor($r('app.color.accent'))
           .onClick(() => { if (job.bookId) this.onRead(job.bookId) })
       }
-      if (hasWork(job)) {
+      if (this.pending.includes(job.id)) {
+        Text('处理中…').fontSize(14).fontColor($r('app.color.muted')).padding(8)
+      } else if (hasWork(job)) {
         Button('取消任务').fontSize(14).fontColor($r('app.color.danger')).backgroundColor($r('app.color.canvas'))
           .onClick(() => this.cancel(job))
       } else if (['partial_completed', 'failed', 'cancelled'].includes(job.status)) {
@@ -346,14 +372,14 @@ export struct Discover {
           Text('找书与导入').fontSize(26).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
             .layoutWeight(1).maxLines(1).minFontSize(17).maxFontSize(26)
           Button('导入 TXT').height(38).fontSize(14).backgroundColor($r('app.color.accent'))
-            .enabled(!this.posting).onClick(() => this.onUpload())
+            .onClick(() => this.onUpload())
         }.width('100%')
         Row({ space: 3 }) {
           ForEach(['在线搜书', '网址导入', '任务队列'], (label: string, index: number) => {
             Button(label).fontSize(14).height(38).layoutWeight(1).padding({ left: 2, right: 2 }).borderRadius(12)
               .fontColor(this.tab === index ? $r('app.color.accent') : $r('app.color.muted'))
               .backgroundColor(this.tab === index ? $r('app.color.card') : Color.Transparent)
-              .onClick(() => { if (!this.posting) this.switchTo(index) })
+              .onClick(() => this.switchTo(index))
           })
         }.width('100%').padding(4).backgroundColor($r('app.color.soft')).borderRadius(15)
       }.width('100%').constraintSize({ maxWidth: 1040 }).padding({ top: 16, left: 16, right: 16 })
@@ -374,7 +400,7 @@ export struct Discover {
             this.queuePanel()
           }
         }.width('100%').constraintSize({ maxWidth: 1040 }).padding(16).alignItems(HorizontalAlign.Start)
-          .enabled(!this.busy).onAreaChange((_, area: Area) => this.wide = Number(area.width) >= 680)
+          .onAreaChange((_, area: Area) => this.wide = Number(area.width) >= 680)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
   }

@@ -58,6 +58,15 @@ export struct Account {
     clearTimeout(this.timeout)
   }
 
+  private async toggleDownload(task: DownloadState): Promise<void> {
+    try {
+      if (task.paused) await folio.resumeDownload(task.bookId)
+      else await folio.pauseDownload(task.bookId)
+    } catch (error) {
+      if (this.unsubscribe) notify(this.getUIContext(), (error as Error).message)
+    }
+  }
+
   private async checkUpdate(): Promise<void> {
     if (this.checking) return
     const ui = this.getUIContext()
@@ -190,6 +199,10 @@ export struct Account {
                         .color($r('app.color.accent')).backgroundColor($r('app.color.soft'))
                     }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                     Text(task.percent + '%').fontColor($r('app.color.muted')).fontSize(13)
+                    Button(task.paused ? '继续' : '暂停').fontSize(14).fontColor($r('app.color.accent'))
+                      .height(36).padding({ left: 6, right: 6 }).backgroundColor($r('app.color.soft'))
+                      .accessibilityText((task.paused ? '继续下载' : '暂停下载') + task.title)
+                      .onClick(() => this.toggleDownload(task))
                     Button('取消').fontSize(14).height(34).backgroundColor($r('app.color.soft'))
                       .fontColor($r('app.color.accent')).onClick(() => folio.cancelDownload(task.bookId))
                   }.width('100%')

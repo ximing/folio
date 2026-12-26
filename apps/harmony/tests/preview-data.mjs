@@ -35,7 +35,7 @@ const jobs = items.slice(0, 2).map((book, i) => ({
   bookId: i ? null : book.id, status: i ? 'running' : 'completed', totalChapters: 12,
   fetchedChapters: i ? 8 : 12, failedChapters: 0
 }))
-const downloads = items.slice(0, 2).map((book, index) => ({ bookId: book.id, title: book.title, percent: 14 + 50 * index }))
+const downloads = items.slice(0, 2).map((book, index) => ({ bookId: book.id, title: book.title, percent: 14 + 50 * index, paused: index === 1 }))
 const tags = ['旅行', '文学', '故事', '随笔', '海边', '短篇', '成长', '记忆'].map((name, i) => ({name, count: 12 - i}))
 const summary = { year: 2026, month: 1, readingDays: 2, today: '2026-01-02', bookCount: 3,
   totalActiveSeconds: 4900, yearActiveSeconds: 4900, monthActiveSeconds: 4900, todayActiveSeconds: 1300 }
@@ -96,9 +96,35 @@ export function inject(app, screen) {
       '    throw new Error("预览模式")'
     ].join('\n'))
     .replace('https://folio.aimo.plus', 'https://folio.example.test')
-    .replace('    try {\n      return this.files ?', (['paged','turns'].includes(screen) ? '    if (key === "reader-style") return ' +
-      literal({paper:2,font:19,leading:1.7,margin:22,gap:12,paged:true,awake:false}) + '\n' : '') +
+    .replace('    try {\n      return this.files ?', (['paged','turns','spread'].includes(screen) ? '    if (key === "reader-style") return ' +
+      literal({paper:screen === 'spread' ? 1 : 2,font:19,leading:1.7,margin:22,gap:12,paged:true,awake:false}) + '\n' : '') +
       '    try {\n      return this.files ?'))
+  if (screen === 'list') edit('pages/Shelf', source => source
+    .replace("this.grid = folio.read('shelf-layout') !== 'list'", 'this.grid = false'))
+  if (screen === 'format') edit('reader/Reader', source => source
+    .replace('    this.open()', '    this.open()\n    setTimeout(() => this.toggle("排版"), 450)'))
+  if (screen === 'card') {
+    // Render the very same card component with fixture data. The desktop's
+    // LocalStorage and router are not present in the window preview host.
+    const card = readFileSync(join(app, 'entry/src/main/ets/widget/ContinueCard.ets'), 'utf8')
+      .replace(/^[^]*?@Component/, '@Component')
+      .replace(/@LocalStorageProp\('[^']+'\)/g, '@Prop')
+    edit('pages/Index', () => [
+      card.replace("struct ContinueCard", "struct PreviewCard"),
+      '@Entry', '@Component', 'struct Index {',
+      '  build() {',
+      '    Column({space: 18}) {',
+      '      Column() {',
+      '        PreviewCard({heading: "沿江的信", writer: "叶青舟", amount: 34, place: "第 5 章", resumeKey: "preview"})',
+      '      }.width(320).height(160).clip(true).borderRadius(22)',
+      '      Column() {',
+      '        PreviewCard({mini:true, heading: "沿江的信", writer: "叶青舟", amount: 34, place: "第 5 章", resumeKey: "preview"})',
+      '      }.width(154).height(154).clip(true).borderRadius(22)',
+      "    }.width('100%').height('100%').backgroundColor('#294F46').justifyContent(FlexAlign.Center)",
+      '  }', '}'
+    ].join('\n'))
+    return
+  }
   if (screen === 'register') edit('pages/Login', source => source.replace('    this.check()', '    this.mode = 2\n    this.check()'))
   if (screen === 'filters') edit('pages/Shelf', source => source.replace('    this.reload()',
     '    this.reload()\n    setTimeout(() => this.showFilters(), 500)'))
@@ -118,7 +144,9 @@ export function inject(app, screen) {
     edit('components/ReaderTools', source => source.replace(/      const manager = [^]*?return lookup\([^\n]+/,
       () => '      return lookup(JSON.parse(' + literal(rows) + ') as string[], key)'))
   }
-  if (screen === 'upload') edit('features/TextImport', source => source
+  if (screen === 'upload' || screen === 'duplicate') edit('features/TextImport', source => source
+    .replace('    this.fillInitial()', '    this.fillInitial()' + (screen === 'duplicate' ?
+      '\n    setTimeout(() => { this.existing = "《沿江的信》 · 叶青舟"; this.duplicate = true }, 350)' : ''))
     .replace("filename: string = ''", "filename: string = '《沿江的信》作者：叶青舟.txt'")
     .replace('fileSize: number = 0', 'fileSize: number = 372803')
     .replace("title: string = ''", "title: string = '沿江的信'")
@@ -156,12 +184,13 @@ export function inject(app, screen) {
     edit('reader/Reader', source => source.replace('    this.open()', '    this.open()\n    setTimeout(() => ' + action + ', 700)'))
   }
   edit('pages/Index', source => {
-    const reader = ['reader','resize','paged','turns','scrub','translation','word','search'].includes(screen)
+    const reader = ['reader','resize','paged','turns','scrub','translation','word','search','hover','format','spread'].includes(screen)
     // Open an old shelf snapshot. The fresh detail above must win.
     const snapshot = { ...items[0], readingProgress: { chapterIndex: 0, scrollRatio: 0, updatedAt: '2026-01-01' } }
     let page = source.replace(/if \(user\) \{\s*this\.enter\(user\)\s*this\.refreshProfile\(user\)\s*\}/, [
       'if (user) this.user = user', reader ? '      this.opened = JSON.parse(' + literal(snapshot) + ') as Book' : '',
-      screen === 'upload' ? '      this.tab = 1; this.panel = "upload"' : '',
+      screen === 'share' ? '      this.shared = {uri:"file://docs/river.txt",filename:"《沿江的信》作者：叶青舟.txt",size:372803} as SelectedText' : '',
+      ['upload','duplicate'].includes(screen) ? '      this.tab = 1; this.panel = "upload"' : '',
       screen === 'tasks' ? '      this.tab = 1' : '',
       screen === 'downloads' ? '      this.tab = 2' : '',
       screen === 'statistics' ? '      this.tab = 2; this.panel = "stats"' : '',
@@ -170,6 +199,8 @@ export function inject(app, screen) {
       screen === 'resize' ? '      setTimeout(() => {this.viewport = 820}, 2400)\n      setTimeout(() => {this.viewport = 320}, 4900)' : ''
     ].join('\n'))
     if (page === source) throw Error('Preview entry did not match Index boot')
+    if (screen === 'hover') page = page.replace('hingeTop: this.hingeTop, hingeBottom: this.hingeBottom',
+      'hingeTop: 370, hingeBottom: 400')
     if (screen === 'resize') page = page.replace('struct Index {', 'struct Index {\n  @State viewport: number = 360')
       .replace("}.width('100%').height('100%').backgroundColor(\u0024r('app.color.canvas'))", "}.width(this.viewport).height('100%').backgroundColor(\u0024r('app.color.canvas'))")
     return page

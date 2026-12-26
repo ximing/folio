@@ -1,5 +1,6 @@
 import { text } from '@kit.ArkGraphics2D'
 import { Anchor, Block, blocks, Page, pageFor, paginate, anchor, scrollBlocks, scrollDistance, scrollIndex, withBoundaries } from './Reading'
+import { estimatedLines, facingPages, pageColumns, pageLabel, textWidth } from './Reading'
 import { Hit, markedRuns, MarkedRun } from './Search'
 import { Items, Paper, Typesetting } from './Paper'
 
@@ -19,6 +20,8 @@ export struct Surface {
   @Require @Prop @Watch('articleChanged') article: Article
   @Require @Prop @Watch('reflow') style: Typesetting
   @Require @Prop paper: Paper
+  @Prop @Watch('turnFromControls') turnSignal: number = 0
+  onGesture: (active: boolean) => void = () => {}
   @Prop previous: boolean = false
   @Prop next: boolean = false
   onTurn: (delta: number, atEnd: boolean) => void = () => {}
@@ -38,26 +41,87 @@ export struct Surface {
   private restoring: boolean = false
   private userScroll: boolean = false
   private userTurn: boolean = false
+  private animating: boolean = false
   private timer: number = -1
   private last: number = 0
   private first: number = 0
+  private leaves: number = 0
+  private touching: boolean = false
+  private held: boolean = false
+  private releaseTimer: number = -1
+  private scrollTimer: number = -1
+  private scrollingByButton: boolean = false
+  @State private columns: number = 1
   @State private page: number = 0
 
   aboutToDisappear(): void {
     clearTimeout(this.timer)
+    clearTimeout(this.releaseTimer)
+    clearTimeout(this.scrollTimer)
+    if (this.held) this.onGesture(false)
+  }
+
+  // Keep translations out of the live layout until a finger, kinetic scroll,
+  // or page animation has settled. The timeout also covers cancelled drags.
+  private hold(): void {
+    clearTimeout(this.releaseTimer)
+    if (!this.held) {
+      this.held = true
+      this.onGesture(true)
+    }
+  }
+
+  private releaseSoon(delay: number): void {
+    clearTimeout(this.releaseTimer)
+    if (!this.held || this.touching || this.animating) return
+    this.releaseTimer = setTimeout(() => {
+      this.held = false
+      this.userTurn = false
+      this.onGesture(false)
+    }, delay)
+  }
+
+  // Native frames can take longer than the requested Swiper duration.
+  // A drag timeout must never discard a chapter turn while it is animating.
+  private startAnimation(): void {
+    if (!this.userTurn || this.restoring) return
+    this.animating = true
+    this.hold()
+  }
+
+  private finishAnimation(index: number): void {
+    this.animating = false
+    if (this.userTurn && index !== this.page) this.didPage(index, false)
+    this.userTurn = false
+    this.releaseSoon(32)
+  }
+
+  private touch(event: TouchEvent): void {
+    if (event.type === TouchType.Down) {
+      this.touching = true
+      this.hold()
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      this.touching = false
+      this.releaseSoon(this.style.paged ? 320 : 140)
+    }
   }
 
   private measure(value: string): number[] {
     const measured = this.metrics.get(value)
     if (measured) return measured
-    const context = this.getUIContext()
-    const font: text.TextStyle = { fontSize: context.vp2px(this.style.font) }
-    const builder = new text.ParagraphBuilder({ textStyle: font }, text.FontCollection.getGlobalInstance())
-    builder.pushStyle(font)
-    builder.addText(value)
-    const paragraph = builder.build()
-    paragraph.layoutSync(context.vp2px(Math.max(1, this.widthVp - 2)))
-    const starts = paragraph.getLineMetrics().map((line: text.LineMetrics) => line.startIndex)
+    const width = Math.max(1, textWidth(this.widthVp, this.columns) - 2)
+    let starts: number[] = []
+    try {
+      const context = this.getUIContext()
+      const font: text.TextStyle = { fontSize: context.vp2px(this.style.font) }
+      const builder = new text.ParagraphBuilder({ textStyle: font }, text.FontCollection.getGlobalInstance())
+      builder.pushStyle(font)
+      builder.addText(value)
+      const paragraph = builder.build()
+      paragraph.layoutSync(context.vp2px(width))
+      starts = paragraph.getLineMetrics().map((line: text.LineMetrics) => line.startIndex)
+    } catch (_) {}
+    if (!starts.length) starts = estimatedLines(value, width, this.style.font)
     this.metrics.set(value, starts)
     return starts
   }
@@ -88,6 +152,12 @@ export struct Surface {
     this.restoring = true
     this.userScroll = false
     this.userTurn = false
+    if (this.animating) {
+      this.animating = false
+      this.releaseSoon(32)
+    }
+    this.scrollingByButton = false
+    clearTimeout(this.scrollTimer)
     clearTimeout(this.timer)
     const article = this.article
     if (this.cursor.parallel && (article.mode !== 'bilingual' || !article.lines[this.cursor.paragraph])) {
@@ -95,14 +165,17 @@ export struct Surface {
     }
     const point = this.cursor
     const items = blocks(article.rows, article.lines, article.mode)
-    const key = article.chapter + ':' + this.style.font + ':' + this.widthVp
+    this.columns = this.style.paged ? pageColumns(this.widthVp, this.style.font) : 1
+    const key = article.chapter + ':' + this.style.font + ':' + textWidth(this.widthVp, this.columns)
     if (this.measureKey !== key) {
       this.metrics.clear()
       this.measureKey = key
     }
     if (this.style.paged) {
-      const pages = paginate(items, article.rows, this.heightVp - 4, this.lineHeight(),
+      const leaves = paginate(items, article.rows, this.heightVp - 4, this.lineHeight(),
         this.style.gap, (value: string) => this.measure(value))
+      this.leaves = leaves.length
+      const pages = facingPages(leaves, this.columns)
       this.page = pageFor(pages, point) + (this.previous ? 1 : 0)
       this.pages.replace(withBoundaries(pages, this.previous, this.next))
       this.timer = setTimeout(() => {
@@ -151,9 +224,52 @@ export struct Surface {
     this.page = index
     const first = restored ? this.cursor : current.blocks[0].at
     const offset = this.previous ? 1 : 0
-    const count = this.pages.totalCount() - offset - (this.next ? 1 : 0)
-    this.move(first, current.blocks[current.blocks.length - 1].at.paragraph,
-      (index + 1 - offset) + ' / ' + count, !restored, current.blocks[0].at.paragraph)
+    const end = current.right ?? current.blocks
+    this.move(first, end[end.length - 1].at.paragraph,
+      pageLabel(index - offset, this.columns, this.leaves), !restored, current.blocks[0].at.paragraph)
+  }
+
+  private turnPage(delta: number): void {
+    if (this.restoring || this.userTurn) return
+    const target = this.pages.getData(this.page + delta)
+    if (!target) return
+    if (target.turn) {
+      this.onTurn(delta, delta < 0)
+      return
+    }
+    this.hold()
+    this.releaseSoon(320)
+    this.userTurn = true
+    if (delta < 0) this.swiper.showPrevious()
+    else this.swiper.showNext()
+  }
+
+  private turnFromControls(): void {
+    if (!this.turnSignal || this.restoring || !this.heightVp) return
+    const delta = this.turnSignal < 0 ? -1 : 1
+    if (this.style.paged) {
+      this.turnPage(delta)
+      return
+    }
+    if (delta < 0 && this.list.currentOffset().yOffset <= 0) {
+      if (this.previous) this.onTurn(-1, true)
+      return
+    }
+    if (delta > 0 && this.list.isAtEnd()) {
+      if (this.next) this.onTurn(1, false)
+      return
+    }
+    this.hold()
+    this.scrollingByButton = true
+    this.list.scrollBy(0, delta * Math.max(this.lineHeight(), this.heightVp - this.lineHeight()))
+    clearTimeout(this.scrollTimer)
+    this.scrollTimer = setTimeout(() => {
+      this.userScroll = true
+      this.didScroll()
+      this.userScroll = false
+      this.scrollingByButton = false
+      this.releaseSoon(24)
+    }, 48)
   }
 
   private rect(index: number): RectResult | null {
@@ -212,16 +328,35 @@ export struct Surface {
   }
 
   @Builder
-  private pageView(page: Page) {
+  private leaf(items: Block[]) {
     Scroll() {
       Column({ space: this.style.gap }) {
-        ForEach(page.blocks, (item: Block) => {
+        ForEach(items, (item: Block) => {
           this.passage(item)
         })
       }.width('100%')
     }
     .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.None)
+  }
+
+  @Builder
+  private pageView(page: Page) {
+    Row({ space: 16 }) {
+      Column() {
+        this.leaf(page.blocks)
+      }.layoutWeight(1).height('100%')
+      if (this.columns === 2) {
+        Divider().vertical(true).strokeWidth(1).height('100%').color(this.paper.line)
+        Column() {
+          if (page.right) {
+            this.leaf(page.right)
+          } else {
+            Text('本章读完').fontSize(15).fontColor(this.paper.muted)
+          }
+        }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+      }
+    }.width('100%').height('100%')
   }
 
   @Builder
@@ -246,21 +381,19 @@ export struct Surface {
         }
         .index(this.page).loop(false).indicator(false).cachedCount(1).duration(220)
         .width('100%').height('100%')
-        .onGestureSwipe(() => { this.userTurn = !this.restoring })
+        .onGestureSwipe(() => {
+          if (!this.restoring) {
+            this.userTurn = true
+            this.hold()
+            this.releaseSoon(320)
+          }
+        })
+        .onAnimationStart(() => this.startAnimation())
+        .onAnimationEnd((index: number) => this.finishAnimation(index))
         .onChange((index: number) => this.didPage(index, false))
         .onClick((event: ClickEvent) => {
           if (event.x < this.widthVp * 0.3 || event.x > this.widthVp * 0.7) {
-            if (this.restoring) return
-            const delta = event.x < this.widthVp * 0.3 ? -1 : 1
-            const target = this.pages.getData(this.page + delta)
-            if (!target) return
-            if (target.turn) {
-              this.onTurn(delta, delta < 0)
-              return
-            }
-            this.userTurn = true
-            if (delta < 0) this.swiper.showPrevious()
-            else this.swiper.showNext()
+            this.turnPage(event.x < this.widthVp * 0.3 ? -1 : 1)
           } else this.onFocusMode()
         })
       } else {
@@ -291,6 +424,10 @@ export struct Surface {
           this.userScroll = !this.restoring && (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
             source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR ||
             source === ScrollSource.SCROLL_BAR_FLING)
+          if (this.userScroll) {
+            this.hold()
+            this.releaseSoon(140)
+          }
         })
         .onScrollIndex((first: number, last: number) => {
           this.first = Math.min(first, this.paragraphs.totalCount() - 1)
@@ -300,11 +437,13 @@ export struct Surface {
         .onScrollStop(() => {
           this.didScroll()
           this.userScroll = false
+          if (!this.scrollingByButton) this.releaseSoon(40)
         })
         .onClick(() => this.onFocusMode())
       }
     }
     .width('100%').height('100%')
+    .onTouch((event: TouchEvent) => this.touch(event))
     .onAreaChange((_before: Area, after: Area) => {
       const w = Math.floor(Number(after.width))
       const h = Math.floor(Number(after.height))

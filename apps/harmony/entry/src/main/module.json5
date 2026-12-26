@@ -23,8 +23,26 @@
           "actions": ["ohos.want.action.viewData", ""],
           "entities": ["entity.system.browsable"],
           "uris": [{ "scheme": "folio", "host": "auth" }]
+        },
+        {
+          "actions": ["ohos.want.action.sendData"],
+          "uris": [{ "scheme": "file", "utd": "general.plain-text", "maxFileSupported": 1 }]
+        },
+        {
+          "actions": ["ohos.want.action.viewData"],
+          "uris": [
+            { "scheme": "file", "type": "general.plain-text" },
+            { "scheme": "file", "type": "text/plain" }
+          ]
         }
       ]
+    }],
+    "extensionAbilities": [{
+      "name": "ContinueFormAbility",
+      "srcEntry": "./ets/widget/ContinueFormAbility.ets",
+      "type": "form",
+      "exported": true,
+      "metadata": [{ "name": "ohos.extension.form", "resource": "$profile:continue_form" }]
     }],
     "requestPermissions": [{ "name": "ohos.permission.INTERNET" }]
   }

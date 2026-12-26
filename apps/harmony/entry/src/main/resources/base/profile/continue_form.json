@@ -1,0 +1,15 @@
+{
+  "forms": [{
+    "name": "FolioContinue",
+    "displayName": "$string:continue_label",
+    "description": "$string:continue_description",
+    "src": "./ets/widget/ContinueCard.ets",
+    "uiSyntax": "arkts",
+    "isDynamic": true,
+    "isDefault": true,
+    "colorMode": "auto",
+    "defaultDimension": "2*4",
+    "supportDimensions": ["2*2", "2*4"],
+    "updateEnabled": false
+  }]
+}

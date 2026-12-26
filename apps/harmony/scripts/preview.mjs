@@ -10,7 +10,7 @@ import { inject } from '../tests/preview-data.mjs'
 const root = resolve(import.meta.dirname, '..')
 const [screen = 'shelf', ...sizes] = process.argv.slice(2)
 if (!['login', 'shelf', 'detail', 'reader', 'resize', 'paged', 'turns', 'characters', 'scrub', 'translation',
-    'filters', 'downloads', 'search', 'word', 'register', 'tasks', 'statistics', 'upload'].includes(screen)) throw Error('Unknown screen')
+    'filters', 'downloads', 'search', 'word', 'register', 'tasks', 'statistics', 'upload', 'card', 'share', 'hover', 'format', 'list', 'duplicate', 'spread'].includes(screen)) throw Error('Unknown screen')
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const bin = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const staging = mkdtempSync(join(tmpdir(), 'folio-preview-'))
@@ -75,7 +75,7 @@ async function capture(size) {
   }
   try {
     setTimeout(connect, 120)
-    const end = Date.now() + 10000
+    const end = Date.now() + 90000
     while (!image && engine.exitCode === null && Date.now() < end) await pause(50)
     if (!image) throw Error('Missing frame for ' + size)
     let saved

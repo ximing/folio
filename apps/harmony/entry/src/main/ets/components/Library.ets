@@ -19,6 +19,41 @@ export function meta(book: Book): string {
   return book.chapterCount + ' 章   ·   ' + words
 }
 
+export function recentLabel(book: Book, now: number = Date.now()): string {
+  const date = book.readingProgress?.updatedAt || book.updatedAt
+  const delta = Math.max(0, now - Date.parse(date))
+  if (!Number.isFinite(delta)) return ''
+  if (delta < 60000) return '刚刚'
+  if (delta < 3600000) return Math.floor(delta / 60000) + ' 分钟前'
+  if (delta < 86400000) return Math.floor(delta / 3600000) + ' 小时前'
+  if (delta < 604800000) return Math.floor(delta / 86400000) + ' 天前'
+  return fileDate(date).slice(0, 10)
+}
+
+export function recentBook(books: Book[]): Book | null {
+  let recent: Book | null = null
+  for (const book of books) {
+    if (book.readingProgress && (!recent || book.readingProgress.updatedAt > (recent.readingProgress?.updatedAt ?? ''))) {
+      recent = book
+    }
+  }
+  return recent
+}
+
+export function mergeTags(tags: string[], draft: string): string[] {
+  const merged = tags.slice()
+  const seen = new Set<string>(merged.map((tag: string) => tag.toLowerCase()))
+  for (const part of draft.split(/[,，、;；\n]+/)) {
+    const tag = part.trim()
+    if (!tag || seen.has(tag.toLowerCase())) continue
+    if (tag.length > 32) throw new Error('每个标签最多 32 个字符')
+    if (merged.length >= 20) throw new Error('每本书最多添加 20 个标签')
+    merged.push(tag)
+    seen.add(tag.toLowerCase())
+  }
+  return merged
+}
+
 export function bytes(size: number): string {
   return size < 1048576 ? Math.ceil(size / 1024) + ' KB' : (size / 1048576).toFixed(1) + ' MB'
 }
@@ -56,6 +91,10 @@ export class ShelfFilter {
   tag: string = ''
   sort: number = 0
   missing: boolean = false
+
+  filtered(): boolean {
+    return !!(this.q || this.status || this.category || this.tag || this.missing)
+  }
 
   copy(): ShelfFilter {
     const next = new ShelfFilter()

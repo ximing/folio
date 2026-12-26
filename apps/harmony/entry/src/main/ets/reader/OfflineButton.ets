@@ -9,12 +9,21 @@ export struct OfflineButton {
   @Require @Prop paper: Paper
   @State private percent: number = -1
   @State private saved: boolean = false
+  @State private paused: boolean = false
+  @State private partial: number = -1
+  @State private update: boolean = false
   private unsubscribe?: () => void
 
   aboutToAppear(): void {
     this.unsubscribe = folio.subscribeDownloads((tasks: DownloadState[]) => {
-      this.percent = tasks.find((job: DownloadState) => job.bookId === this.book.id)?.percent ?? -1
-      this.saved = folio.isOffline(this.book)
+      const task = tasks.find((job: DownloadState) => job.bookId === this.book.id)
+      this.percent = task?.percent ?? -1
+      this.paused = task?.paused ?? false
+      if (!task) {
+        this.saved = folio.isOffline(this.book)
+        this.partial = this.saved ? -1 : folio.partialPercent(this.book)
+        this.update = !this.saved && folio.hasOfflineUpdate(this.book)
+      }
     })
   }
 
@@ -33,13 +42,24 @@ export struct OfflineButton {
     }
   }
 
+  private async changePause(pause: boolean): Promise<void> {
+    try {
+      if (pause) await folio.pauseDownload(this.book.id)
+      else await folio.resumeDownload(this.book.id)
+    } catch (error) {
+      if (this.unsubscribe) notify(this.getUIContext(), (error as Error).message)
+    }
+  }
+
   private choose(): void {
     const ui = this.getUIContext()
     if (this.percent >= 0) {
+      const pause = !this.paused
       ui.showAlertDialog({
-        title: '停止缓存本书？', message: '其他书的下载会继续。',
-        primaryButton: { value: '继续下载', action: () => {} },
-        secondaryButton: { value: '停止', action: () => folio.cancelDownload(this.book.id) }
+        title: (pause ? '正在缓存' : '下载已暂停') + ' · ' + this.percent + '%',
+        message: '暂停会保留已下载部分，取消下载会删除未完成的部分。',
+        primaryButton: { value: pause ? '暂停' : '继续下载', action: () => this.changePause(pause) },
+        secondaryButton: { value: '取消下载', action: () => folio.cancelDownload(this.book.id) }
       })
     } else if (this.saved) {
       notify(ui, '已缓存整本，可在书籍详情中移除')
@@ -48,11 +68,19 @@ export struct OfflineButton {
     }
   }
 
+  private caption(): string {
+    if (this.percent >= 0) return this.paused ? '已暂停' : this.percent + '%'
+    if (this.partial >= 0) return '续传'
+    if (this.update) return '更新'
+    return this.saved ? '已缓存' : '离线'
+  }
+
   build() {
-    Button(this.percent >= 0 ? this.percent + '%' : this.saved ? '已缓存' : '离线', { type: ButtonType.Normal })
+    Button(this.caption(), { type: ButtonType.Normal })
       .fontSize(14).fontWeight(FontWeight.Medium).height(42).padding({ left: 6, right: 6 })
       .backgroundColor(Color.Transparent).fontColor(this.paper.accent)
-      .accessibilityText(this.percent >= 0 ? '已下载 ' + this.percent + '%，点按取消下载' :
-        this.saved ? '已缓存整本' : '离线缓存整本').onClick(() => this.choose())
+      .accessibilityText(this.percent >= 0 ? this.caption() + '，点按管理下载' :
+        this.partial >= 0 ? '已下载 ' + this.partial + '%，点按续传' :
+        this.saved ? '已缓存整本' : this.update ? '更新离线版本' : '离线缓存整本').onClick(() => this.choose())
   }
 }

@@ -99,7 +99,44 @@ export interface Block {
 
 export interface Page {
   blocks: Block[]
+  right?: Block[]
   turn?: number
+}
+
+// A spread is one Swiper item. Pagination, lookup and translation still
+// use the original page blocks and source coordinates on either side.
+export function facingPages(pages: Page[], columns: number): Page[] {
+  if (columns === 1) return pages
+  const result: Page[] = []
+  for (let i = 0; i < pages.length; i += 2) {
+    result.push({ blocks: pages[i].blocks, right: pages[i + 1]?.blocks })
+  }
+  return result
+}
+
+export function pageLabel(index: number, columns: number, total: number): string {
+  const start = index * columns + 1
+  const end = Math.min(total, start + columns - 1)
+  return (start === end ? start.toString() : start + '–' + end) + ' / ' + total
+}
+
+export function pageColumns(width: number, font: number): number {
+  return width >= Math.max(640, 26 * font + 33) ? 2 : 1
+}
+
+export function textWidth(width: number, columns: number): number {
+  return columns === 2 ? Math.floor((width - 33) / 2) : width
+}
+
+// Limit long landscape lines independently of the size of the controls.
+// The side margins are outside the measured text width.
+export function readingWidth(paged: boolean, font: number, margin: number, landscape: boolean): number {
+  const column = Math.max(420, Math.min(680, font * (landscape ? 29 : 34)))
+  return (paged ? 2 * column + 33 : column) + 2 * margin
+}
+
+export function tabletop(height: number, top: number, bottom: number): boolean {
+  return top >= 150 && bottom >= top && height - bottom >= 160
 }
 
 // The native Swiper handles distance, velocity and cancelled swipes. Only
@@ -177,6 +214,37 @@ export function scrollDistance(item: Block, sourceLength: number, point: Anchor,
   while (line + 1 < starts.length && starts[line + 1] <= offset) line++
   const context = viewportHeight > 3 * lineHeight ? 1 : 0
   return Math.max(0, line - context) * lineHeight
+}
+
+// The preview host and some font fallback paths return no native line
+// metrics. Budget conservative glyph widths instead of counting a whole
+// paragraph as one line. A split offset must always start a code point.
+export function estimatedLines(value: string, width: number, font: number): number[] {
+  const limit = Math.max(1, Math.floor(width / Math.max(1, font)) - 1)
+  const starts = [0]
+  let used = 0
+  let lastSpace = 0
+  for (let i = 0; i < value.length;) {
+    const code = value.charCodeAt(i)
+    const step = code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length ? 2 : 1
+    const advance = code === 32 ? 0.4 : code < 128 && code >= 32 ? 0.7 : 1
+    if (used > 0 && used + advance > limit) {
+      const start = starts[starts.length - 1]
+      if (lastSpace > start && lastSpace > i - limit / 2) i = lastSpace
+      else if (i > start + 1 && /[，。、：！？；”’）]/.test(value[i])) {
+        const previous = /[\uDC00-\uDFFF]/.test(value[i - 1]) ? i - 2 : i - 1
+        if (previous > start) i = previous
+      }
+      starts.push(i)
+      used = 0
+      lastSpace = 0
+      continue
+    }
+    used += advance
+    i += step
+    if (code === 32) lastSpace = i
+  }
+  return starts
 }
 
 // A measured line may be the start of a page. Keep its source anchor even in

@@ -1,5 +1,6 @@
 import { UIAbility, Want } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
+import { inbox } from '../system/Launch'
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want): void {
@@ -10,6 +11,8 @@ export default class EntryAbility extends UIAbility {
     const uri = want.uri ?? ''
     if (uri.startsWith('folio://auth/callback?') && uri.length <= 1024) {
       AppStorage.setOrCreate('loginCallback', uri)
+    } else {
+      inbox.receive(want).catch(() => {})
     }
   }
 

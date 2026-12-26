@@ -8,7 +8,8 @@ const source = ['Library', 'Word'].map(name =>
   readFileSync(new URL('../entry/src/main/ets/components/' + name + '.ets', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '')).join('\n')
 const { appendBooks, callbackCode, CATEGORIES, categoryLabels, columns, englishKey, fileDate,
-  localCategories, localTags, lookup, matchTags, PAGE_SIZE, percent, shelfRows, ShelfFilter, splitWidth } =
+  localCategories, localTags, lookup, matchTags, mergeTags, PAGE_SIZE, percent, recentBook, recentLabel,
+  shelfRows, ShelfFilter, splitWidth } =
   await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'))
 
 test('small phone, fold and large split layouts leave room for the shelf and fit whole tiles', () => {
@@ -119,4 +120,34 @@ test('file and synchronization times use local calendar fields and tolerate miss
   assert.equal(fileDate('2026-12-26T09:06:08'), '2026-12-26 09:06')
   assert.equal(fileDate(null), '—')
   assert.equal(fileDate('bad date'), '—')
+})
+
+test('a default online shelf finds the newest progress even if local progress reorders the page', () => {
+  const filter = new ShelfFilter()
+  assert.equal(filter.filtered(), false)
+  for (const [key, value] of Object.entries({ q: 'a', status: 'unknown', tag: 'a', missing: true, category: '其他' })) {
+    const changed = filter.copy()
+    changed[key] = value
+    assert.equal(changed.filtered(), true)
+  }
+  const now = Date.parse('2026-12-27T00:00:00Z')
+  const one = { readingProgress: { updatedAt: '2026-12-26T12:00:00Z' } }
+  const two = { readingProgress: { updatedAt: '2026-12-26T23:57:00Z' } }
+  const unread = { updatedAt: '2026-12-26T23:59:40Z' }
+  assert.equal(recentBook([unread]), null)
+  assert.equal(recentBook([unread, one, two]), two)
+  assert.equal(recentLabel(unread, now), '刚刚')
+  assert.equal(recentLabel(two, now), '3 分钟前')
+  assert.equal(recentLabel(one, now), '12 小时前')
+  assert.equal(recentLabel({ updatedAt: 'bad date' }, now), '')
+})
+
+test('editing tags preserves existing tags, normalizes new ones and enforces DTO limits', () => {
+  const original = ['Source', 'A, B']
+  assert.deepEqual(mergeTags(original, 'source，成长、星空; 星空；Light,light\nA'), ['Source', 'A, B', '成长', '星空', 'Light', 'A'])
+  assert.deepEqual(original, ['Source', 'A, B'])
+  assert.throws(() => mergeTags(original, '目'.repeat(33)), /32/)
+  const full = Array.from({length: 20}, (_, n) => String(n))
+  assert.deepEqual(mergeTags(full, '0'), full)
+  assert.throws(() => mergeTags(full, 'extra'), /20/)
 })

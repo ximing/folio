@@ -13,7 +13,7 @@ const platform = [
   'const i18n = { getTimeZone: () => ({ getID: () => "UTC" }) }',
   'export const Date = class extends globalThis.Date { static now() { return this.time } }'
 ].join('\n')
-const { paragraphs, segments, fingerprint, locate, anchor, blocks, pageFor, paginate, withBoundaries, nextBatch,
+const { estimatedLines, paragraphs, segments, fingerprint, locate, anchor, blocks, pageFor, paginate, withBoundaries, nextBatch,
   filterChapters, sourceTitle, findHits, hitPoint, nextHitChapter, markedRuns, snippetRuns, searchMode,
   words, scrollBlocks, scrollIndex, scrollDistance, Translation, Cancellation, preferences, resetTranslations, localPreference, folio, Activity, flushSessions, Date: clock } =
   await import('data:text/javascript;base64,' + Buffer.from(platform + '\n' + stripTypeScriptTypes(source)).toString('base64'))
@@ -418,5 +418,22 @@ test('billing waits for the page containing a saved anchor after local or remote
     queue.focus(...range(displayed))
     await new Promise(setImmediate)
     assert.equal(paid.length, 1)
+  }
+})
+
+test('empty native line metrics still paginate long paragraphs without hidden text or split emoji', () => {
+  const rows = ['一个完整的段落。'.repeat(18) + '👋，再见！', 'Words and spaces. '.repeat(7)]
+  const lines = text => estimatedLines(text, 275, 19)
+  const pages = paginate(blocks(rows, [], 'original'), rows, 158, 32, 12, lines)
+  assert.ok(pages.length >= 4)
+  assert.equal(pages.flatMap(page => page.blocks.map(block => block.text)).join(''), rows.join(''))
+  for (const width of [1, 38, 120, 320]) {
+    const text = '👋，你好！🪷，🚀。'.repeat(23)
+    const starts = estimatedLines(text, width, 19)
+    assert.equal(starts[0],0)
+    for (let i = 1; i < starts.length; i++) {
+      assert.ok(starts[i] > starts[i-1] && starts[i] < text.length)
+      assert.doesNotMatch(text[starts[i]], /[\uDC00-\uDFFF]/)
+    }
   }
 })

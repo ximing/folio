@@ -5,16 +5,16 @@ import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { asset, rcp } from './data-kit.mjs'
+import { asset, rcp, request } from './data-kit.mjs'
 
 // The non-UI ArkTS files use erasable types. Link them in one scope so the
 // same tests can run on Node 22+ without a JS build or an installed SDK.
 const entry = new URL('../entry/src/main/ets/data/', import.meta.url)
 const adapters = new URL('./data-kit.mjs', import.meta.url)
-const modules = ['Rules', 'Transport', 'Storage', 'ChapterCache', 'ProgressStore', 'Folio', '../reader/Resume']
+const modules = ['Rules', 'Transport', 'AgentTransfer', 'Storage', 'ChapterCache', 'ProgressStore', 'Folio', '../reader/Resume']
 const source = modules.map(name => readFileSync(new URL(name + '.ets', entry), 'utf8')
   .replace(/^(import |export \{).*$/gm, '')).join('\n')
-const js = "import { fs, hash, cryptoFramework, util, buffer, asset, rcp } from '" + adapters.href + "'\n" +
+const js = "import { fs, hash, cryptoFramework, util, buffer, asset, rcp, request } from '" + adapters.href + "'\n" +
   stripTypeScriptTypes(source)
 const { folio, Cancellation, resumeBook, ReadingPosition, bookPercent, normalizeBase, Session, ProgressStore, matchText, checkRevision, keyHash, Folio } =
   await import('data:text/javascript;base64,' + Buffer.from(js + '\nexport { Folio }').toString('base64'))
@@ -455,13 +455,14 @@ test('different books download concurrently and a retry is isolated from the can
   assert.deepEqual(late[0], events.at(-1))
   detach()
   await assert.rejects(app.download({ ...a.book, contentSha256: 'b'.repeat(64) }), /版本/)
+  const cancelled = Promise.all([assert.rejects(first, /取消/), assert.rejects(duplicate, /取消/)])
   app.cancelDownload(a.book.id)
   assert.deepEqual(events.at(-1).map(row => row.bookId), [b.book.id])
   const retry = app.download(a.book)
   await nextTurn()
   assert.notEqual(transfers[0].file, transfers[2].file)
   transfers[0].finish()
-  await Promise.all([assert.rejects(first, /取消/), assert.rejects(duplicate, /取消/)])
+  await cancelled
   assert.deepEqual(events.at(-1).map(row => row.percent), [99, 0])
   transfers[1].finish()
   await second
@@ -728,4 +729,243 @@ test('TXT import refuses empty and mismatched success responses', async t => {
     rcp.respond = async () => [201, response]
     await assert.rejects(app.uploadText(path, '书.txt', '', '', new Cancellation()), error)
   }
+})
+
+function bookFiles(context) {
+  return join(cacheFolder(context), '..', 'books')
+}
+
+test('system background download pauses, resumes and reconciles a missed completion callback', async t => {
+  const context = home(t)
+  const app = await openShelf(context)
+  const item = edition(6, 3)
+  const gate = Promise.withResolvers()
+  let task
+  rcp.respond = async req => {
+    if (!req.agent) return [200, item.toc]
+    task = req.task
+    return gate.promise
+  }
+  const events = []
+  app.subscribeDownloads(list => events.push(list))
+  const result = app.download(item.book)
+  await nextTurn()
+  assert.equal(task.config.mode, request.agent.Mode.BACKGROUND)
+  assert.equal(task.config.action, request.agent.Action.DOWNLOAD)
+  assert.equal(task.config.redirect, false)
+  assert.equal(task.config.retry, true)
+  assert.equal(task.config.headers['Accept-Encoding'], 'identity')
+  assert.equal(task.config.headers.Authorization, 'Bearer flo_fixture')
+  assert.ok(task.config.saveas.startsWith(bookFiles(context) + '/'))
+  await app.pauseDownload(item.book.id)
+  assert.equal(events.at(-1)[0].paused, true)
+  await app.resumeDownload(item.book.id)
+  assert.equal(events.at(-1)[0].paused, false)
+  task.off('completed')
+  gate.resolve([200, item.bytes])
+  await nextTurn()
+  assert.equal(app.isOffline(item.book), false)
+  app.checkDownloads()
+  await result
+  assert.equal(app.isOffline(item.book), true)
+  assert.equal(events.at(-1).length, 0)
+  await assert.rejects(request.agent.show(task.tid), { code: 21900006 })
+})
+
+test('partial UTF-8 bytes survive relaunch and an expired token never overwrites the verified prefix', async t => {
+  const context = home(t)
+  const app = new Folio()
+  await app.init(context)
+  rcp.respond = async () => [200, { ...credentials, user }]
+  await app.login(server, 'reader@example.test', 'test-only')
+  const item = edition(1, 10)
+  const partial = item.bytes.subarray(0, 17)
+  const attempts = []
+  let refreshed = 0
+  rcp.respond = async req => {
+    if (req.url.endsWith('/chapters')) return [200, item.toc]
+    if (req.url.endsWith('/refresh')) {
+      refreshed++
+      return [200, { user, accessToken: 'next' }]
+    }
+    attempts.push(req.agent)
+    if (attempts.length === 1) return [200, partial, false]
+    if (attempts.length === 2) return [401, Buffer.from('expired')]
+    return [206, item.bytes.subarray(partial.length)]
+  }
+  await assert.rejects(app.download(item.book), /中断/)
+  assert.equal(app.isOffline(item.book), false)
+  assert.equal(app.partialPercent(item.book), Math.floor(100 * partial.length / item.bytes.length))
+  const restored = await openShelf(context)
+  assert.equal(restored.partialPercent(item.book), app.partialPercent(item.book))
+  await restored.download(item.book)
+  assert.equal(attempts.length, 3)
+  assert.equal(refreshed, 1)
+  assert.equal(attempts[1].headers.Authorization, 'Bearer initial')
+  assert.equal(attempts[2].headers.Authorization, 'Bearer next')
+  for (const attempt of attempts.slice(1)) {
+    assert.equal(attempt.begins, partial.length)
+    assert.equal(attempt.headers['If-Range'], '"' + item.book.contentSha256 + '"')
+  }
+  assert.notEqual(attempts[1].saveas, attempts[2].saveas)
+  assert.equal(restored.isOffline(item.book), true)
+  assert.equal(restored.partialPercent(item.book), -1)
+  assert.equal((await restored.chapter(item.book, 1)).content, item.bytes.toString().split('\n')[1] + '\n')
+})
+
+test('a completed system transfer publishes on restart with no HTTP or stored credentials in the checkpoint', async t => {
+  const context = home(t)
+  const app = await openShelf(context)
+  const item = edition(7, 6)
+  const gate = Promise.withResolvers()
+  let task
+  rcp.respond = async req => {
+    if (!req.agent) return [200, item.toc]
+    task = req.task
+    return gate.promise
+  }
+  // The old process disappears. Its Promise and callbacks no longer run.
+  app.download(item.book).catch(() => {})
+  await nextTurn()
+  const manifest = readFileSync(join(bookFiles(context), item.book.id + '.pending'), 'utf8')
+  assert.equal(JSON.parse(manifest).tid, task.tid)
+  assert.doesNotMatch(manifest, /Authorization|Bearer|flo_fixture/)
+  task.handlers.clear()
+  gate.resolve([200, item.bytes])
+  await nextTurn()
+  let calls = 0
+  rcp.respond = async () => { calls++; throw new Error('offline') }
+  const resumed = await openShelf(context)
+  await nextTurn()
+  assert.equal(resumed.isOffline(item.book), true)
+  assert.equal(calls, 0)
+  assert.ok(readdirSync(bookFiles(context)).every(name => /\.(txt|json|toc)$/.test(name)))
+})
+
+test('stale updates preserve the old offline book and a legacy 200 or 416 cannot duplicate bytes', async t => {
+  const context = home(t)
+  const app = await openShelf(context)
+  const old = edition(2, 1)
+  const next = edition(2, 5)
+  rcp.respond = async req => req.agent ? [200, old.bytes] : [200, old.toc]
+  await app.download(old.book)
+  assert.equal(app.hasOfflineUpdate(next.book), true)
+  assert.deepEqual(app.offlineVersion(next.book), old.book)
+  rcp.respond = async req => req.agent ? [200, Buffer.alloc(next.bytes.length)] : [200, next.toc]
+  await assert.rejects(app.download(next.book), /校验/)
+  assert.equal(app.isOffline(old.book), true)
+  assert.equal(app.partialPercent(next.book), -1)
+  assert.equal((await app.chapter(old.book, 0)).content, old.bytes.toString())
+  for (const status of [200, 416]) {
+    const offsets = []
+    rcp.respond = async req => {
+      if (!req.agent) return [200, next.toc]
+      offsets.push(req.agent.begins)
+      if (offsets.length === 1) return [200, next.bytes.subarray(0, 9), false]
+      if (status === 416 && offsets.length === 2) return [416, Buffer.from('invalid range')]
+      return [200, next.bytes]
+    }
+    await assert.rejects(app.download(next.book), /中断/)
+    assert.equal(app.hasOfflineUpdate(next.book), status === 200)
+    await app.download(next.book)
+    assert.deepEqual(offsets, status === 200 ? [undefined, 9] : [undefined, 9, undefined])
+    assert.equal(app.hasOfflineUpdate(next.book), false)
+    assert.equal(app.isOffline(next.book), true)
+    assert.equal(app.isOffline(old.book), false)
+    assert.equal(readdirSync(bookFiles(context)).length, 3)
+    await app.remove(next.book)
+  }
+})
+
+test('abort, clear and version changes discard partial data without crossing servers or accounts', async t => {
+  const context = home(t)
+  const first = await openShelf(context)
+  const a = edition(3, 6), b = edition(3, 9)
+  const interrupt = async app => {
+    rcp.respond = async req => req.agent ? [200, a.bytes.subarray(0, 5), false] : [200, a.toc]
+    await assert.rejects(app.download(a.book), /中断/)
+    assert.ok(app.partialPercent(a.book) >= 0)
+  }
+  await interrupt(first)
+  const folder = bookFiles(context)
+  first.cancelDownload(a.book.id)
+  assert.deepEqual(readdirSync(folder), [])
+  await interrupt(first)
+  await first.logout()
+  for (const [host, identity] of [['https://other.example', user], [server, { id: 'bob' }]]) {
+    const other = await openShelf(context, host, identity)
+    assert.equal(other.partialPercent(a.book), -1)
+    assert.equal(other.offlineVersion(a.book), null)
+    await other.logout()
+  }
+  const app = await openShelf(context)
+  assert.ok(app.partialPercent(a.book) >= 0)
+  await app.clear()
+  assert.equal(app.partialPercent(a.book), -1)
+  assert.deepEqual(readdirSync(folder), [])
+  await interrupt(app)
+  let start
+  rcp.respond = async req => {
+    if (!req.agent) return [200, b.toc]
+    start = req.agent.begins ?? 0
+    return [200, b.bytes]
+  }
+  await app.download(b.book)
+  assert.equal(start, 0)
+  assert.equal(app.partialPercent(a.book), -1)
+  assert.equal(readdirSync(folder).length, 3)
+})
+
+test('cover changes update same-revision offline metadata and reject unrelated uploads and accounts', async t => {
+  const context = home(t)
+  const app = await openShelf(context)
+  const item = edition(4)
+  rcp.respond = async req => req.agent ? [200, item.bytes] : [200, item.toc]
+  await app.download(item.book)
+  const path = join(context.cacheDir, 'folio-cover-' + bookId + '.jpg')
+  writeFileSync(path, 'opaque-image-content')
+  const add = (file = path, name = '封面.jpeg') => app.uploadCover(item.book, file, name, new Cancellation())
+  const requests = []
+  rcp.respond = async req => {
+    requests.push(req)
+    return [200, { ...item.book, coverKey: req.method === 'DELETE' ? null : 'cover-key' }]
+  }
+  await assert.rejects(add(importFile(context)), /路径/)
+  await assert.rejects(add(path, 'book.webp'), /封面/)
+  await assert.rejects(add(path, '../file.jpg'), /封面/)
+  await assert.rejects(app.removeCover({ ...item.book, userId: 'not-owner' }), /账号/)
+  const covered = await add()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, server + '/api/books/' + item.book.id + '/cover')
+  assert.equal(requests[0].method, 'POST')
+  assert.deepEqual(requests[0].content.fields.cover,
+    { remoteFileName: '封面.jpeg', contentType: 'image/jpeg', contentOrPath: path })
+  assert.equal(app.offlineVersion(item.book).coverKey, 'cover-key')
+  assert.equal((await app.removeCover(covered)).coverKey, null)
+  assert.equal(requests[1].method, 'DELETE')
+  app.updateOfflineMetadata({ ...item.book, title: '新版', updatedAt: '2026-02-01' })
+  app.updateOfflineMetadata({ ...item.book, title: '旧版', updatedAt: '2026-01-01' })
+  app.updateOfflineMetadata({ ...item.book, title: '另一个版本', contentSha256: '1'.repeat(64) })
+  const reopened = await openShelf(context)
+  assert.equal(reopened.offlineVersion(item.book).title, '新版')
+})
+
+test('duplicate resolution is explicit and returns the prior book id for user confirmation', async t => {
+  const context = home(t)
+  const app = await openShelf(context)
+  const path = importFile(context)
+  const policies = []
+  const upload = policy => app.uploadText(path, '文字.txt', '', '', new Cancellation(), policy)
+  rcp.respond = async req => {
+    const policy = req.content.fields.onDuplicate
+    policies.push(policy)
+    if (policy === 'error') return [409, { error: { code: 'DUPLICATE_BOOK', message: '重复书籍',
+      details: { existingBookId: volume.id } } }]
+    return [201, volume]
+  }
+  await assert.rejects(upload('reject'), /处理方式/)
+  await assert.rejects(upload(), { status: 409, errorCode: 'DUPLICATE_BOOK', existingBookId: volume.id })
+  await upload('keep')
+  await upload('replace')
+  assert.deepEqual(policies, ['error', 'keep', 'replace'])
 })
