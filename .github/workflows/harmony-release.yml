@@ -1,0 +1,122 @@
+name: Build HarmonyOS Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      attach:
+        description: Upload to the existing Release for the selected tag (tags only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmony-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check manual upload target
+        if: github.event_name == 'workflow_dispatch' && inputs.attach && github.ref_type != 'tag'
+        run: |
+          echo "::error::Choose a tag with an existing release or uncheck attach."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test reader and release packaging
+        run: |
+          node --test apps/harmony/tests/*.test.mjs
+          python3 -B -m unittest discover -s apps/harmony/tests -p 'test_release.py'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Restore DevEco CLI archive
+        id: sdk
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/deveco.zip
+          key: deveco-linux-x64-6.0.2.670-fed05c5a-v1
+
+      - name: Fetch and verify Huawei Command Line Tools (API 22)
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          sha=fed05c5a416427537217098a39988ef42e1c215a0153611729b76649b2c3e4ef
+          if [[ ! -f deveco.zip ]]; then
+            # Read only the download URL from the pinned public catalog.
+            # The expected digest is pinned independently and checked on every cache hit.
+            catalog=https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.0.2.670.json
+            url=$(curl -fsS --retry 3 --max-time 30 "$catalog" | jq -er '.platforms["linux-x64"].downloadUrl')
+            [[ "$url" == https://contentcenter-vali-drcn.dbankcdn.cn/*/commandline-tools-linux-x64-6.0.2.670.zip\?* ]]
+            curl --proto '=https' -fsS --retry 2 --connect-timeout 30 --max-time 1000 \
+              --retry-max-time 1100 --output deveco.zip "$url"
+          fi
+          echo "$sha  deveco.zip" | sha256sum --check
+
+      - name: Cache verified archive for future releases
+        if: steps.sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/deveco.zip
+          key: ${{ steps.sdk.outputs.cache-primary-key }}
+
+      - name: Install DevEco CLI
+        run: |
+          unzip -q "$RUNNER_TEMP/deveco.zip" -d "$RUNNER_TEMP/deveco"
+          cli="$RUNNER_TEMP/deveco/command-line-tools"
+          test -x "$cli/bin/hvigorw"
+          jq -e '(.data.apiVersion | tostring) == "22"' "$cli/sdk/default/sdk-pkg.json"
+          echo "HARMONY_CLI_HOME=$cli" >> "$GITHUB_ENV"
+
+      - name: Build release App Pack and verify embedded HAP
+        run: |
+          python3 apps/harmony/scripts/release.py --tag "$RELEASE_TAG" --output dist-harmony
+          cd dist-harmony
+          sha256sum --check SHA256SUMS-HarmonyOS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-harmony-unsigned
+          path: dist-harmony/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'release' || (inputs.attach && github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: folio-harmony-unsigned
+          path: dist-harmony
+
+      - name: Attach HarmonyOS files without editing the Android release notes or checksums
+        working-directory: dist-harmony
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS-HarmonyOS.txt
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            Folio-HarmonyOS-*-unsigned.hap Folio-HarmonyOS-*-unsigned.zip SHA256SUMS-HarmonyOS.txt
