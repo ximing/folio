@@ -16,7 +16,7 @@ struct ContinueCard {
   private cover() {
     Stack() {
       Column() {
-        Text(this.resumeKey ? this.heading : 'Folio').fontFamily('serif').fontSize(this.mini ? 10 : 13)
+        Text(this.heading).fontFamily('serif').fontSize(this.mini ? 10 : 13)
           .maxLines(3).textAlign(TextAlign.Center).fontWeight(FontWeight.Bold).fontColor('#FFFAE3')
         Divider().strokeWidth(1).color('#E2C692').width('55%').margin({ top: 7 })
       }.width('88%').height('90%').padding(4).justifyContent(FlexAlign.Center)
@@ -31,7 +31,12 @@ struct ContinueCard {
   build() {
     Column({ space: 7 }) {
       Row({ space: this.mini ? 9 : 16 }) {
-        this.cover()
+        if (this.resumeKey) {
+          this.cover()
+        } else {
+          Image($r('app.media.logo')).width(this.mini ? 39 : 62).height(this.mini ? 39 : 62)
+            .borderRadius(this.mini ? 10 : 15)
+        }
         Column({ space: 5 }) {
           Text(this.resumeKey ? (this.mini ? '继续阅读' : 'Folio   ·   继续阅读') : 'Folio').fontSize(12).fontWeight(FontWeight.Medium)
             .maxLines(1).fontColor('#27765E')

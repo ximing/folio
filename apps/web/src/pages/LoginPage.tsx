@@ -1,5 +1,5 @@
 import { Button, Input } from '../components/controls.js';
-import { AlertCircle, BookOpen, KeyRound, Loader2 } from 'lucide-react';
+import { AlertCircle, KeyRound, Loader2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { useAuth } from '../context/AuthContext.js';
@@ -96,7 +96,10 @@ export function LoginPage() {
   return (
     <div className="auth-page">
       <section className="auth-pane">
-        <div className="brand"><BookOpen size={34} />Folio</div>
+        <div className="brand">
+          <img src="/folio.svg" width={44} height={44} alt="" />
+          Folio
+        </div>
         <div className="auth-title">山间一卷书</div>
         <p>云端藏书 · 随处续读</p>
       </section>

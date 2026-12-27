@@ -96,7 +96,8 @@ const config: ExpoConfig = {
     permissions: ['android.permission.REQUEST_INSTALL_PACKAGES'],
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
-      backgroundColor: '#196550',
+      backgroundImage: './assets/adaptive-background.png',
+      monochromeImage: './assets/monochrome-icon.png',
     },
   },
   plugins: [

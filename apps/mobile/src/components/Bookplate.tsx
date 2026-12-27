@@ -1,12 +1,16 @@
-import { BookOpen } from 'lucide-react-native';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { useTheme } from '../theme/use-theme.js';
 
 export function Bookplate({ large = false }: { large?: boolean }) {
   const t = useTheme();
+  const size = large ? 40 : 32;
   return (
     <View style={styles.mark} accessible accessibilityLabel="Folio" accessibilityRole="header">
-      <BookOpen size={large ? 33 : 25} strokeWidth={1.7} color={t.accent} />
+      <Image
+        accessible={false}
+        source={require('../../assets/icon.png')}
+        style={{ width: size, height: size, borderRadius: size / 4 }}
+      />
       <Text style={[styles.wordmark, { color: t.fgPrimary, fontSize: large ? 37 : 28 }]}>Folio</Text>
     </View>
   );

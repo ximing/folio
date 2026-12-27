@@ -6,7 +6,6 @@ import {
   ListChecks,
   Cloud,
   BookDashed,
-  BookOpen,
   CalendarDays,
   ChevronDown,
   Compass,
@@ -143,7 +142,7 @@ export function AppShell({
     <div className="workspace">
       <aside className="sidebar">
         <Link to="/" className="brand" aria-label="Folio">
-          <BookOpen size={31} strokeWidth={1.8} />
+          <img src="/folio.svg" width={36} height={36} alt="" />
           Folio
         </Link>
         <nav aria-label="主导航">

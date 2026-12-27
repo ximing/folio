@@ -1,4 +1,104 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#196550"/>
-  <path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M16 10Q11 6 5 8V23Q11 21 16 25Q21 21 27 23V8Q21 6 16 10V25"/>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#278f7e"/>
+      <stop offset=".5" stop-color="#09544c"/>
+      <stop offset="1" stop-color="#042a30"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".64" cy=".29" r=".55">
+      <stop stop-color="#fbc974" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#48b696" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2=".4" y2="1">
+      <stop stop-color="#ffeb96"/>
+      <stop offset=".5" stop-color="#ffad3c"/>
+      <stop offset="1" stop-color="#ff6726"/>
+    </linearGradient>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#ffde87"/>
+      <stop offset="1" stop-color="#c6822a"/>
+    </linearGradient>
+    <linearGradient id="leaves" x1=".48" y1=".16" x2=".5" y2=".76">
+      <stop stop-color="#be7e3c"/>
+      <stop offset=".5" stop-color="#ffe7b8"/>
+      <stop offset="1" stop-color="#fffbee"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1=".15" x2="1" y2=".3">
+      <stop stop-color="#ffe5ad"/>
+      <stop offset=".46" stop-color="#fffff3"/>
+      <stop offset=".83" stop-color="#fff8e1"/>
+      <stop offset="1" stop-color="#f9d599"/>
+    </linearGradient>
+    <linearGradient id="mist" x2=".22" y2="1">
+      <stop stop-color="#72c9a9"/>
+      <stop offset="1" stop-color="#eff6cf"/>
+    </linearGradient>
+    <linearGradient id="summit" x1=".25" y1=".1" x2=".91" y2=".66">
+      <stop stop-color="#ffd678"/>
+      <stop offset=".18" stop-color="#fff2ba"/>
+      <stop offset=".34" stop-color="#94d8aa"/>
+      <stop offset=".55" stop-color="#4ba880"/>
+      <stop offset="1" stop-color="#c6e8b9"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1=".12" y1=".07" x2=".51" y2=".72">
+      <stop stop-color="#fcd270"/>
+      <stop offset=".21" stop-color="#82ca92"/>
+      <stop offset=".48" stop-color="#1d936e"/>
+      <stop offset="1" stop-color="#88d2a1"/>
+    </linearGradient>
+    <linearGradient id="hills" x1=".28" y1=".02" x2=".46" y2=".73">
+      <stop stop-color="#035d52"/>
+      <stop offset="1" stop-color="#36b28a"/>
+    </linearGradient>
+    <linearGradient id="valley" x1=".48" y1="0" x2=".28" y2=".85">
+      <stop stop-color="#99d79d"/>
+      <stop offset=".34" stop-color="#3fae85"/>
+      <stop offset=".78" stop-color="#076957"/>
+      <stop offset="1" stop-color="#69c893"/>
+    </linearGradient>
+    <linearGradient id="river" x1=".45" y1=".45" x2=".6" y2=".83">
+      <stop stop-color="#fff7ce"/>
+      <stop offset=".55" stop-color="#ffffee"/>
+      <stop offset="1" stop-color="#ffedbd"/>
+    </linearGradient>
+
+    <clipPath id="spread">
+      <path d="M115 519C258 651 426 548 512 705C598 548 766 651 909 519V184H115Z"/>
+    </clipPath>
+    <g id="pages">
+      <path fill="url(#leaves)" d="M512 625 184 607 145 739Q142 748 155 745C262 722 408 633 512 799Z"/>
+      <path fill="url(#leaves)" d="M512 587 183 592 151 702C257 666 422 610 512 796Z"/>
+      <path fill="none" stroke="#fff7d9" stroke-width="3" d="M151 702C257 666 422 610 512 796"/>
+      <path fill="url(#paper)" d="M512 799C474 644 291 600 130 656Q116 661 126 646Q194 577 115 519C229 486 385 508 512 550Z"/>
+    </g>
+
+    <g id="book">
+      <circle cx="652" cy="263" r="96" fill="url(#sun)"/>
+      <path fill="#056053" d="M128 752Q125 775 152 784C251 785 400 684 480 813Q512 853 544 813C624 684 773 785 872 784Q899 775 896 752L826 629H198Z"/>
+      <path fill="url(#gold)" d="M512 671 175 607 129 745Q122 766 149 766C257 759 404 663 485 799Q512 837 539 799C620 663 767 759 875 766Q902 766 895 745L849 607Z"/>
+      <use xlink:href="#pages"/>
+      <use xlink:href="#pages" transform="translate(1024 0) scale(-1 1)"/>
+      <g clip-path="url(#spread)">
+        <path fill="url(#mist)" d="M405 419C495 390 499 303 554 351S644 399 684 422C716 436 743 349 777 369Q823 398 855 460L671 563Z"/>
+        <path fill="url(#summit)" d="M115 519C209 443 207 356 266 354C318 348 347 236 388 236C426 236 462 350 516 380S611 460 735 442L563 588Z"/>
+        <path fill="url(#ridge)" d="M115 519C188 423 215 365 262 384C318 406 346 319 391 338C432 355 449 417 542 446Q614 470 714 448L755 455V641H115Z"/>
+        <path fill="url(#valley)" d="M490 510C527 470 653 503 738 422C798 363 862 456 909 519V630H540L599 539Q491 523 490 510Z"/>
+        <path fill="url(#hills)" d="M115 519C215 381 294 504 443 544Q540 575 592 535L524 601 512 692H115Z"/>
+        <path fill="url(#hills)" d="M909 519C829 390 765 494 670 534C602 564 543 553 497 605V705H909Z"/>
+        <path fill="url(#valley)" d="M115 519C208 422 303 556 397 578Q489 601 512 689V711H115Z"/>
+        <path fill="url(#valley)" d="M909 519C803 414 748 549 623 576Q531 596 512 689V711H909Z"/>
+        <path fill="url(#river)" d="M518 437C655 462 658 475 551 492C499 501 502 514 562 521C642 529 640 554 560 577C462 604 564 608 512 705C470 633 345 597 509 566C601 549 598 539 521 531C429 522 446 492 529 482C630 468 588 460 518 437Z"/>
+      </g>
+    </g>
+    <clipPath id="corners">
+      <rect width="1024" height="1024" rx="236"/>
+    </clipPath>
+  </defs>
+  <g id="icon" clip-path="url(#corners)">
+    <g id="background">
+      <rect width="1024" height="1024" fill="url(#sky)"/>
+      <rect width="1024" height="1024" fill="url(#light)"/>
+    </g>
+    <use xlink:href="#book"/>
+  </g>
 </svg>
