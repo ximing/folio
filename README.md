@@ -2,7 +2,9 @@
 
 Folio 是一座可以自己搭建的私人小说书库。在电脑上整理 TXT、追连载，换到 Android 或鸿蒙设备上接着读。出门前把整本书存到手机里，没网也能翻章节、查人名。
 
-[打开网页版](https://folio.aimo.plus) · [下载 Android 版（ARM64）](https://github.com/ximing/folio/releases/latest/download/folio-release.apk) · [鸿蒙版工程](apps/harmony/README.md) · [查看更新记录](https://github.com/ximing/folio/releases) · [开发者文档](DEVELOPMENT.md)
+**[打开网页版](https://folio.aimo.plus/)** · [下载 Android 版（ARM64）](https://github.com/ximing/folio/releases/latest/download/folio-release.apk) · [鸿蒙测试版](https://github.com/ximing/folio/releases/tag/harmony-v0.2.0) · [手机与平板图集](https://ximing.ren/works/folio/) · [发行记录](https://github.com/ximing/folio/releases) · [开发者文档](DEVELOPMENT.md)
+
+第一次可以上传一本自己的 TXT。读到一半合上书，换台设备登录同一书库，点书架上的继续阅读。想不起一个角色是谁时，可以先搜名字，再回到上次读的段落。
 
 ![网页版书架，顶部可以接着上次的进度阅读，下方按连载状态和分类筛选藏书](docs/images/web-shelf.png)
 
