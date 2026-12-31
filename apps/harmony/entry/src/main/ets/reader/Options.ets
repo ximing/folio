@@ -33,6 +33,98 @@ export struct Options {
     this.target = Math.max(0, languages.indexOf(this.preference.targetLanguage))
   }
 
+  // Keep builder callbacks to a single call. ArkTS miscompiles ternaries, || and ! inside them.
+  private customTitle(): string {
+    return this.customOpen ? '收起' : '自定义'
+  }
+
+  private customSelected(): boolean {
+    return this.customOpen || matchingPreset(this.settings) < 0
+  }
+
+  private toggleCustom(): void {
+    this.customOpen = !this.customOpen
+  }
+
+  private scrolling(): boolean {
+    return !this.settings.paged
+  }
+
+  private modeOn(index: number): boolean {
+    const mode = this.cacheOnly && this.preference.mode === 'translated' ? 'bilingual' : this.preference.mode
+    return mode === modes[index]
+  }
+
+  private pickMode(index: number): void {
+    this.change(modes[index], languages[this.source], languages[this.target])
+  }
+
+  private leadingLabel(): string {
+    return this.settings.leading.toFixed(1)
+  }
+
+  private canReduceLeading(): boolean {
+    return this.settings.leading > 1.3
+  }
+
+  private canIncreaseLeading(): boolean {
+    return this.settings.leading < 2.5
+  }
+
+  private reduceLeading(): void {
+    const next = Math.round((this.settings.leading - 0.1) * 10) / 10
+    this.settings.leading = next < 1.3 ? 1.3 : next
+  }
+
+  private increaseLeading(): void {
+    const next = Math.round((this.settings.leading + 0.1) * 10) / 10
+    this.settings.leading = next > 2.5 ? 2.5 : next
+  }
+
+  private gapLabel(): string {
+    return this.settings.gap.toString()
+  }
+
+  private canReduceGap(): boolean {
+    return this.settings.gap > 0
+  }
+
+  private canIncreaseGap(): boolean {
+    return this.settings.gap < 32
+  }
+
+  private reduceGap(): void {
+    const next = this.settings.gap - 2
+    this.settings.gap = next < 0 ? 0 : next
+  }
+
+  private increaseGap(): void {
+    const next = this.settings.gap + 2
+    this.settings.gap = next > 32 ? 32 : next
+  }
+
+  private marginLabel(): string {
+    return this.settings.margin.toString()
+  }
+
+  private canReduceMargin(): boolean {
+    return this.settings.margin > 8
+  }
+
+  private canIncreaseMargin(): boolean {
+    return this.settings.margin < 48
+  }
+
+  private reduceMargin(): void {
+    const next = this.settings.margin - 2
+    this.settings.margin = next < 8 ? 8 : next
+  }
+
+  private increaseMargin(): void {
+    const next = this.settings.margin + 2
+    this.settings.margin = next > 48 ? 48 : next
+  }
+
   @Builder
   private segment(title: () => string, selected: () => boolean, action: () => void) {
     Button(title(), { type: ButtonType.Normal }).fontSize(14).layoutWeight(1).height(36).borderRadius(10)
@@ -117,32 +209,24 @@ export struct Options {
           this.customOpen = false
         })
       })
-      this.segment(() => this.customOpen ? '收起' : '自定义', () => this.customOpen || matchingPreset(this.settings) < 0, () => {
-        this.customOpen = !this.customOpen
-      })
+      this.segment(() => this.customTitle(), () => this.customSelected(), () => this.toggleCustom())
     }.width('100%').alignItems(VerticalAlign.Center)
 
     Row({ space: 8 }) {
       Text('翻页').fontColor(this.paper.muted).fontSize(13).width(32)
-      this.segment(() => '上下滚动', () => !this.settings.paged, () => { this.settings.paged = false })
+      this.segment(() => '上下滚动', () => this.scrolling(), () => { this.settings.paged = false })
       this.segment(() => '左右翻页', () => this.settings.paged, () => { this.settings.paged = true })
     }.width('100%').alignItems(VerticalAlign.Center)
 
     if (this.customOpen) {
       Column({ space: 12 }) {
         Divider().color(this.paper.line)
-        this.adjust('行距', () => this.settings.leading.toFixed(1),
-          () => this.settings.leading > 1.3, () => this.settings.leading < 2.5,
-          () => { this.settings.leading = Math.max(1.3, Math.round((this.settings.leading - 0.1) * 10) / 10) },
-          () => { this.settings.leading = Math.min(2.5, Math.round((this.settings.leading + 0.1) * 10) / 10) })
-        this.adjust('段间距', () => this.settings.gap.toString(),
-          () => this.settings.gap > 0, () => this.settings.gap < 32,
-          () => { this.settings.gap = Math.max(0, this.settings.gap - 2) },
-          () => { this.settings.gap = Math.min(32, this.settings.gap + 2) })
-        this.adjust('页边距', () => this.settings.margin.toString(),
-          () => this.settings.margin > 8, () => this.settings.margin < 48,
-          () => { this.settings.margin = Math.max(8, this.settings.margin - 2) },
-          () => { this.settings.margin = Math.min(48, this.settings.margin + 2) })
+        this.adjust('行距', () => this.leadingLabel(), () => this.canReduceLeading(), () => this.canIncreaseLeading(),
+          () => this.reduceLeading(), () => this.increaseLeading())
+        this.adjust('段间距', () => this.gapLabel(), () => this.canReduceGap(), () => this.canIncreaseGap(),
+          () => this.reduceGap(), () => this.increaseGap())
+        this.adjust('页边距', () => this.marginLabel(), () => this.canReduceMargin(), () => this.canIncreaseMargin(),
+          () => this.reduceMargin(), () => this.increaseMargin())
         Row() {
           Text('阅读时保持屏幕常亮').fontSize(14).fontColor(this.paper.ink).layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.settings.awake }).selectedColor(this.paper.accent)
@@ -181,8 +265,8 @@ export struct Options {
     Row({ space: 8 }) {
       ForEach(['原文', '双语', '译文'], (title: string, i: number) => {
         this.segment(() => title,
-          () => (this.cacheOnly && this.preference.mode === 'translated' ? 'bilingual' : this.preference.mode) === modes[i],
-          () => this.change(modes[i], languages[this.source], languages[this.target]))
+          () => this.modeOn(i),
+          () => this.pickMode(i))
       })
     }.width('100%').enabled(!this.pending && this.source !== this.target)
 

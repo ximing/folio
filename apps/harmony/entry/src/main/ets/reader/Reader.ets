@@ -13,6 +13,7 @@ import { Options } from './Options'
 import { OfflineButton } from './OfflineButton'
 import { SavedModel } from '../features/ModelForm'
 import { TranslationSettings } from '../features/TranslationSettings'
+import { paintWindow, themeChrome } from '../system/Chrome'
 import { isNightPaper, Paper, papers, readTypesetting, Typesetting, withNightToggle } from './Paper'
 import { Article, Surface } from './Surface'
 import { localPreference, original, Preference, preferences, remember, resetTranslations, Translation } from './Translation'
@@ -101,6 +102,7 @@ export struct Reader {
     this.settings = readTypesetting(folio.read('reader-style'))
     this.paper = papers[this.settings.paper] ?? papers[0]
     this.keepAwake()
+    this.paintPaper()
     this.tick = setInterval(() => this.reading.tick(), 5000)
     this.open()
     this.loadMode()
@@ -148,6 +150,7 @@ export struct Reader {
     this.reading.tick(true)
     this.save()
     this.keepAwake()
+    this.paintShelf()
   }
 
   private async keepAwake(): Promise<void> {
@@ -1106,6 +1109,7 @@ export struct Reader {
           text: this.article.rows[this.toolIndex], word: this.word, onClose: () => { this.toolIndex = -1 } })
       }
     }.width('100%').height('100%').backgroundColor(this.paper.bg)
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       .onAreaChange((_old: Area, next: Area) => {
         this.viewportWidth = Math.floor(Number(next.width))
         this.viewportHeight = Math.floor(Number(next.height))
@@ -1119,5 +1123,26 @@ export struct Reader {
     this.paper = papers[this.settings.paper] ?? papers[0]
     folio.write('reader-style', JSON.stringify(this.settings))
     this.keepAwake()
+    this.paintPaper()
+  }
+
+  private paintPaper(): void {
+    try {
+      const context = this.getUIContext().getHostContext()
+      if (!context || this.closed) return
+      paintWindow(context, {
+        background: this.paper.bg,
+        ink: this.paper.ink,
+        lightIcons: isNightPaper(this.settings)
+      })
+    } catch (_) {}
+  }
+
+  private paintShelf(): void {
+    try {
+      const context = this.getUIContext().getHostContext()
+      if (!context) return
+      paintWindow(context, themeChrome(context, Number(folio.read('theme', '0'))))
+    } catch (_) {}
   }
 }

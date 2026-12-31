@@ -8,16 +8,19 @@ import { bytes } from '../components/Library'
 import { Chooser, confirmRemoval, FeatureBar } from '../features/FeatureUI'
 import { Options } from '../reader/Options'
 import { papers, readTypesetting, Typesetting } from '../reader/Paper'
+import { paintWindow, themeChrome } from '../system/Chrome'
 import { original } from '../reader/Translation'
 
 export function applyTheme(ui: UIContext, index: number): void {
   const modes = [ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET, ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
     ConfigurationConstant.ColorMode.COLOR_MODE_DARK]
+  const context = ui.getHostContext()
   try {
-    ui.getHostContext()?.getApplicationContext().setColorMode(modes[index] ?? modes[0])
+    context?.getApplicationContext().setColorMode(modes[index] ?? modes[0])
   } catch {
     // Preserve access to the library when the system owns the color mode.
   }
+  if (context) paintWindow(context, themeChrome(context, index))
 }
 
 @Component
